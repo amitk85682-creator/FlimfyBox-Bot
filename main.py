@@ -1728,6 +1728,27 @@ def _reconcile_filename_metadata_title(final_data, filename_evidence):
         and re.sub(r"[^a-z0-9]", "", filename.get("title", "").casefold())
         == re.sub(r"[^a-z0-9]", "", corrected.get("title", "").casefold())
     )
+    # Models sometimes drop a sequel number that the filename clearly carries
+    # (for example, "Confidential Assignment 2"). Restore only one terminal
+    # numeric token, when it is not the release year and the year evidence does
+    # not conflict. This avoids turning an uncertain match into a new identity.
+    filename_title = clean_catalog_title(
+        filename.get("title"), filename.get("year"), filename.get("category")
+    )
+    filename_tokens = re.findall(r"[\w]+", filename_title.casefold())
+    final_tokens = re.findall(r"[\w]+", str(corrected.get("title") or "").casefold())
+    filename_year = re.sub(r"\D", "", str(filename.get("year") or ""))[:4]
+    final_year = re.sub(r"\D", "", str(corrected.get("year") or ""))[:4]
+    if (
+        len(filename_tokens) == len(final_tokens) + 1
+        and filename_tokens[-1].isdigit()
+        and filename_tokens[:-1] == final_tokens
+        and filename_tokens[-1] != filename_year
+        and (not filename_year or not final_year or filename_year == final_year)
+    ):
+        corrected["title"] = filename_title
+        if not corrected.get("year") and filename_year:
+            corrected["year"] = filename_year
     absorbed_metadata = _title_contains_filename_metadata(
         original_title, filename.get("title"), filename.get("year")
     )
@@ -2175,7 +2196,7 @@ async def fallback_extraction(caption_text):
         
         # A movie split into Part 1/Part 2 is still a movie. Only real
         # season/episode evidence may switch the catalogue type to series.
-        season_pattern = re.compile(r'\b(S\d{1,2}(?:E\d{1,3})?|Season\s*\d+|\[?E\d{1,3}\s*(?:[-~_]|to)\s*(?:e|ep)?\d{1,3}\]?|EP\s*\d{1,3}(?:\s*(?:[-~_]|to)\s*(?:e|ep)?\d{1,3})?|Episode\s*\d+)\b', re.IGNORECASE)
+        season_pattern = re.compile(r'(?<![A-Za-z0-9])(?:S\s*\d{1,2}(?:E\s*\d{1,3})?|Season\s*\d+|\[?E\d{1,3}\s*(?:[-~_]|to)\s*(?:e|ep)?\d{1,3}\]?|EP\s*\d{1,3}(?:\s*(?:[-~_]|to)\s*(?:e|ep)?\d{1,3})?|Episode\s*\d+)(?![A-Za-z0-9])', re.IGNORECASE)
         season_match = season_pattern.search(text)
         if season_match:
             # Use existing web series logic (kept from original)
@@ -2311,10 +2332,13 @@ async def _extract_web_series(text, original):
         # 2. Find season/episode/part position to split title
         split_pos = None
         season_patterns = [
-            r'\bPart\s*\d+\b', r'\bP\d+\b',
-            r'\bS\d{1,2}\b', r'\bSeason\s*\d+\b',
-            r'\bS\d{1,2}E\d{1,3}\b', r'\[?E\d{1,3}[-~_]\d{1,3}\]?',
-            r'\bEP\s*\d{1,3}(?:[-~_]\d{1,3})?\b', r'\bEpisode\s*\d+\b'
+            r'(?<![A-Za-z0-9])Part\s*\d+\b', r'(?<![A-Za-z0-9])P\d+\b',
+            r'(?<![A-Za-z0-9])S\s*\d{1,2}(?![A-Za-z0-9])',
+            r'(?<![A-Za-z0-9])Season\s*\d+(?![A-Za-z0-9])',
+            r'(?<![A-Za-z0-9])S\s*\d{1,2}E\s*\d{1,3}(?![A-Za-z0-9])',
+            r'(?<![A-Za-z0-9])\[?E\d{1,3}[-~_]\d{1,3}\]?',
+            r'(?<![A-Za-z0-9])EP\s*\d{1,3}(?:[-~_]\d{1,3})?(?![A-Za-z0-9])',
+            r'(?<![A-Za-z0-9])Episode\s*\d+(?![A-Za-z0-9])'
         ]
         for pattern in season_patterns:
             match = re.search(pattern, text, re.IGNORECASE)
@@ -2328,7 +2352,9 @@ async def _extract_web_series(text, original):
         else:
             title = text
 
-        # 4. Clean title (similar to movie cleaning)
+        # 4. Clean title without treating a real hyphen as a word separator.
+        # Underscores/dots are release-name separators; hyphens can be part of
+        # the official title (e.g. Rings of Power or a hyphenated franchise).
         title = re.sub(r'[A-ZА-Я]{2,}\s*!+\s*\w+$', '', title, flags=re.IGNORECASE)
         title = re.sub(r'\[.*?\]', '', title)
         title = re.sub(r'\(.*?\)', '', title)
@@ -2336,7 +2362,7 @@ async def _extract_web_series(text, original):
         title = re.sub(r'https?://\S+', '', title)
         title = re.sub(r'@\w+', '', title)
         title = re.sub(r'#\w+', '', title)
-        title = re.sub(r'[_\.\-]+', ' ', title)
+        title = re.sub(r'[_\.]+', ' ', title)
         title = re.sub(r'\s+', ' ', title).strip()
 
         # Remove trailing junk words (common in web series too)
@@ -2347,10 +2373,12 @@ async def _extract_web_series(text, original):
             words.pop()
         title = ' '.join(words)
 
-        # 5. Extract metadata
+        # 5. Extract release year before the shared catalogue cleaner removes
+        # season scope, release tags and a trailing parenthesized year.
         year_match = re.search(r'[\(\[]?(19|20)\d{2}[\)\]]?', text)
         year = re.search(r'(19|20)\d{2}', year_match.group()) if year_match else ""
         year = year.group() if year else ""
+        title = clean_catalog_title(title, year, "Web Series")
 
         # Languages
         languages = []
@@ -3477,6 +3505,55 @@ def _batch_job_snapshot(batch_id, admin_id):
                 (batch_id, admin_id),
             )
             return cur.fetchone()
+    finally:
+        close_db_connection(conn)
+
+
+def _batch_failure_groups_fetch(batch_id, admin_id):
+    """Return per-stage failure counts and safe next-step hints for /batchstatus."""
+    conn = get_db_connection()
+    if not conn:
+        raise RuntimeError("Database unavailable while reading batch failures")
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT COALESCE(i.error_class, 'Unknown'),
+                       COALESCE(i.stage, 'unknown'), COUNT(*),
+                       COUNT(*) FILTER (WHERE
+                           i.state = 'failed'
+                           AND i.storage_pending_chat IS NULL
+                           AND i.stage IN (
+                               'accepted', 'identity_reconciliation', 'metadata_lookup',
+                               'movie_db_committed', 'storage_copying', 'storage_copied',
+                               'file_db_committed'
+                           )
+                           AND COALESCE(i.error_class, '') NOT IN (
+                               'UnsupportedMedia', 'QualityDowngrade', 'NoStorageChannels',
+                               'StorageCopyOutcomeUnknown', 'PartialStorageCopyOutcomeUnknown',
+                               'MetadataProviderConfigurationError'
+                           )
+                           AND i.attempts < CASE
+                               WHEN i.error_class = 'AmbiguousMovieIdentity' THEN %s
+                               ELSE %s
+                           END
+                       ),
+                       MAX(i.error_detail) FILTER (WHERE i.error_class IN (
+                           'AmbiguousMovieIdentity', 'MetadataProviderTransientError',
+                           'MetadataProviderConfigurationError', 'TimeoutError'
+                       ))
+                FROM ingestion_batch_items i
+                JOIN ingestion_batches b ON b.id = i.batch_id
+                WHERE i.batch_id = %s AND b.admin_id = %s
+                  AND i.state IN ('failed', 'unrecoverable')
+                GROUP BY 1, 2
+                ORDER BY COUNT(*) DESC, 1, 2
+                LIMIT 12
+                """,
+                (AUTO_BATCH_AMBIGUOUS_MAX_ATTEMPTS, AUTO_BATCH_MAX_ATTEMPTS,
+                 batch_id, admin_id),
+            )
+            return cur.fetchall()
     finally:
         close_db_connection(conn)
 
@@ -6081,6 +6158,12 @@ def fetch_movie_metadata(query: str, search_year: str = "", search_lang: str = "
     # 🔧 FIXED: NORMAL MODE — Smart OMDb → TMDb Chain
     # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
+    from catalog_identity import (
+        MetadataProviderConfigurationError,
+        MetadataProviderTransientError,
+        provider_json,
+    )
+
     try:
         omdb_resp = None
         
@@ -6091,8 +6174,13 @@ def fetch_movie_metadata(query: str, search_year: str = "", search_lang: str = "
                 requests, omdb_api_key, search_query, search_year, hint_category
             )
         elif omdb_api_key and is_imdb_id:
-            url = f"https://www.omdbapi.com/?i={search_query}&apikey={omdb_api_key}&plot=full"
-            resp = requests.get(url, timeout=10).json()
+            resp = provider_json(
+                requests,
+                'https://www.omdbapi.com/',
+                params={'i': search_query, 'apikey': omdb_api_key, 'plot': 'full'},
+                timeout=10,
+                provider='OMDb',
+            )
             if resp.get("Response") == "True":
                 omdb_resp = resp
 
@@ -6210,7 +6298,9 @@ def fetch_movie_metadata(query: str, search_year: str = "", search_lang: str = "
         tmdb_search = f"https://api.themoviedb.org/3/search/multi?api_key={tmdb_api_key}&query={quote(search_query)}"
         if search_year and str(search_year).strip().isdigit():
             tmdb_search += f"&year={search_year.strip()}"
-        t_resp = requests.get(tmdb_search, timeout=10).json()
+        t_resp = provider_json(
+            requests, tmdb_search, timeout=10, provider='TMDb'
+        )
         
         if not t_resp.get('results'):
             # Agar multi mein nahi mila, try TV-only search (agar series hint hai)
@@ -6219,7 +6309,9 @@ def fetch_movie_metadata(query: str, search_year: str = "", search_lang: str = "
                 tmdb_tv = f"https://api.themoviedb.org/3/search/tv?api_key={tmdb_api_key}&query={quote(search_query)}"
                 if search_year and str(search_year).strip().isdigit():
                     tmdb_tv += f"&first_air_date_year={search_year.strip()}"
-                t_resp = requests.get(tmdb_tv, timeout=10).json()
+                t_resp = provider_json(
+                    requests, tmdb_tv, timeout=10, provider='TMDb'
+                )
             
             if not t_resp.get('results'):
                 logger.warning('TMDb metadata search returned no results')
@@ -6259,7 +6351,11 @@ def fetch_movie_metadata(query: str, search_year: str = "", search_lang: str = "
             tmdb_id = best_match.get('id')
             mt = 'tv' if media_type == 'tv' else 'movie'
             ext_url = f"https://api.themoviedb.org/3/{mt}/{tmdb_id}/external_ids?api_key={tmdb_api_key}"
-            imdb_id = requests.get(ext_url, timeout=5).json().get('imdb_id')
+            imdb_id = provider_json(
+                requests, ext_url, timeout=5, provider='TMDb'
+            ).get('imdb_id')
+        except MetadataProviderTransientError:
+            raise
         except:
             pass
 
@@ -6297,6 +6393,10 @@ def fetch_movie_metadata(query: str, search_year: str = "", search_lang: str = "
         logger.info(f"✅ TMDb Success: '{title}' ({year}) [{category}]")
         return title, year, poster_url, genre, imdb_id, rating, plot, category, seasons_data
 
+    except (MetadataProviderTransientError, MetadataProviderConfigurationError):
+        # Preserve provider failures for the ingestion checkpoint instead of
+        # converting an outage or broken credential into a no-match identity.
+        raise
     except Exception as e:
         logger.error("Metadata Fetch Error (%s)", type(e).__name__)
         return None
@@ -11865,12 +11965,24 @@ async def _mark_superbatch_item_failed(item_id, exc, stage=None):
         if not current or current[12] in ("succeeded", "skipped", "unrecoverable"):
             return
         uncertain = len(current) > 18 and current[18] is not None
+        safe_detail_types = {
+            "AmbiguousMovieIdentity",
+            "MetadataProviderTransientError",
+            "MetadataProviderConfigurationError",
+            "TimeoutError",
+        }
+        error_detail = (
+            "Storage request outcome is unknown; verify before retrying"
+            if uncertain else
+            str(exc)[:500] if type(exc).__name__ in safe_detail_types else
+            "SuperBatch stage failed; the confirmed file copy was retained"
+        )
         await asyncio.wait_for(run_async(
             _batch_item_update, item_id,
             state="unrecoverable" if uncertain else "failed",
             stage=stage or current[13],
             error_class="StorageCopyOutcomeUnknown" if uncertain else type(exc).__name__,
-            error_detail=str(exc)[:500] if type(exc).__name__ == "AmbiguousMovieIdentity" else "SuperBatch stage failed or timed out; confirmed copies retained",
+            error_detail=error_detail,
         ), timeout=10)
     except Exception as checkpoint_exc:
         logger.error("SuperBatch failure checkpoint unavailable item=%s (%s)", item_id, type(checkpoint_exc).__name__)
@@ -13446,7 +13558,26 @@ async def batch_status_command(update: Update, context: ContextTypes.DEFAULT_TYP
     if not update.effective_user or not is_admin(update.effective_user.id):
         return
     admin_id = update.effective_user.id
-    batch_id = context.args[0].strip() if context.args else None
+    command_args = list(getattr(context, "args", None) or [])
+    page = 1
+    if len(command_args) > 2:
+        await _safe_batch_reply(
+            update.effective_message,
+            "Usage: /batchstatus [batch_id] [identity_page]",
+        )
+        return
+    batch_id = str(command_args[0]).strip() if command_args else None
+    if len(command_args) == 2:
+        try:
+            page = int(command_args[1])
+            if page < 1 or page > 1000:
+                raise ValueError
+        except (TypeError, ValueError):
+            await _safe_batch_reply(
+                update.effective_message,
+                "Identity review page must be a positive number.",
+            )
+            return
     if not batch_id:
         try:
             batch_id = await run_async(_batch_latest_job_id, admin_id)
@@ -13489,22 +13620,56 @@ async def batch_status_command(update: Update, context: ContextTypes.DEFAULT_TYP
         f"Unrecoverable: {snapshot[9]} | Pending: {snapshot[10]} | "
         f"Processing: {snapshot[11]}"
     )
+    failure_groups = []
+    if snapshot[8] or snapshot[9]:
+        try:
+            failure_groups = await run_async(
+                _batch_failure_groups_fetch, batch_id, admin_id
+            )
+        except Exception as exc:
+            logger.error("Batch failure breakdown lookup failed (%s)", type(exc).__name__)
+    if failure_groups:
+        retry_budget = sum(int(row[3] or 0) for row in failure_groups)
+        status_text += "\n\nFailure breakdown (type · stage · files):\n" + "\n".join(
+            f"{str(row[0])[:48]} · {str(row[1])[:28]} · {row[2]}"
+            + (f" — {str(row[4])[:110]}" if len(row) > 4 and row[4] else "")
+            for row in failure_groups
+        )
+        if retry_budget:
+            status_text += f"\nAuto-retry budget remains for {retry_budget} failed file(s)."
+        if any(str(row[0]) == "AmbiguousMovieIdentity" for row in failure_groups):
+            status_text += "\nAmbiguous identities need review; the bot will not guess a catalogue title."
     if snapshot[8]:
         status_text += (
-            "\n\nTemporary failures retry automatically. "
-            f"Optional manual retry: /batchretry {snapshot[0]}"
+            f"\n\nManual retry, if needed: /batchretry {snapshot[0]}"
         )
     await _safe_batch_reply(update.effective_message, status_text)
 
     from catalog_identity import pending_identity_reviews
     reviews = await run_async(pending_identity_reviews, get_db_connection, close_db_connection,
-                              batch_id, admin_id)
-    if reviews:
-        text = "Identity review needed (files retained):\n" + "\n".join(
+                              batch_id, admin_id, 8, (page - 1) * 8)
+    if isinstance(reviews, tuple) and len(reviews) == 2:
+        review_rows, review_total = reviews
+    else:
+        review_rows, review_total = [], 0
+    if review_rows:
+        pages = max(1, (int(review_total or 0) + 7) // 8)
+        text = f"Identity review needed (files retained) · page {page}/{pages}:\n" + "\n".join(
             f"Item {item_id}: {str(name or '')[:90]}\n{str(reason or '')[:230]}"
-            for item_id, name, reason in reviews)
-        await _safe_batch_reply(update.effective_message, text +
-            "\nChoose after checking: /batchresolve <item_id> <catalogue_id>, then /batchretry " + batch_id)
+            for item_id, name, reason, _total in review_rows)
+        text += (
+            "\nChoose only after checking the file: /batchresolve <item_id> <catalogue_id>, "
+            f"then /batchretry {batch_id}"
+        )
+        if page < pages:
+            text += f"\nNext identity page: /batchstatus {batch_id} {page + 1}"
+        await _safe_batch_reply(update.effective_message, text)
+    elif review_total:
+        await _safe_batch_reply(
+            update.effective_message,
+            f"Identity review page {page} is empty. {review_total} unresolved file(s) exist; "
+            f"pages: 1-{max(1, (int(review_total or 0) + 7) // 8)}.",
+        )
 
 
 async def batch_resolve_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
