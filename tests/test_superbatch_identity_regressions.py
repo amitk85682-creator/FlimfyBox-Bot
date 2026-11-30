@@ -101,6 +101,9 @@ def _load_batch_status(*, snapshot, failure_groups=(), review_result=()):
         "_batch_job_snapshot": snapshot_lookup,
         "_batch_failure_groups_fetch": failure_lookup,
         "_safe_batch_reply": reply,
+        "BATCH_IDENTITY_REVIEW_ERROR_CLASSES": (
+            "AmbiguousMovieIdentity", "MissingMovieIdentity", "MovieIdentityUnresolved",
+        ),
         "get_db_connection": lambda: None,
         "close_db_connection": lambda _conn: None,
         "logger": logging.getLogger("test_batch_status"),
@@ -215,7 +218,7 @@ def test_batch_status_explains_failure_classes_and_manual_identity_review():
     asyncio.run(command(update, SimpleNamespace(args=[])))
     assert "Failure breakdown" in replies[0]
     assert "AmbiguousMovieIdentity" in replies[0]
-    assert "Auto-retry budget remains for 2 failed file(s)." in replies[0]
+    assert "Automatic recovery is queued for 2 file(s)" in replies[0]
     assert "will not guess" in replies[0]
     assert "page 1/2" in replies[1]
     assert "Next identity page: /batchstatus batch-test 2" in replies[1]

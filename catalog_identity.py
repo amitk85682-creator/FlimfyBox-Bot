@@ -12,7 +12,7 @@ class AmbiguousMovieIdentity(ValueError):
 
 
 class MetadataProviderTransientError(RuntimeError):
-    """An upstream outage that may succeed on the batch's bounded retry."""
+    """An upstream outage that may succeed on a later background retry."""
 
 
 class MetadataProviderConfigurationError(RuntimeError):
@@ -294,7 +294,10 @@ def pending_identity_reviews(connect, close, batch_id, admin_id, limit=8, offset
         cur.execute('''SELECT i.id, i.file_name, i.error_detail, COUNT(*) OVER()
                        FROM ingestion_batch_items i JOIN ingestion_batches b ON b.id=i.batch_id
                        WHERE b.id=%s AND b.admin_id=%s AND i.state='failed'
-                         AND i.error_class='AmbiguousMovieIdentity'
+                         AND i.error_class IN (
+                             'AmbiguousMovieIdentity', 'MissingMovieIdentity',
+                             'MovieIdentityUnresolved'
+                         )
                        ORDER BY i.id LIMIT %s OFFSET %s''',
                     (batch_id, admin_id, limit, offset))
         rows = cur.fetchall()
@@ -303,7 +306,10 @@ def pending_identity_reviews(connect, close, batch_id, admin_id, limit=8, offset
         cur.execute('''SELECT COUNT(*)
                        FROM ingestion_batch_items i JOIN ingestion_batches b ON b.id=i.batch_id
                        WHERE b.id=%s AND b.admin_id=%s AND i.state='failed'
-                         AND i.error_class='AmbiguousMovieIdentity' ''',
+                         AND i.error_class IN (
+                             'AmbiguousMovieIdentity', 'MissingMovieIdentity',
+                             'MovieIdentityUnresolved'
+                         ) ''',
                     (batch_id, admin_id))
         count_row = cur.fetchone()
         return rows, (count_row[0] if count_row else 0)
@@ -327,7 +333,10 @@ def resolve_review_item(connect, close, item_id, movie_id, admin_id):
                            updated_at=NOW()
                        FROM ingestion_batches b
                        WHERE b.id=i.batch_id AND b.admin_id=%s AND i.id=%s
-                         AND i.state='failed' AND i.error_class='AmbiguousMovieIdentity'
+                         AND i.state='failed' AND i.error_class IN (
+                             'AmbiguousMovieIdentity', 'MissingMovieIdentity',
+                             'MovieIdentityUnresolved'
+                         )
                          AND i.storage_pending_chat IS NULL
                          AND EXISTS(SELECT 1 FROM movies WHERE id=%s)
                        RETURNING i.batch_id''', (movie_id, movie_id, admin_id, item_id, movie_id))

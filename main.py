@@ -33,6 +33,12 @@ from typing import Optional
 from psycopg2 import pool
 from io import BytesIO
 from observability import current_request_id, log_search_timing
+from services.batch_reliability import (
+    TRANSIENT_BATCH_ERROR_CLASSES,
+    MANUAL_REVIEW_BATCH_ERROR_CLASSES,
+    is_batch_error_retryable,
+    batch_retry_backoff_seconds,
+)
 
 # Naya Lock banaya Auto-Batch ke liye
 auto_batch_lock = asyncio.Lock()
@@ -102,8 +108,14 @@ GEMINI_RECONCILIATION_TIMEOUT_SECONDS = 25
 SUPERBATCH_IDENTITY_TIMEOUT_SECONDS = 35
 SUPERBATCH_MOVIE_TIMEOUT_SECONDS = 100
 SUPERBATCH_IDENTIFICATION_TOTAL_TIMEOUT_SECONDS = 300
+# Transient allowlisted infrastructure failures retry without an attempt cap.
+# This limit applies only to unexpected/unclassified errors.
 AUTO_BATCH_MAX_ATTEMPTS = 5
-AUTO_BATCH_AMBIGUOUS_MAX_ATTEMPTS = 2
+BATCH_RETRY_ERROR_CLASSES = tuple(sorted(TRANSIENT_BATCH_ERROR_CLASSES))
+BATCH_MANUAL_REVIEW_ERROR_CLASSES = tuple(sorted(MANUAL_REVIEW_BATCH_ERROR_CLASSES))
+BATCH_IDENTITY_REVIEW_ERROR_CLASSES = (
+    "AmbiguousMovieIdentity", "MissingMovieIdentity", "MovieIdentityUnresolved",
+)
 BATCH_RECOVERY_ITEM_TIMEOUT_SECONDS = 180
 
 # ==================== 2. AB IMDB CHECK KAREIN (AB YE SAFE HAI) ====================
@@ -3386,8 +3398,8 @@ def _batch_items_fetch(batch_id, unfinished_only=False):
                 FROM ingestion_batch_items WHERE batch_id = %s
             """
             if unfinished_only:
-                # Background recovery requeues bounded safe failures first;
-                # this query returns the active work it can now claim.
+                # Background recovery requeues eligible safe failures first;
+                # this returns work that can now be claimed independently.
                 query += " AND state IN ('pending', 'processing')"
             cur.execute(query + " ORDER BY update_id, id", (batch_id,))
             return cur.fetchall()
@@ -3496,13 +3508,35 @@ def _batch_job_snapshot(batch_id, admin_id):
                        COUNT(i.id) FILTER (WHERE i.state = 'failed'),
                        COUNT(i.id) FILTER (WHERE i.state = 'unrecoverable'),
                        COUNT(i.id) FILTER (WHERE i.state = 'pending'),
-                       COUNT(i.id) FILTER (WHERE i.state = 'processing')
+                       COUNT(i.id) FILTER (WHERE i.state = 'processing'),
+                       COUNT(i.id) FILTER (WHERE
+                           i.state = 'failed'
+                           AND i.storage_pending_chat IS NULL
+                           AND i.stage IN (
+                               'accepted', 'identity_reconciliation', 'metadata_lookup',
+                               'movie_db_committed', 'storage_copying', 'storage_copied',
+                               'file_db_committed'
+                           )
+                           AND (
+                               i.error_class = ANY(%s)
+                               OR (
+                                   NOT (COALESCE(i.error_class, '') = ANY(%s))
+                                   AND i.attempts < %s
+                               )
+                           )
+                       ),
+                       COUNT(i.id) FILTER (WHERE
+                           i.state = 'failed'
+                           AND i.error_class = ANY(%s)
+                       )
                 FROM ingestion_batches b
                 LEFT JOIN ingestion_batch_items i ON i.batch_id = b.id
                 WHERE b.id = %s AND b.admin_id = %s
                 GROUP BY b.id
                 """,
-                (batch_id, admin_id),
+                (list(BATCH_RETRY_ERROR_CLASSES),
+                 list(BATCH_MANUAL_REVIEW_ERROR_CLASSES), AUTO_BATCH_MAX_ATTEMPTS,
+                 list(BATCH_IDENTITY_REVIEW_ERROR_CLASSES), batch_id, admin_id),
             )
             return cur.fetchone()
     finally:
@@ -3528,15 +3562,13 @@ def _batch_failure_groups_fetch(batch_id, admin_id):
                                'movie_db_committed', 'storage_copying', 'storage_copied',
                                'file_db_committed'
                            )
-                           AND COALESCE(i.error_class, '') NOT IN (
-                               'UnsupportedMedia', 'QualityDowngrade', 'NoStorageChannels',
-                               'StorageCopyOutcomeUnknown', 'PartialStorageCopyOutcomeUnknown',
-                               'MetadataProviderConfigurationError'
+                           AND (
+                               i.error_class = ANY(%s)
+                               OR (
+                                   NOT (COALESCE(i.error_class, '') = ANY(%s))
+                                   AND i.attempts < %s
+                               )
                            )
-                           AND i.attempts < CASE
-                               WHEN i.error_class = 'AmbiguousMovieIdentity' THEN %s
-                               ELSE %s
-                           END
                        ),
                        MAX(i.error_detail) FILTER (WHERE i.error_class IN (
                            'AmbiguousMovieIdentity', 'MetadataProviderTransientError',
@@ -3550,7 +3582,8 @@ def _batch_failure_groups_fetch(batch_id, admin_id):
                 ORDER BY COUNT(*) DESC, 1, 2
                 LIMIT 12
                 """,
-                (AUTO_BATCH_AMBIGUOUS_MAX_ATTEMPTS, AUTO_BATCH_MAX_ATTEMPTS,
+                (list(BATCH_RETRY_ERROR_CLASSES),
+                 list(BATCH_MANUAL_REVIEW_ERROR_CLASSES), AUTO_BATCH_MAX_ATTEMPTS,
                  batch_id, admin_id),
             )
             return cur.fetchall()
@@ -3651,7 +3684,7 @@ def _batch_item_retry_failed(batch_id, admin_id):
 
 
 def _batch_items_retry_due(batch_id):
-    """Requeue bounded failures that can safely be retried without an admin."""
+    """Requeue safe transient failures; unexpected errors remain bounded."""
     conn = get_db_connection()
     if not conn:
         raise RuntimeError("Database unavailable while scheduling batch retries")
@@ -3665,7 +3698,6 @@ def _batch_items_retry_due(batch_id):
                     updated_at = CURRENT_TIMESTAMP
                 WHERE batch_id = %s
                   AND state = 'failed'
-                  AND attempts < %s
                   AND storage_pending_chat IS NULL
                   AND stage IN (
                       'accepted', 'identity_reconciliation', 'metadata_lookup',
@@ -3673,15 +3705,16 @@ def _batch_items_retry_due(batch_id):
                       'file_db_committed'
                   )
                   AND (retry_after_at IS NULL OR retry_after_at <= CURRENT_TIMESTAMP)
-                  AND COALESCE(error_class, '') NOT IN (
-                      'UnsupportedMedia', 'QualityDowngrade', 'NoStorageChannels',
-                      'StorageCopyOutcomeUnknown', 'PartialStorageCopyOutcomeUnknown'
+                  AND (
+                      error_class = ANY(%s)
+                      OR (
+                          NOT (COALESCE(error_class, '') = ANY(%s))
+                          AND attempts < %s
+                      )
                   )
-                  AND (error_class IS DISTINCT FROM 'AmbiguousMovieIdentity'
-                       OR attempts < %s)
                 """,
-                (batch_id, AUTO_BATCH_MAX_ATTEMPTS,
-                 AUTO_BATCH_AMBIGUOUS_MAX_ATTEMPTS),
+                (batch_id, list(BATCH_RETRY_ERROR_CLASSES),
+                 list(BATCH_MANUAL_REVIEW_ERROR_CLASSES), AUTO_BATCH_MAX_ATTEMPTS),
             )
             retried = cur.rowcount
         conn.commit()
@@ -3695,7 +3728,7 @@ def _batch_items_retry_due(batch_id):
 
 def _batch_retry_after(attempts):
     """Exponential backoff for retries, capped at fifteen minutes."""
-    delay_seconds = min(30 * (2 ** max(0, int(attempts or 1) - 1)), 900)
+    delay_seconds = batch_retry_backoff_seconds(attempts)
     return datetime.now(timezone.utc) + timedelta(seconds=delay_seconds)
 
 
@@ -3726,7 +3759,6 @@ def _batch_recovery_jobs_fetch(limit=20):
                                     AND (i.lease_until IS NULL
                                          OR i.lease_until < CURRENT_TIMESTAMP))
                                 OR (i.state = 'failed'
-                                    AND i.attempts < %s
                                     AND i.storage_pending_chat IS NULL
                                     AND i.stage IN (
                                         'accepted', 'identity_reconciliation', 'metadata_lookup',
@@ -3735,13 +3767,14 @@ def _batch_recovery_jobs_fetch(limit=20):
                                     )
                                     AND (i.retry_after_at IS NULL
                                          OR i.retry_after_at <= CURRENT_TIMESTAMP)
-                                    AND COALESCE(i.error_class, '') NOT IN (
-                                        'UnsupportedMedia', 'QualityDowngrade',
-                                        'NoStorageChannels', 'StorageCopyOutcomeUnknown',
-                                        'PartialStorageCopyOutcomeUnknown'
+                                    AND (
+                                        i.error_class = ANY(%s)
+                                        OR (
+                                            NOT (COALESCE(i.error_class, '') = ANY(%s))
+                                            AND i.attempts < %s
+                                        )
                                     )
-                                    AND (i.error_class IS DISTINCT FROM 'AmbiguousMovieIdentity'
-                                         OR i.attempts < %s))
+                                    )
                             )
                     )
                     OR (
@@ -3759,27 +3792,29 @@ def _batch_recovery_jobs_fetch(limit=20):
                             SELECT 1 FROM ingestion_batch_items AS i
                             WHERE i.batch_id=b.id
                               AND i.state='failed'
-                              AND i.attempts < %s
                               AND i.storage_pending_chat IS NULL
                               AND i.stage IN (
                                   'accepted', 'identity_reconciliation', 'metadata_lookup',
                                   'movie_db_committed', 'storage_copying', 'storage_copied',
                                   'file_db_committed'
                               )
-                              AND COALESCE(i.error_class, '') NOT IN (
-                                  'UnsupportedMedia', 'QualityDowngrade', 'NoStorageChannels',
-                                  'StorageCopyOutcomeUnknown', 'PartialStorageCopyOutcomeUnknown'
+                              AND (
+                                  i.error_class = ANY(%s)
+                                  OR (
+                                      NOT (COALESCE(i.error_class, '') = ANY(%s))
+                                      AND i.attempts < %s
+                                  )
                               )
-                              AND (i.error_class IS DISTINCT FROM 'AmbiguousMovieIdentity'
-                                   OR i.attempts < %s)
                         )
                     )
                 )
                 ORDER BY b.updated_at
                 LIMIT %s
                 """,
-                (AUTO_BATCH_MAX_ATTEMPTS, AUTO_BATCH_AMBIGUOUS_MAX_ATTEMPTS,
-                 AUTO_BATCH_MAX_ATTEMPTS, AUTO_BATCH_AMBIGUOUS_MAX_ATTEMPTS,
+                (list(BATCH_RETRY_ERROR_CLASSES),
+                 list(BATCH_MANUAL_REVIEW_ERROR_CLASSES), AUTO_BATCH_MAX_ATTEMPTS,
+                 list(BATCH_RETRY_ERROR_CLASSES),
+                 list(BATCH_MANUAL_REVIEW_ERROR_CLASSES), AUTO_BATCH_MAX_ATTEMPTS,
                  max(1, min(int(limit), 100))),
             )
             return cur.fetchall()
@@ -11957,7 +11992,7 @@ async def superbatch_done(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def _mark_superbatch_item_failed(item_id, exc, stage=None):
-    """A broken checkpoint must not abort the remaining movies/files."""
+    """Persist one isolated failure and schedule only safely retryable errors."""
     if not item_id:
         return
     try:
@@ -11967,10 +12002,19 @@ async def _mark_superbatch_item_failed(item_id, exc, stage=None):
         uncertain = len(current) > 18 and current[18] is not None
         safe_detail_types = {
             "AmbiguousMovieIdentity",
+            "MissingMovieIdentity",
+            "MovieIdentityUnresolved",
             "MetadataProviderTransientError",
             "MetadataProviderConfigurationError",
             "TimeoutError",
         }
+        error_class = type(exc).__name__
+        attempts = int(current[14] or 0)
+        # _batch_item_claim already counted active processing attempts. Metadata
+        # failures happen before files are claimed, so count those here.
+        if current[12] != "processing":
+            attempts += 1
+        retryable = not uncertain and is_batch_error_retryable(error_class, attempts)
         error_detail = (
             "Storage request outcome is unknown; verify before retrying"
             if uncertain else
@@ -11980,9 +12024,11 @@ async def _mark_superbatch_item_failed(item_id, exc, stage=None):
         await asyncio.wait_for(run_async(
             _batch_item_update, item_id,
             state="unrecoverable" if uncertain else "failed",
+            attempts=attempts,
             stage=stage or current[13],
-            error_class="StorageCopyOutcomeUnknown" if uncertain else type(exc).__name__,
+            error_class="StorageCopyOutcomeUnknown" if uncertain else error_class,
             error_detail=error_detail,
+            retry_after_at=_batch_retry_after(attempts) if retryable else None,
         ), timeout=10)
     except Exception as checkpoint_exc:
         logger.error("SuperBatch failure checkpoint unavailable item=%s (%s)", item_id, type(checkpoint_exc).__name__)
@@ -12172,8 +12218,10 @@ async def _superbatch_done_impl(
 
             if not result:
                 logger.warning(f"Superbatch: '{display_name}' process nahi ho paya, skip kar raha hoon.")
+                from catalog_identity import AmbiguousMovieIdentity
                 await mark_movie_files_failed(
-                    ValueError("Movie identity unresolved"), "identity_reconciliation"
+                    AmbiguousMovieIdentity("Movie identity unresolved; review required"),
+                    "identity_reconciliation",
                 )
                 continue
 
@@ -12377,15 +12425,26 @@ async def _superbatch_done_impl(
         logger.warning("Final batch snapshot unavailable (%s)", type(exc).__name__)
         batch_snapshot = None
     saved_count = batch_snapshot[6] if batch_snapshot else total_files_saved
-    failed_count = batch_snapshot[8] if batch_snapshot else "unknown"
+    auto_retry_count = batch_snapshot[12] if batch_snapshot and len(batch_snapshot) > 12 else 0
+    identity_review_count = batch_snapshot[13] if batch_snapshot and len(batch_snapshot) > 13 else 0
+    failed_count = (
+        max(0, batch_snapshot[8] - auto_retry_count - identity_review_count)
+        if batch_snapshot else "unknown"
+    )
     unrecoverable_count = batch_snapshot[9] if batch_snapshot else "unknown"
     skipped_count = batch_snapshot[7] if batch_snapshot else "unknown"
     pending_count = (
         batch_snapshot[10] + batch_snapshot[11]
         if batch_snapshot and len(batch_snapshot) > 11 else "unknown"
     )
-    automatic_retry_count = globals().get("AUTO_BATCH_MAX_ATTEMPTS", 5)
-
+    identity_review_hint = (
+        "Open /batchstatus to review retained identity conflicts.\n"
+        if identity_review_count else ""
+    )
+    manual_retry_hint = (
+        f"Optional manual retry: <code>/batchretry {batch_id}</code>"
+        if isinstance(failed_count, int) and failed_count > 0 else ""
+    )
     # 🎉 NAYA: Final Message (HTML format me)
     final_text = (
         f"🎉 <b>SUPER BATCH COMPLETED!</b>\n\n"
@@ -12393,14 +12452,16 @@ async def _superbatch_done_impl(
         f"💾 <b>Total Files Saved in DB:</b> {saved_count}\n"
         f"⏭️ <b>Skipped:</b> {skipped_count} | "
         f"❌ <b>Failed:</b> {failed_count} | "
+        f"🔄 <b>Auto-retry queued:</b> {auto_retry_count} | "
+        f"🧭 <b>Identity review:</b> {identity_review_count} | "
         f"⏳ <b>Queued auto-resume:</b> {pending_count} | "
         f"⚠️ <b>Unrecoverable:</b> {unrecoverable_count}\n"
         f"🚀 <b>Movies/Series Auto-Posted:</b> {len(movies_posted_list)}/{total_movies}\n\n"
         f"<b>📑 Posted List:</b>\n{posted_names}\n\n"
-        f"Temporary failures retry automatically (up to {automatic_retry_count} attempts); "
-        "pending files resume automatically.\n"
+        "Temporary provider, network, and database failures retry automatically with capped backoff; "
+        "identity conflicts stay safely held until reviewed.\n"
         f"Inspect: <code>/batchstatus {batch_id}</code>\n"
-        f"Optional manual retry: <code>/batchretry {batch_id}</code>"
+        f"{identity_review_hint}{manual_retry_hint}"
     )
 
     if not await _safe_batch_status_edit(status_msg, final_text, parse_mode='HTML'):
@@ -12872,6 +12933,12 @@ async def _pm_save_file_locked(
             state="failed", stage="identity_reconciliation",
             error_class=quality_check_error,
             error_detail="Existing file or quality could not be verified",
+            retry_after_at=(
+                _batch_retry_after(saved_item[14])
+                if saved_item and is_batch_error_retryable(
+                    quality_check_error, saved_item[14]
+                ) else None
+            ),
         )
         return None
 
@@ -13090,6 +13157,12 @@ async def _pm_save_file_locked(
             error_detail=(
                 f"File DB save failed: {type(exc).__name__}: "
                 f"{str(exc)[:300]}"
+            ),
+            retry_after_at=(
+                _batch_retry_after(saved_item[14])
+                if saved_item and uncertain_chat is None
+                and is_batch_error_retryable(type(exc).__name__, saved_item[14])
+                else None
             ),
         )
         return None
@@ -13613,10 +13686,15 @@ async def batch_status_command(update: Update, context: ContextTypes.DEFAULT_TYP
             update.effective_message, "❌ Batch not found for this admin."
         )
         return
+    auto_retry_count = snapshot[12] if len(snapshot) > 12 else 0
+    identity_review_count = snapshot[13] if len(snapshot) > 13 else 0
+    terminal_failed = max(0, snapshot[8] - auto_retry_count - identity_review_count)
     status_text = (
         f"Batch: {snapshot[0]}\nStatus: {snapshot[2]}\n"
         f"Items: {snapshot[5]} | Saved: {snapshot[6]} | "
-        f"Skipped: {snapshot[7]} | Failed: {snapshot[8]} | "
+        f"Skipped: {snapshot[7]} | Failed: "
+        f"{terminal_failed} | Auto-retry: {auto_retry_count} | "
+        f"Identity review: {identity_review_count} | "
         f"Unrecoverable: {snapshot[9]} | Pending: {snapshot[10]} | "
         f"Processing: {snapshot[11]}"
     )
@@ -13636,10 +13714,13 @@ async def batch_status_command(update: Update, context: ContextTypes.DEFAULT_TYP
             for row in failure_groups
         )
         if retry_budget:
-            status_text += f"\nAuto-retry budget remains for {retry_budget} failed file(s)."
-        if any(str(row[0]) == "AmbiguousMovieIdentity" for row in failure_groups):
-            status_text += "\nAmbiguous identities need review; the bot will not guess a catalogue title."
-    if snapshot[8]:
+            status_text += (
+                f"\nAutomatic recovery is queued for {retry_budget} file(s); "
+                "known transient errors retry without a fixed attempt limit."
+            )
+        if any(str(row[0]) in BATCH_IDENTITY_REVIEW_ERROR_CLASSES for row in failure_groups):
+            status_text += "\nIdentity needs review; the bot will not guess a catalogue title."
+    if terminal_failed:
         status_text += (
             f"\n\nManual retry, if needed: /batchretry {snapshot[0]}"
         )
