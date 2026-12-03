@@ -6201,23 +6201,40 @@ def fetch_movie_metadata(query: str, search_year: str = "", search_lang: str = "
 
     try:
         omdb_resp = None
+        omdb_provider_error = None
         
         # ━━━━━ STEP 1: OMDb Search (agar key hai toh) ━━━━━
         if omdb_api_key and not is_imdb_id:
             from catalog_identity import lookup_omdb_identity
-            omdb_resp = lookup_omdb_identity(
-                requests, omdb_api_key, search_query, search_year, hint_category
-            )
+            try:
+                omdb_resp = lookup_omdb_identity(
+                    requests, omdb_api_key, search_query, search_year, hint_category
+                )
+            except (MetadataProviderTransientError, MetadataProviderConfigurationError) as exc:
+                # OMDb is optional: its quota or credential failure must not
+                # prevent a valid TMDb result from identifying the same file.
+                omdb_provider_error = exc
+                logger.warning(
+                    'OMDb metadata unavailable; continuing with TMDb (%s)',
+                    type(exc).__name__,
+                )
         elif omdb_api_key and is_imdb_id:
-            resp = provider_json(
-                requests,
-                'https://www.omdbapi.com/',
-                params={'i': search_query, 'apikey': omdb_api_key, 'plot': 'full'},
-                timeout=10,
-                provider='OMDb',
-            )
-            if resp.get("Response") == "True":
-                omdb_resp = resp
+            try:
+                resp = provider_json(
+                    requests,
+                    'https://www.omdbapi.com/',
+                    params={'i': search_query, 'apikey': omdb_api_key, 'plot': 'full'},
+                    timeout=10,
+                    provider='OMDb',
+                )
+                if resp.get("Response") == "True":
+                    omdb_resp = resp
+            except (MetadataProviderTransientError, MetadataProviderConfigurationError) as exc:
+                omdb_provider_error = exc
+                logger.warning(
+                    'OMDb metadata unavailable; continuing with TMDb (%s)',
+                    type(exc).__name__,
+                )
 
         # ━━━━━ STEP 2: OMDb se data mila — process karo ━━━━━
         if omdb_resp:
@@ -6328,6 +6345,8 @@ def fetch_movie_metadata(query: str, search_year: str = "", search_lang: str = "
         
         # 🔧 FIX: search/multi use karo (movie + tv dono milenge) 
         if is_imdb_id:
+            if omdb_provider_error:
+                raise omdb_provider_error
             return None
 
         tmdb_search = f"https://api.themoviedb.org/3/search/multi?api_key={tmdb_api_key}&query={quote(search_query)}"
@@ -6350,11 +6369,15 @@ def fetch_movie_metadata(query: str, search_year: str = "", search_lang: str = "
             
             if not t_resp.get('results'):
                 logger.warning('TMDb metadata search returned no results')
+                if omdb_provider_error:
+                    raise omdb_provider_error
                 return None
 
         # 🔧 FIX: Smart match — blindly first nahi lega!
         best_match = _find_best_tmdb_match(t_resp['results'], search_query, search_year, hint_category)
         if not best_match:
+            if omdb_provider_error:
+                raise omdb_provider_error
             return None
 
         title = best_match.get('title') or best_match.get('name') or search_query

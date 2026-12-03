@@ -6,6 +6,7 @@ import re
 import unicodedata
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import quote
 
 import pytest
 
@@ -61,6 +62,71 @@ def _response(status, payload=None, error=None):
     else:
         json = lambda: payload
     return SimpleNamespace(status_code=status, json=json)
+
+
+def _load_metadata_fetcher(request_get, *, omdb_key="omdb-test-key"):
+    tree = ast.parse((ROOT / "main.py").read_text(encoding="utf-8"))
+    node = next(
+        item for item in tree.body
+        if isinstance(item, ast.FunctionDef) and item.name == "fetch_movie_metadata"
+    )
+    namespace = {
+        "os": SimpleNamespace(environ={"OMDB_API_KEY": omdb_key} if omdb_key else {}),
+        "re": re,
+        "requests": SimpleNamespace(get=request_get),
+        "TMDB_API_KEY": "tmdb-test-key",
+        "quote": quote,
+        "logger": logging.getLogger("test_metadata_fallback"),
+        "normalize_artwork_url": lambda value: value,
+        "_find_best_tmdb_match": lambda results, *_args: results[0] if results else None,
+    }
+    exec(compile(ast.Module(body=[node], type_ignores=[]), "main.py", "exec"), namespace)
+    return namespace["fetch_movie_metadata"]
+
+
+@pytest.mark.parametrize("omdb_response", [
+    (401, {"Response": "False", "Error": "Invalid API key!"}),
+    (429, {}),
+    (200, {"Response": "False", "Error": "Request limit reached!"}),
+])
+def test_omdb_failure_falls_back_to_valid_tmdb_metadata(omdb_response):
+    calls = []
+
+    def request_get(url, **_kwargs):
+        calls.append(url)
+        if "omdbapi.com" in url:
+            return _response(*omdb_response)
+        if "/external_ids" in url:
+            return _response(200, {"imdb_id": "tt1234567"})
+        return _response(200, {"results": [{
+            "id": 42,
+            "media_type": "movie",
+            "title": "Example Film",
+            "release_date": "2024-01-01",
+            "overview": "A verified TMDb result",
+            "vote_average": 7.4,
+            "poster_path": "/poster.jpg",
+        }]})
+
+    metadata = _load_metadata_fetcher(request_get)(
+        "Example Film", "2024", "", False, "Movie", False
+    )
+
+    assert metadata is not None
+    assert metadata[0] == "Example Film"
+    assert metadata[4] == "tt1234567"
+    assert any("api.themoviedb.org/3/search/multi" in call for call in calls)
+
+
+def test_omdb_and_tmdb_outages_remain_visible_for_retry():
+    def request_get(url, **_kwargs):
+        if "omdbapi.com" in url:
+            return _response(429, {})
+        return _response(502, {})
+
+    fetch_metadata = _load_metadata_fetcher(request_get)
+    with pytest.raises(MetadataProviderTransientError, match="TMDb temporarily returned HTTP 502"):
+        fetch_metadata("Example Film", "2024", "", False, "Movie", False)
 
 
 def _load_batch_status(*, snapshot, failure_groups=(), review_result=()):
