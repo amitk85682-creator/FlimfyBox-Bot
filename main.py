@@ -178,12 +178,97 @@ PUBLIC_BOT_COMMANDS = [
 ]
 # ================= CONFIGURATION =================
 # ================= CONFIGURATION =================
-ANIME_CHANNEL_ID = "-1003523910286"
+DEFAULT_ANIME_CHANNEL_ID = "-1003523910286"
+ANIME_CHANNEL_ID = (
+    os.environ.get("ANIME_CHANNEL_ID", DEFAULT_ANIME_CHANNEL_ID).strip()
+    or DEFAULT_ANIME_CHANNEL_ID
+)
+
+_TMDB_GENRE_ID_MAP = {
+    12: "Adventure",
+    14: "Fantasy",
+    16: "Animation",
+    18: "Drama",
+    27: "Horror",
+    28: "Action",
+    35: "Comedy",
+    36: "History",
+    37: "Western",
+    53: "Thriller",
+    80: "Crime",
+    99: "Documentary",
+    878: "Sci-Fi",
+    9648: "Mystery",
+    10402: "Music",
+    10749: "Romance",
+    10751: "Family",
+    10752: "War",
+    10759: "Action & Adventure",
+    10762: "Kids",
+    10765: "Sci-Fi & Fantasy",
+    10768: "War & Politics",
+}
+
+
+def _get_anime_channel_ids():
+    """Return configured Anime channel ID(s), honoring ANIME_CHANNEL_ID env override."""
+    raw = os.environ.get("ANIME_CHANNEL_ID", "").strip()
+    if raw:
+        channels = [ch.strip() for ch in raw.split(",") if ch.strip()]
+        if channels:
+            return channels
+    fallback = str(ANIME_CHANNEL_ID or DEFAULT_ANIME_CHANNEL_ID).strip()
+    return [fallback] if fallback else []
+
+
+def _get_broadcast_channel_ids():
+    """Return configured standard broadcast channel ID(s) from BROADCAST_CHANNELS."""
+    raw = os.environ.get("BROADCAST_CHANNELS", "")
+    return [ch.strip() for ch in raw.split(",") if ch.strip()]
+
+
+def _is_anime_post(category="", genre="", language="", content_type=""):
+    """Return True when a movie/series should be posted to the Anime channel."""
+    cat_low = str(category or "").strip().lower()
+    ct_low = str(content_type or "").strip().lower()
+    genre_low = str(genre or "").strip().lower()
+    lang_low = str(language or "").strip().lower()
+
+    if any(tok in cat_low for tok in ("anime", "cartoon", "animation")):
+        return True
+    if any(tok in ct_low for tok in ("anime", "cartoon", "animation")):
+        return True
+    if any(tok in genre_low for tok in ("anime", "isekai", "shonen", "shojo", "seinen", "donghua")):
+        return True
+
+    if "animation" in genre_low:
+        lang_tokens = {
+            tok.strip()
+            for tok in re.split(r"[^a-z]+", lang_low)
+            if tok.strip()
+        }
+        if lang_tokens & {"japanese", "japan", "ja", "jp", "jap"}:
+            return True
+
+    return False
+
+
+def _resolve_post_target_channels(category="", genre="", language="", content_type=""):
+    """Resolve (target_channels, is_anime) for all channel posting handlers."""
+    is_anime = _is_anime_post(
+        category=category,
+        genre=genre,
+        language=language,
+        content_type=content_type,
+    )
+    if is_anime:
+        return _get_anime_channel_ids(), True
+    return _get_broadcast_channel_ids(), False
 # =================================================
 
 async def post_to_topic_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """
-    Forum topic par post karo + DB mein save karo (Restore ke liye)
+    Channel par post karo + DB mein save karo (Restore ke liye)
     """
     user_id = update.effective_user.id
     if not is_admin(user_id):
@@ -201,7 +286,8 @@ async def post_to_topic_command(update: Update, context: ContextTypes.DEFAULT_TY
 
     query = """
         SELECT id, title, year, rating, genre, 
-               poster_url, description, category, seasons_data 
+               poster_url, description, category, seasons_data,
+               language, content_type
         FROM movies
     """
 
@@ -233,7 +319,9 @@ async def post_to_topic_command(update: Update, context: ContextTypes.DEFAULT_TY
         return
 
     # --- 2. DATA UNPACK ---
-    movie_id, title, year, rating, genre, poster_url, description, category, seasons_data = movie_data
+    movie_id, title, year, rating, genre, poster_url, description, category, seasons_data = movie_data[:9]
+    movie_language = movie_data[9] if len(movie_data) > 9 else ""
+    movie_content_type = movie_data[10] if len(movie_data) > 10 else ""
     
     import re
     if movie_search_name and seasons_data:
@@ -249,12 +337,12 @@ async def post_to_topic_command(update: Update, context: ContextTypes.DEFAULT_TY
 
     # --- 3. TARGET CHANNEL SELECTION ---
     cat_lower = str(category or "").lower()
-    
-    target_channels = []
-    if "anime" in cat_lower or "cartoon" in cat_lower or "animation" in cat_lower:
-        target_channels = [ANIME_CHANNEL_ID]
-    else:
-        target_channels = [ch.strip() for ch in os.environ.get('BROADCAST_CHANNELS', '').split(',') if ch.strip()]
+    target_channels, is_anime_target = _resolve_post_target_channels(
+        category=category,
+        genre=genre,
+        language=movie_language,
+        content_type=movie_content_type,
+    )
 
     if not target_channels:
         await update.message.reply_text("❌ No channels configured for posting.")
@@ -305,10 +393,10 @@ async def post_to_topic_command(update: Update, context: ContextTypes.DEFAULT_TY
     ])
 
     # --- 7. POST SEND (Anti-Block Mode) ---
-    # 👇 GLOBAL DUPLICATE CHECK — 7 din me kahi bhi post hui ho to skip
-    if is_movie_posted_recently(movie_id, days=7):
+    # 👇 PER-CHANNEL DUPLICATE CHECK — 7 din me same target channel me post hui ho to skip
+    if is_movie_posted_recently(movie_id, days=7, channel_ids=target_channels):
         await update.message.reply_text(
-            f"⏭️ **{title}** pehle se 7 din ke andar post ho chuki hai. Skipping.",
+            f"⏭️ **{title}** pehle se 7 din ke andar is channel mein post ho chuki hai. Skipping.",
             parse_mode='Markdown'
         )
         return
@@ -321,9 +409,11 @@ async def post_to_topic_command(update: Update, context: ContextTypes.DEFAULT_TY
         photo_source = downloaded_poster if downloaded_poster else final_photo
         photo_to_send = await make_landscape_poster(photo_source)
 
-        sent_msg = None
-        for chat_id in target_channels:
+        sent_records = []
+        failed_errors = []
+        for chat_id_str in target_channels:
             try:
+                chat_id = int(chat_id_str)
                 if hasattr(photo_to_send, 'read'):
                     photo_to_send.seek(0)
                 sent = await context.bot.send_photo(
@@ -333,18 +423,33 @@ async def post_to_topic_command(update: Update, context: ContextTypes.DEFAULT_TY
                     parse_mode         = 'Markdown',
                     reply_markup       = keyboard
                 )
-                if not sent_msg:
-                    sent_msg = sent
+                if sent:
+                    sent_records.append((chat_id, sent))
             except Exception as e:
-                logger.error(f"Failed to post to {chat_id}: {e}")
+                logger.error(f"Failed to post to {chat_id_str}: {e}")
+                failed_errors.append(f"{chat_id_str}: {e}")
+
+        if not sent_records:
+            err_detail = failed_errors[0] if failed_errors else "Unknown Telegram error"
+            await update.message.reply_text(
+                f"❌ **{title}** post nahi ho paya.\nError: `{err_detail}`",
+                parse_mode='Markdown'
+            )
+            return
 
         # --- 8. DB SAVE (Restore ke liye) ---
         try:
             bot_info = await context.bot.get_me()
-            if sent_msg:
+            post_content_type = (
+                "adult"  if "adult"    in cat_lower else
+                "anime"  if is_anime_target else
+                "series" if "series"   in cat_lower else
+                "movies"
+            )
+            for posted_chat_id, sent_msg in sent_records:
                 save_post_to_db(
                     movie_id      = movie_id,
-                    channel_id    = target_channels[0],
+                    channel_id    = posted_chat_id,
                     message_id    = sent_msg.message_id,
                     bot_username  = bot_info.username,
                     caption       = caption,
@@ -352,20 +457,16 @@ async def post_to_topic_command(update: Update, context: ContextTypes.DEFAULT_TY
                     media_type    = "photo",
                     keyboard_data = keyboard_data,
                     topic_id      = None,
-                    content_type  = (
-                        "adult"  if "adult"    in cat_lower else
-                        "series" if "series"   in cat_lower else
-                        "anime"  if "anime"    in cat_lower else
-                        "movies"
-                    )
+                    content_type  = post_content_type
                 )
             save_status = "💾 DB mein save hua ✅"
         except Exception as save_err:
             logger.warning(f"Post DB save failed (non-critical): {save_err}")
             save_status = "⚠️ DB save nahi hua"
 
+        target_label = "Anime Channel" if is_anime_target else f"{len(sent_records)}/{len(target_channels)} channel(s)"
         await update.message.reply_text(
-            f"✅ **{title}** posted in Topic `{topic_id}`\n"
+            f"✅ **{title}** posted to {target_label}\n"
             f"{save_status}",
             parse_mode='Markdown'
         )
@@ -3002,20 +3103,44 @@ def save_post_to_db(
         return False
 
 
-# ==================== GLOBAL DUPLICATE POST CHECK ====================
-def is_movie_posted_recently(movie_id, days=7):
-    """Check if movie was posted to ANY channel within last N days.
-    Ye function globally check karta hai — kisi bhi channel me post hui ho to True return karega.
+# ==================== DUPLICATE POST CHECK ====================
+def is_movie_posted_recently(movie_id, days=7, channel_ids=None):
+    """Check if movie was posted within the last N days.
+    When channel_ids is provided, checks only those target channel(s) so a prior
+    post to a different channel (e.g. misrouted normal channel) does not block
+    posting to the Anime channel.
     """
     conn = get_db_connection()
     if not conn:
         return False
     try:
+        safe_days = max(1, int(days or 7))
         cur = conn.cursor()
-        cur.execute(
-            "SELECT 1 FROM channel_posts WHERE movie_id = %s AND posted_at >= NOW() - INTERVAL '7 days' LIMIT 1",
-            (movie_id,)
-        )
+        parsed_channel_ids = []
+        if channel_ids:
+            for ch in channel_ids:
+                try:
+                    parsed_channel_ids.append(int(str(ch).strip()))
+                except (TypeError, ValueError):
+                    continue
+
+        if parsed_channel_ids:
+            cur.execute(
+                "SELECT 1 FROM channel_posts "
+                "WHERE movie_id = %s "
+                "AND channel_id = ANY(%s) "
+                "AND posted_at >= NOW() - (%s * INTERVAL '1 day') "
+                "LIMIT 1",
+                (movie_id, parsed_channel_ids, safe_days)
+            )
+        else:
+            cur.execute(
+                "SELECT 1 FROM channel_posts "
+                "WHERE movie_id = %s "
+                "AND posted_at >= NOW() - (%s * INTERVAL '1 day') "
+                "LIMIT 1",
+                (movie_id, safe_days)
+            )
         result = cur.fetchone()
         cur.close()
         return result is not None
@@ -4629,7 +4754,17 @@ def _metadata_category_from_signals(country, language='', genre=''):
     language_tokens = {token.strip() for token in re.split(r'[,/&|]', str(language or '').casefold()) if token.strip()}
     genre_text = str(genre or '').casefold()
     india = bool(country_tokens & {'in', 'india'})
-    if 'anime' in genre_text or (india is False and bool(country_tokens & {'jp', 'japan'}) and 'animation' in genre_text):
+    if (
+        'anime' in genre_text
+        or (
+            india is False
+            and 'animation' in genre_text
+            and (
+                bool(country_tokens & {'jp', 'japan'})
+                or bool(language_tokens & {'ja', 'jp', 'japanese'})
+            )
+        )
+    ):
         return 'Anime'
     if india:
         return 'South' if language_tokens & {'ta', 'te', 'ml', 'kn', 'tamil', 'telugu', 'malayalam', 'kannada'} else 'Bollywood'
@@ -6254,7 +6389,12 @@ def fetch_movie_metadata(query: str, search_year: str = "", search_lang: str = "
             g_low = genre.lower()
             country_low = country.casefold()
 
-            if "anime" in g_low or ("japan" in country_low and "animation" in g_low):
+            hint_low = str(hint_category or "").lower()
+            if (
+                "anime" in g_low
+                or ("animation" in g_low and ("japan" in country_low or "japanese" in lang))
+                or (("anime" in hint_low or "cartoon" in hint_low) and ("animation" in g_low or "india" not in country_low))
+            ):
                 category = "Anime"
             elif "india" in country_low:
                 if any(x in lang for x in ['telugu', 'tamil', 'kannada', 'malayalam']):
@@ -6376,16 +6516,33 @@ def fetch_movie_metadata(query: str, search_year: str = "", search_lang: str = "
         plot = best_match.get('overview', 'No story available.')
         rating = str(round(best_match.get('vote_average', 0), 1)) if best_match.get('vote_average') else 'N/A'
         
-        # Smart category from TMDb media_type
+        # Smart category & genre from TMDb metadata (including Anime detection)
         media_type = best_match.get('media_type', '')
-        if media_type == 'tv':
+        genre_ids = best_match.get('genre_ids') or []
+        mapped_genres = [_TMDB_GENRE_ID_MAP[gid] for gid in genre_ids if gid in _TMDB_GENRE_ID_MAP]
+        genre = ", ".join(mapped_genres[:3]) if mapped_genres else "Action, Drama"
+
+        orig_lang = str(best_match.get('original_language') or '').strip().lower()
+        origin_countries = {
+            str(c).strip().upper()
+            for c in (best_match.get('origin_country') or [])
+            if str(c).strip()
+        }
+        hint_low = str(hint_category or '').strip().lower()
+        is_tmdb_anime = (
+            "anime" in hint_low
+            or "cartoon" in hint_low
+            or (16 in genre_ids and (orig_lang == 'ja' or 'JP' in origin_countries))
+        )
+
+        if is_tmdb_anime:
+            category = "Anime"
+        elif media_type == 'tv':
             category = "Web Series"
         elif media_type == 'movie':
             category = "Movies"
         else:
-            category = "Web Series" if ("series" in hint_category.lower() if hint_category else False) else "Movies"
-        
-        genre = "Action, Drama"  # TMDb genre IDs need separate API call, using default
+            category = "Web Series" if "series" in hint_low else "Movies"
         
         # TMDb poster
         path = best_match.get('poster_path')
@@ -9747,25 +9904,26 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ])
 
         # --- 5. BROADCASTING TO CHANNELS ---
-        cat_lower = str(m_category).lower()
-        if "anime" in cat_lower or "cartoon" in cat_lower or "animation" in cat_lower:
-            target_channels = [ANIME_CHANNEL_ID]
-        else:
-            channels_str = os.environ.get('BROADCAST_CHANNELS', '')
-            target_channels = [ch.strip() for ch in channels_str.split(',') if ch.strip()]
+        target_channels, is_anime_target = _resolve_post_target_channels(
+            category=m_category,
+            genre=m_genre,
+            language=m_lang,
+        )
 
         if not target_channels:
-            await query.edit_message_text(f"{query.message.text}\n\n❌ Error: No BROADCAST_CHANNELS found in env.")
+            missing_env = "ANIME_CHANNEL_ID" if is_anime_target else "BROADCAST_CHANNELS"
+            await query.edit_message_text(f"{query.message.text}\n\n❌ Error: No {missing_env} found in env.")
             return
 
-        # 👇 GLOBAL DUPLICATE CHECK — 7 din me kahi bhi post hui ho to skip
-        if is_movie_posted_recently(movie_id, days=7):
-            await query.edit_message_text(f"⏭️ **{m_title}** pehle se 7 din ke andar post ho chuki hai. Skipping.", parse_mode='Markdown')
+        # 👇 PER-CHANNEL DUPLICATE CHECK — 7 din me same target channel me post hui ho to skip
+        if is_movie_posted_recently(movie_id, days=7, channel_ids=target_channels):
+            await query.edit_message_text(f"⏭️ **{m_title}** pehle se 7 din ke andar is channel mein post ho chuki hai. Skipping.", parse_mode='Markdown')
             return
 
         sent_count = 0
         last_error = ""
         telegram_photo_id = None 
+        post_content_type = "anime" if is_anime_target else ("series" if "series" in str(m_category or "").lower() else "movies")
 
         for chat_id_str in target_channels:
             try:
@@ -9799,7 +9957,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 # DB mein save karne wala tera purana logic
                 if sent_msg:
                     try:
-                        save_post_to_db(movie_id, chat_id, sent_msg.message_id, "bot3", channel_caption, telegram_photo_id, "photo", post_keyboard.to_dict(), None, "movies")
+                        save_post_to_db(movie_id, chat_id, sent_msg.message_id, "bot3", channel_caption, telegram_photo_id, "photo", post_keyboard.to_dict(), None, post_content_type)
                     except Exception as db_err:
                         logger.error(f"Save to DB Error: {db_err}")
                         
@@ -9811,9 +9969,13 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 last_error = str(e)
 
         # --- 6. SUCCESS MESSAGE ---
-        result_msg = f"✅ <b>Auto-Posted (VIP Square Poster) to {sent_count} channels!</b>"
+        target_label = "Anime Channel" if is_anime_target else f"{sent_count} channels"
+        if sent_count > 0:
+            result_msg = f"✅ <b>Auto-Posted (VIP Square Poster) to {target_label}!</b>"
+        else:
+            result_msg = f"❌ <b>Auto-Post failed for {target_label}!</b>"
         if sent_count == 0 and last_error: 
-            result_msg += f"\n❌ <b>Failed Reason:</b> <code>{last_error}</code>"
+            result_msg += f"\n❌ <b>Failed Reason:</b> <code>{html_escape(last_error)}</code>"
 
         await query.edit_message_text(result_msg, parse_mode='HTML')
         
@@ -12149,6 +12311,7 @@ async def _superbatch_done_impl(
     success_movies = 0
     total_files_saved = 0           # 👈 NAYA: Kitni files save hui uski ginti
     movies_posted_list = []         # 👈 NAYA: Jo movies post hui unki list
+    channel_post_errors = []        # Channel post failures surface karne ke liye
     channels = get_storage_channels()
     identification_timeout = globals().get(
         "SUPERBATCH_IDENTIFICATION_TOTAL_TIMEOUT_SECONDS", 300
@@ -12323,11 +12486,15 @@ async def _superbatch_done_impl(
             ])
 
             # --- TARGET CHANNEL SELECTION (New System) ---
-            cat_lower = str(category or "").lower()
-            if "anime" in cat_lower or "cartoon" in cat_lower or "animation" in cat_lower:
-                target_channels = [ANIME_CHANNEL_ID]
-            else:
-                target_channels = [ch.strip() for ch in os.environ.get('BROADCAST_CHANNELS', '').split(',') if ch.strip()]
+            target_channels, is_anime_target = _resolve_post_target_channels(
+                category=category,
+                genre=genre,
+                language=movie_lang,
+            )
+            post_content_type = (
+                "anime" if is_anime_target
+                else ("series" if "series" in str(category or "").lower() else "movies")
+            )
 
             # 👇 YAHAN SE MAIN CHANNEL PAR BHEJNE KA ASLI LOGIC SHURU HOTA HAI 👇
             
@@ -12339,9 +12506,12 @@ async def _superbatch_done_impl(
             uploaded_file_id = None # Isme Telegram ki File ID store hogi
             posted_any = False
 
-            # 👇 GLOBAL DUPLICATE CHECK — Agar kisi bhi channel me 7 din me post ho chuki hai to skip 👇
-            if await asyncio.wait_for(run_async(is_movie_posted_recently, movie_id, days=7), timeout=15):
-                logger.info(f"⏭️ Skipping '{title}' (already posted within the last 7 days in some channel).")
+            # 👇 PER-CHANNEL DUPLICATE CHECK — same target channel me 7 din me post hui ho to skip 👇
+            if target_channels and await asyncio.wait_for(
+                run_async(is_movie_posted_recently, movie_id, days=7, channel_ids=target_channels),
+                timeout=15
+            ):
+                logger.info(f"⏭️ Skipping '{title}' (already posted within the last 7 days in target channel(s) {target_channels}).")
                 continue
             
             if target_channels:
@@ -12382,13 +12552,14 @@ async def _superbatch_done_impl(
                             ch_name = sent_msg.chat.title if sent_msg.chat else "Unknown"
                             await asyncio.wait_for(run_async(save_post_to_db,
                                 movie_id, chat_id, sent_msg.message_id, "FlimfyBoxBot", caption, 
-                                uploaded_file_id or poster_url, "photo", post_keyboard.to_dict(), None, "movies",
+                                uploaded_file_id or poster_url, "photo", post_keyboard.to_dict(), None, post_content_type,
                                 movie_name=title, imdb_id=imdb_id, tmdb_id=None, channel_name=ch_name
                             ), timeout=20)
                             await asyncio.sleep(1.5)
                             
                     except Exception as e:
-                        logger.error(f"❌ Failed to post in channel {chat_id_str}: {e}")
+                        logger.error(f"❌ Failed to post '{title}' in channel {chat_id_str}: {e}")
+                        channel_post_errors.append(f"{title} ({chat_id_str}): {str(e)[:80]}")
 
             if posted_any:
                 success_movies += 1
@@ -12423,6 +12594,14 @@ async def _superbatch_done_impl(
     )
     automatic_retry_count = globals().get("AUTO_BATCH_MAX_ATTEMPTS", 5)
 
+    post_error_block = ""
+    if channel_post_errors:
+        shown_errors = "\n".join(
+            f"• <code>{html_escape(err)}</code>"
+            for err in channel_post_errors[:5]
+        )
+        post_error_block = f"\n\n⚠️ <b>Channel Post Errors ({len(channel_post_errors)}):</b>\n{shown_errors}"
+
     # 🎉 NAYA: Final Message (HTML format me)
     final_text = (
         f"🎉 <b>SUPER BATCH COMPLETED!</b>\n\n"
@@ -12433,7 +12612,7 @@ async def _superbatch_done_impl(
         f"⏳ <b>Queued auto-resume:</b> {pending_count} | "
         f"⚠️ <b>Unrecoverable:</b> {unrecoverable_count}\n"
         f"🚀 <b>Movies/Series Auto-Posted:</b> {len(movies_posted_list)}/{total_movies}\n\n"
-        f"<b>📑 Posted List:</b>\n{posted_names}\n\n"
+        f"<b>📑 Posted List:</b>\n{posted_names}{post_error_block}\n\n"
         f"Temporary failures retry automatically (up to {automatic_retry_count} attempts); "
         "pending files resume automatically.\n"
         f"Inspect: <code>/batchstatus {batch_id}</code>\n"
@@ -14441,11 +14620,11 @@ async def handle_admin_poster(update: Update, context: ContextTypes.DEFAULT_TYPE
     file_id = update.message.photo[-1].file_id
     status_msg = await update.message.reply_text("⏳ Publishing to channels...")
 
-    # 1. Database se sirf Title nikalo
+    # 1. Database se Movie metadata nikalo
     conn = get_db_connection()
     if not conn: return
     cur = conn.cursor()
-    cur.execute("SELECT title, category FROM movies WHERE id = %s", (movie_id,))
+    cur.execute("SELECT title, category, genre, language, content_type FROM movies WHERE id = %s", (movie_id,))
     res = cur.fetchone()
     cur.close()
     close_db_connection(conn)
@@ -14456,7 +14635,11 @@ async def handle_admin_poster(update: Update, context: ContextTypes.DEFAULT_TYPE
         return
     
     m_title = res[0]
-    m_category = res[1]
+    m_category = res[1] or ""
+    m_genre = res[2] or "Action, Drama"
+    m_lang = res[3] or "Hindi + English"
+    m_content_type = res[4] or ""
+    dynamic_res = "1080p | 720p | 480p"
 
     # 🎯 FIX: This block must be indented to match the rest of the function
     channel_caption = (
@@ -14479,25 +14662,28 @@ async def handle_admin_poster(update: Update, context: ContextTypes.DEFAULT_TYPE
     ])
 
     # 4. Channels me Post karo
-    cat_lower = str(m_category).lower()
-    if "anime" in cat_lower or "cartoon" in cat_lower or "animation" in cat_lower:
-        target_channels = [ANIME_CHANNEL_ID]
-    else:
-        channels_str = os.environ.get('BROADCAST_CHANNELS', '')
-        target_channels = [ch.strip() for ch in channels_str.split(',') if ch.strip()]
+    target_channels, is_anime_target = _resolve_post_target_channels(
+        category=m_category,
+        genre=m_genre,
+        language=m_lang,
+        content_type=m_content_type,
+    )
 
     if not target_channels:
-        await status_msg.edit_text("❌ Error: No BROADCAST_CHANNELS found in .env")
+        missing_env = "ANIME_CHANNEL_ID" if is_anime_target else "BROADCAST_CHANNELS"
+        await status_msg.edit_text(f"❌ Error: No {missing_env} found in .env")
         context.user_data.pop('waiting_for_poster', None)
         return
 
-    # 👇 GLOBAL DUPLICATE CHECK — 7 din me kahi bhi post hui ho to skip
-    if is_movie_posted_recently(movie_id, days=7):
-        await status_msg.edit_text(f"⏭️ <b>{m_title}</b> pehle se 7 din ke andar post ho chuki hai. Skipping.", parse_mode='HTML')
+    # 👇 PER-CHANNEL DUPLICATE CHECK — 7 din me same target channel me post hui ho to skip
+    if is_movie_posted_recently(movie_id, days=7, channel_ids=target_channels):
+        await status_msg.edit_text(f"⏭️ <b>{m_title}</b> pehle se 7 din ke andar is channel mein post ho chuki hai. Skipping.", parse_mode='HTML')
         context.user_data.pop('waiting_for_poster', None)
         return
 
     sent_count = 0
+    last_error = ""
+    post_content_type = "anime" if is_anime_target else ("series" if "series" in str(m_category or "").lower() else "movies")
     for chat_id_str in target_channels:
         try:
             chat_id = int(chat_id_str)
@@ -14513,14 +14699,20 @@ async def handle_admin_poster(update: Update, context: ContextTypes.DEFAULT_TYPE
             if sent_msg:
                 save_post_to_db(
                     movie_id, chat_id, sent_msg.message_id, "FlimfyBoxBot",  # ✅ NAYA: bot3 hat gaya!
-                    channel_caption, file_id, "photo", keyboard.to_dict(), None, "movies"
+                    channel_caption, file_id, "photo", keyboard.to_dict(), None, post_content_type
                 )
                 sent_count += 1
         except Exception as e:
             logger.error(f"Auto-post failed for {chat_id_str}: {e}")
+            last_error = str(e)
 
     # 5. Finish and Clear State
-    await status_msg.edit_text(f"✅ <b>Posted successfully to {sent_count} channels!</b>", parse_mode='HTML')
+    target_label = "Anime Channel" if is_anime_target else f"{sent_count} channels"
+    if sent_count > 0:
+        await status_msg.edit_text(f"✅ <b>Posted successfully to {target_label}!</b>", parse_mode='HTML')
+    else:
+        err_note = f"\n❌ <b>Failed Reason:</b> <code>{html_escape(last_error)}</code>" if last_error else ""
+        await status_msg.edit_text(f"❌ <b>Failed to post to {target_label}!</b>{err_note}", parse_mode='HTML')
     context.user_data.pop('waiting_for_poster', None)
 
 POST_QUERY_MEDIA_GROUPS = defaultdict(list)
@@ -14635,19 +14827,25 @@ async def process_post_query_album(mg_id: str, update: Update, context: ContextT
     # Find Movie in DB
     movie_id = None
     movie_category = ""
+    movie_genre = ""
+    movie_lang = ""
+    movie_content_type = ""
     conn = get_db_connection()
 
     if conn:
         try:
             cur = conn.cursor()
             cur.execute(
-                "SELECT id, category FROM movies WHERE title ILIKE %s LIMIT 1",
+                "SELECT id, category, genre, language, content_type FROM movies WHERE title ILIKE %s LIMIT 1",
                 (f"%{query_text}%",)
             )
             row = cur.fetchone()
             if row:
                 movie_id = row[0]
                 movie_category = row[1] or ""
+                movie_genre = row[2] or ""
+                movie_lang = row[3] or ""
+                movie_content_type = row[4] or ""
             cur.close()
         except Exception as e:
             logger.error(f"DB Error: {e}")
@@ -14694,19 +14892,20 @@ async def process_post_query_album(mg_id: str, update: Update, context: ContextT
     )
 
     # Send to Channels
-    cat_lower = str(movie_category).lower()
-    if "anime" in cat_lower or "cartoon" in cat_lower or "animation" in cat_lower:
-        target_channels = [ANIME_CHANNEL_ID]
-    else:
-        channels_str = os.environ.get('BROADCAST_CHANNELS', '')
-        target_channels = [ch.strip() for ch in channels_str.split(',') if ch.strip()]
+    target_channels, is_anime_target = _resolve_post_target_channels(
+        category=movie_category,
+        genre=movie_genre,
+        language=movie_lang,
+        content_type=movie_content_type,
+    )
 
     if not target_channels:
-        await caption_msg.reply_text("❌ No BROADCAST_CHANNELS configured in .env")
+        missing_env = "ANIME_CHANNEL_ID" if is_anime_target else "BROADCAST_CHANNELS"
+        await caption_msg.reply_text(f"❌ No {missing_env} configured in .env")
         return
 
-    if movie_id and is_movie_posted_recently(movie_id, days=7):
-        await caption_msg.reply_text(f"⏭️ <b>{query_text}</b> pehle se 7 din ke andar post ho chuki hai. Skipping.", parse_mode='HTML')
+    if movie_id and is_movie_posted_recently(movie_id, days=7, channel_ids=target_channels):
+        await caption_msg.reply_text(f"⏭️ <b>{query_text}</b> pehle se 7 din ke andar is channel mein post ho chuki hai. Skipping.", parse_mode='HTML')
         return
 
     # Build the collage
@@ -14739,6 +14938,7 @@ async def process_post_query_album(mg_id: str, update: Update, context: ContextT
 
     sent_count = 0
     failed_list = []
+    post_content_type = "anime" if is_anime_target else "movies"
 
     for chat_id_str in target_channels:
         try:
@@ -14763,7 +14963,7 @@ async def process_post_query_album(mg_id: str, update: Update, context: ContextT
                     # Save the collage photo to db
                     save_post_to_db(
                         movie_id, chat_id, sent_msg.message_id, "FlimfyBoxBot",
-                        channel_caption, sent_msg.photo[-1].file_id, "photo", keyboard.to_dict(), None, "movies"
+                        channel_caption, sent_msg.photo[-1].file_id, "photo", keyboard.to_dict(), None, post_content_type
                     )
                 except Exception as save_err:
                     logger.warning(f"Album DB save failed (non-critical): {save_err}")
@@ -14845,19 +15045,25 @@ async def admin_post_query(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # 4. Find Movie in DB
         movie_id = None
         movie_category = ""
+        movie_genre = ""
+        movie_lang = ""
+        movie_content_type = ""
         conn = get_db_connection()
 
         if conn:
             try:
                 cur = conn.cursor()
                 cur.execute(
-                    "SELECT id, category FROM movies WHERE title ILIKE %s LIMIT 1",
+                    "SELECT id, category, genre, language, content_type FROM movies WHERE title ILIKE %s LIMIT 1",
                     (f"%{query_text}%",)
                 )
                 row = cur.fetchone()
                 if row:
                     movie_id = row[0]
                     movie_category = row[1] or ""
+                    movie_genre = row[2] or ""
+                    movie_lang = row[3] or ""
+                    movie_content_type = row[4] or ""
                 cur.close()
             except Exception as e:
                 logger.error(f"DB Error: {e}")
@@ -14914,20 +15120,21 @@ async def admin_post_query(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
         # 8. Send to Channels (Anime → Anime Channel, Baaki → BROADCAST_CHANNELS)
-        cat_lower = str(movie_category).lower()
-        if "anime" in cat_lower or "cartoon" in cat_lower or "animation" in cat_lower:
-            target_channels = [ANIME_CHANNEL_ID]
-        else:
-            channels_str = os.environ.get('BROADCAST_CHANNELS', '')
-            target_channels = [ch.strip() for ch in channels_str.split(',') if ch.strip()]
+        target_channels, is_anime_target = _resolve_post_target_channels(
+            category=movie_category,
+            genre=movie_genre,
+            language=movie_lang,
+            content_type=movie_content_type,
+        )
 
         if not target_channels:
-            await message.reply_text("❌ No BROADCAST_CHANNELS configured in .env")
+            missing_env = "ANIME_CHANNEL_ID" if is_anime_target else "BROADCAST_CHANNELS"
+            await message.reply_text(f"❌ No {missing_env} configured in .env")
             return
 
-        # 👇 GLOBAL DUPLICATE CHECK — 7 din me kahi bhi post hui ho to skip
-        if movie_id and is_movie_posted_recently(movie_id, days=7):
-            await message.reply_text(f"⏭️ <b>{query_text}</b> pehle se 7 din ke andar post ho chuki hai. Skipping.", parse_mode='HTML')
+        # 👇 PER-CHANNEL DUPLICATE CHECK — 7 din me same target channel me post hui ho to skip
+        if movie_id and is_movie_posted_recently(movie_id, days=7, channel_ids=target_channels):
+            await message.reply_text(f"⏭️ <b>{query_text}</b> pehle se 7 din ke andar is channel mein post ho chuki hai. Skipping.", parse_mode='HTML')
             return
 
         sent_count = 0
@@ -15035,18 +15242,24 @@ async def admin_post_query_text(update: Update, context: ContextTypes.DEFAULT_TY
         # 1. Database Lookup
         movie_id = None
         movie_category = ""
+        movie_genre = ""
+        movie_lang = ""
+        movie_content_type = ""
         conn = get_db_connection()
         if conn:
             try:
                 cur = conn.cursor()
                 cur.execute(
-                    "SELECT id, category FROM movies WHERE title ILIKE %s LIMIT 1",
+                    "SELECT id, category, genre, language, content_type FROM movies WHERE title ILIKE %s LIMIT 1",
                     (f"%{query_text}%",)
                 )
                 row = cur.fetchone()
                 if row:
                     movie_id = row[0]
                     movie_category = row[1] or ""
+                    movie_genre = row[2] or ""
+                    movie_lang = row[3] or ""
+                    movie_content_type = row[4] or ""
                 cur.close()
             except Exception as e:
                 logger.error(f"DB Error: {e}")
@@ -15078,20 +15291,21 @@ async def admin_post_query_text(update: Update, context: ContextTypes.DEFAULT_TY
         ])
 
         # 4. Target Channels
-        cat_lower = str(movie_category).lower()
-        if "anime" in cat_lower or "cartoon" in cat_lower or "animation" in cat_lower:
-            target_channels = [ANIME_CHANNEL_ID]
-        else:
-            channels_str = os.environ.get('BROADCAST_CHANNELS', '')
-            target_channels = [ch.strip() for ch in channels_str.split(',') if ch.strip()]
+        target_channels, is_anime_target = _resolve_post_target_channels(
+            category=movie_category,
+            genre=movie_genre,
+            language=movie_lang,
+            content_type=movie_content_type,
+        )
 
         if not target_channels:
-            await message.reply_text("❌ No BROADCAST_CHANNELS configured in .env")
+            missing_env = "ANIME_CHANNEL_ID" if is_anime_target else "BROADCAST_CHANNELS"
+            await message.reply_text(f"❌ No {missing_env} configured in .env")
             return
 
-        # 5. Global Duplicate Check
-        if movie_id and is_movie_posted_recently(movie_id, days=7):
-            await message.reply_text(f"⏭️ <b>{query_text}</b> pehle se 7 din ke andar post ho chuki hai. Skipping.", parse_mode='HTML')
+        # 5. Per-Channel Duplicate Check
+        if movie_id and is_movie_posted_recently(movie_id, days=7, channel_ids=target_channels):
+            await message.reply_text(f"⏭️ <b>{query_text}</b> pehle se 7 din ke andar is channel mein post ho chuki hai. Skipping.", parse_mode='HTML')
             return
 
         # 6. Copy Media Logic
