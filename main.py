@@ -287,7 +287,7 @@ async def post_to_topic_command(update: Update, context: ContextTypes.DEFAULT_TY
     keyboard_data = {
         "inline_keyboard": [
             [
-                {"text": "Get Now", "url": secure_url}
+                {"text": "📤 Click Here To Download 📤", "url": secure_url}
             ],
             [
                 {"text": "Join Channel", "url": FILMFYBOX_CHANNEL_URL}
@@ -297,7 +297,7 @@ async def post_to_topic_command(update: Update, context: ContextTypes.DEFAULT_TY
 
     keyboard = InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("Get Now", url=secure_url)
+            InlineKeyboardButton("📤 Click Here To Download 📤", url=secure_url)
         ],
         [
             InlineKeyboardButton("Join Channel", url=FILMFYBOX_CHANNEL_URL)
@@ -567,6 +567,35 @@ SUPER_BATCH_SESSION = {
 _SUPERBATCH_FINALIZATION_LOCK = asyncio.Lock()
 
 
+def _reset_movie_batch_session():
+    BATCH_SESSION.update({
+        'active': False, 'movie_id': None, 'movie_title': None,
+        'file_count': 0, 'admin_id': None, 'batch_id': None,
+        'year': '', 'category': '', 'language': '',
+        'extracted_thumb': None, 'identity_reviewed_movie_id': None,
+    })
+
+
+def _reset_superbatch_session(batch_id=None):
+    if batch_id is not None and SUPER_BATCH_SESSION.get("batch_id") != batch_id:
+        return
+    SUPER_BATCH_SESSION.update({
+        "active": False, "admin_id": None, "files": [],
+        "batch_id": None, "status": "idle", "closing_update_id": None,
+    })
+
+
+def _has_valid_active_movie_batch():
+    """Return True if BATCH_SESSION is genuinely active; auto-heal corrupt zombie state."""
+    if not BATCH_SESSION.get("active"):
+        return False
+    if BATCH_SESSION.get("movie_id") is None and not BATCH_SESSION.get("batch_id"):
+        logger.warning("Auto-healing corrupt active BATCH_SESSION with no movie_id or batch_id")
+        _reset_movie_batch_session()
+        return False
+    return True
+
+
 class BatchUploadCoordinator:
     """Tracks accepted uploads and the completion boundary for each batch."""
 
@@ -593,22 +622,35 @@ class BatchUploadCoordinator:
         kind="movie", batch_id=None, starting=False,
     ):
         previous = self._sessions.get(admin_id)
+        same_batch = (
+            batch_id is None
+            or not previous
+            or previous.get("batch_id") in (None, batch_id)
+        )
         if (
             previous
+            and not previous.get("start_failed")
             and not previous.get("finalization_started")
             and previous.get("closing_update_id") is None
+            and previous.get("kind") == kind
+            and same_batch
         ):
             previous.update({
                 "movie_id": movie_id if movie_id is not None else previous.get("movie_id"),
                 "kind": kind,
                 "batch_id": batch_id or previous.get("batch_id"),
                 "starting": starting,
+                "start_failed": False,
+                "status": "starting" if starting else "collecting",
             })
             if start_update_id is not None:
                 previous["start_update_id"] = start_update_id
             if not starting and previous.get("ready"):
                 previous["ready"].set()
             return previous
+
+        if previous and previous.get("ready") and not previous["ready"].is_set():
+            previous["ready"].set()
 
         session = {
             "admin_id": admin_id,
@@ -617,6 +659,7 @@ class BatchUploadCoordinator:
             "kind": kind,
             "batch_id": batch_id,
             "starting": starting,
+            "start_failed": False,
             "pending": {},
             "closing_update_id": None,
             "finalization_started": False,
@@ -630,13 +673,96 @@ class BatchUploadCoordinator:
         self._sessions[admin_id] = session
         return session
 
+    def mark_failed(self, admin_id, session=None):
+        """Mark a starting/active session failed, unblock waiters, and evict it from _sessions."""
+        current = self._sessions.get(admin_id)
+        target = session or current
+        if target:
+            target["start_failed"] = True
+            target["active"] = False
+            target["starting"] = False
+            target["status"] = "failed"
+            if target.get("ready"):
+                target["ready"].set()
+        if current is not None and (session is None or current is session):
+            self._sessions.pop(admin_id, None)
+        return target
+
+    def reconcile_movie_session(self, admin_id):
+        """Ensure coordinator holds a valid ready movie session whenever BATCH_SESSION is active for admin_id."""
+        if not _has_valid_active_movie_batch() or BATCH_SESSION.get("admin_id") != admin_id:
+            return None
+        session = self._sessions.get(admin_id)
+        active_movie_id = BATCH_SESSION.get("movie_id")
+        active_batch_id = BATCH_SESSION.get("batch_id")
+        needs_rebind = (
+            not session
+            or session.get("kind") != "movie"
+            or session.get("start_failed")
+            or session.get("finalization_started")
+            or (
+                active_movie_id is not None
+                and session.get("movie_id") not in (None, active_movie_id)
+            )
+            or (
+                active_batch_id is not None
+                and session.get("batch_id") not in (None, active_batch_id)
+            )
+        )
+        if needs_rebind:
+            logger.warning(
+                "Reconciling drifted movie batch coordinator session for admin=%s movie_id=%s batch_id=%s",
+                admin_id, active_movie_id, active_batch_id,
+            )
+            if session and session.get("ready"):
+                session["ready"].set()
+            self._sessions.pop(admin_id, None)
+            session = self.begin(
+                admin_id, active_movie_id, None,
+                kind="movie", batch_id=active_batch_id, starting=False,
+            )
+        else:
+            if active_movie_id is not None and session.get("movie_id") is None:
+                session["movie_id"] = active_movie_id
+            if active_batch_id and not session.get("batch_id"):
+                session["batch_id"] = active_batch_id
+            if session.get("starting"):
+                session["starting"] = False
+            if session.get("ready") and not session["ready"].is_set():
+                session["ready"].set()
+        return session
+
+    def force_clear(self, admin_id):
+        """Force-clear any coordinator session for admin_id and unblock waiters."""
+        if admin_id is None:
+            return None
+        session = self._sessions.pop(admin_id, None)
+        if session:
+            session["active"] = False
+            session["starting"] = False
+            if session.get("ready"):
+                session["ready"].set()
+            for future in list((session.get("pending") or {}).values()):
+                if future is not None and not future.done():
+                    future.set_result(None)
+            session["pending"] = {}
+            stale_keys = [
+                key for key, mapped in self._update_sessions.items()
+                if mapped is session
+            ]
+            for key in stale_keys:
+                self._update_sessions.pop(key, None)
+        return session
+
     def reserve_superbatch(self, admin_id, start_update_id):
         session = self._sessions.get(admin_id)
         if (
             session
             and session.get("kind") == "super"
+            and not session.get("start_failed")
             and not session.get("finalization_started")
             and session.get("closing_update_id") is None
+            and (session.get("starting") or session.get("active"))
         ):
             session["duplicate_start_update_id"] = start_update_id
             return session
@@ -679,7 +805,7 @@ class BatchUploadCoordinator:
             # A normal movie batch still owns the shared manual-save session.
             # SuperBatch processing does not, so another SuperBatch can safely
             # be collected while an earlier one is being finalized.
-            if BATCH_SESSION.get("active"):
+            if _has_valid_active_movie_batch():
                 key = self._update_key(user.id, update_id)
                 self._update_sessions[key] = None
                 return (None, update_id, None, user.id)
@@ -690,7 +816,12 @@ class BatchUploadCoordinator:
             return (session, update_id, None, user.id)
         if command == "superdone" and update_id is not None and user.id in ADMIN_IDS:
             session = self._sessions.get(user.id)
-            if not session or session.get("kind") != "super" or not session.get("active"):
+            if (
+                not session
+                or session.get("kind") != "super"
+                or session.get("start_failed")
+                or not session.get("active")
+            ):
                 session = None
             else:
                 if session["closing_update_id"] is None:
@@ -702,13 +833,17 @@ class BatchUploadCoordinator:
             if key:
                 self._update_sessions[key] = session
             return (session, update_id, None, user.id)
-        if command == "batch" and update_id is not None and user.id in ADMIN_IDS:
+        if command in ("batch", "batchid") and update_id is not None and user.id in ADMIN_IDS:
             existing = self._sessions.get(user.id)
             if (
                 existing is None
                 or existing.get("start_failed")
                 or existing.get("finalization_started")
+                or existing.get("closing_update_id") is not None
+                or not self._session_is_active(existing, user.id)
             ):
+                if existing is not None:
+                    self._sessions.pop(user.id, None)
                 self.begin(
                     user.id, None, update_id, kind="movie",
                     batch_id=str(uuid.uuid4()), starting=True,
@@ -718,6 +853,9 @@ class BatchUploadCoordinator:
         session = self._sessions.get(user.id)
         if update_id is None:
             return None
+        if command == "done" and user.id in ADMIN_IDS:
+            if _has_valid_active_movie_batch() and BATCH_SESSION.get("admin_id") == user.id:
+                session = self.reconcile_movie_session(user.id)
         if (
             session
             and session.get("start_failed")
@@ -727,7 +865,7 @@ class BatchUploadCoordinator:
             session = None
         if session is None and self._is_upload(message) and user.id in ADMIN_IDS:
             if not (
-                BATCH_SESSION.get("active")
+                _has_valid_active_movie_batch()
                 or SUPER_BATCH_SESSION.get("active")
             ):
                 session = self.begin(
@@ -777,6 +915,8 @@ class BatchUploadCoordinator:
 
     @staticmethod
     def _session_is_active(session, admin_id):
+        if session.get("start_failed"):
+            return False
         if session.get("closing_update_id") is not None:
             return True
         if session.get("starting"):
@@ -9602,7 +9742,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         channel_link = os.environ.get('FILMFYBOX_CHANNEL_URL', 'https://t.me/your_channel')
 
         post_keyboard = InlineKeyboardMarkup([
-            [InlineKeyboardButton("Get Now", url=secure_url)],
+            [InlineKeyboardButton("📤 Click Here To Download 📤", url=secure_url)],
             [InlineKeyboardButton("Join Channel", url=channel_link)]
         ])
 
@@ -9866,24 +10006,12 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await query.answer("❌ Sirf Admin ke liye!", show_alert=True)
             return
 
-        movie_id = BATCH_SESSION.get('movie_id')
-
-        # 👇 NAYA LOGIC: Agar koi file save nahi hui thi, toh galat naam DB se uda do
-        if movie_id:
-            await run_interactive(_cleanup_empty_movie_sync, movie_id)
-
-        # Session ko off kar do taaki aur files save na hon
-        BATCH_SESSION.update({
-            'active': False, 'movie_id': None, 'movie_title': None,
-            'file_count': 0, 'admin_id': None, 'year': '', 'category': '',
-            'identity_reviewed_movie_id': None,
-        })
+        await _cancel_active_batches(update.effective_user.id)
 
         await query.answer("🛑 Batch Stopped & Cleaned!", show_alert=True)
         await query.edit_message_text(
             "❌ **Batch Cancelled & Junk Data Removed.**\n\n"
-            "Aap chaho to manually sahi naam dekar naya batch start kar sakte ho:\n"
-            "`/batch Sahi Movie Name, 2024`",
+            "Aap ab `/superbatch` ya manually `/batch Sahi Movie Name, 2024` start kar sakte ho.",
             parse_mode='Markdown'
         )
         return
@@ -11269,16 +11397,29 @@ async def batch_id_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         coordinator_session = batch_upload_coordinator._sessions.get(
             update.effective_user.id
         )
+        if (
+            coordinator_session
+            and (
+                coordinator_session.get("start_failed")
+                or coordinator_session.get("kind") != "movie"
+                or coordinator_session.get("finalization_started")
+            )
+        ):
+            coordinator_session = None
         batch_id = (
             coordinator_session.get("batch_id")
             if coordinator_session else str(uuid.uuid4())
         )
         async with auto_batch_lock:
-            if BATCH_SESSION.get("active") or SUPER_BATCH_SESSION.get("active"):
+            if _has_valid_active_movie_batch() or SUPER_BATCH_SESSION.get("active"):
+                if coordinator_session and coordinator_session.get("starting"):
+                    batch_upload_coordinator.mark_failed(
+                        update.effective_user.id, coordinator_session
+                    )
                 await _safe_batch_status_edit(
                     status_msg,
                     "❌ Another batch became active while metadata was loading. "
-                    "No batch was started."
+                    "No batch was started. Use /done or /cancelbatch to clear it."
                 )
                 return
             await run_async(
@@ -11325,7 +11466,6 @@ async def batch_id_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         success_msg += f"🚀 **अब फाइल्स भेजें, फिर /done लिखें।**"
         
         # 👇 NAYA: Button Add Karein (Agar files hain tabhi delete button aayega)
-        # 👇 NAYA: Button Add Karein (Agar files hain tabhi delete button aayega)
         keyboard = []
         if file_count > 0:
             keyboard.append([InlineKeyboardButton("🗑️ Delete OLD Files", callback_data=f"clearfiles_{movie_id}")])
@@ -11338,6 +11478,9 @@ async def batch_id_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     # ✅ BAS YE 3 LINES YAHAN ADD KARNI HAIN 👇
     except Exception as e:
+        stale_session = batch_upload_coordinator._sessions.get(update.effective_user.id)
+        if stale_session and stale_session.get("starting") and stale_session.get("kind") == "movie":
+            batch_upload_coordinator.mark_failed(update.effective_user.id, stale_session)
         logger.error("Batch ID command failed (%s)", type(e).__name__)
         await _safe_batch_status_edit(
             status_msg, "❌ Movie metadata could not be saved. Please retry."
@@ -11390,7 +11533,12 @@ async def batch_add_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     imdb_id = context.user_data.pop('batch_imdb_id', None)
     cast_str = context.user_data.pop('batch_cast', None)
     coordinator_session = batch_upload_coordinator._sessions.get(user_id)
-    if not coordinator_session:
+    if (
+        not coordinator_session
+        or coordinator_session.get("start_failed")
+        or coordinator_session.get("kind") != "movie"
+        or coordinator_session.get("finalization_started")
+    ):
         coordinator_session = batch_upload_coordinator.begin(
             user_id, None, getattr(update, "update_id", None),
             kind="movie", batch_id=str(uuid.uuid4()), starting=True,
@@ -11407,8 +11555,7 @@ async def batch_add_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         poster_url = normalize_artwork_url(poster_url)
         tmdb_id = await run_async(resolve_tmdb_id_from_imdb, imdb_id, content_type)
     except Exception as exc:
-        coordinator_session["start_failed"] = True
-        batch_upload_coordinator.mark_ready(user_id)
+        batch_upload_coordinator.mark_failed(user_id, coordinator_session)
         logger.error("Manual batch metadata lookup failed (%s)", type(exc).__name__)
         await _safe_batch_status_edit(
             status_msg,
@@ -11418,8 +11565,7 @@ async def batch_add_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     conn = get_db_connection()
     if not conn:
-        coordinator_session["start_failed"] = True
-        batch_upload_coordinator.mark_ready(user_id)
+        batch_upload_coordinator.mark_failed(user_id, coordinator_session)
         await _safe_batch_status_edit(
             status_msg,
             "❌ Database unavailable; no batch was started. Please retry /batch."
@@ -11473,11 +11619,12 @@ async def batch_add_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         conn = None
 
         async with auto_batch_lock:
-            if BATCH_SESSION.get("active") or SUPER_BATCH_SESSION.get("active"):
+            if _has_valid_active_movie_batch() or SUPER_BATCH_SESSION.get("active"):
+                batch_upload_coordinator.mark_failed(user_id, coordinator_session)
                 await _safe_batch_status_edit(
                     status_msg,
                     "❌ Another batch became active while this request was loading. "
-                    "No batch was started."
+                    "No batch was started. Use /done or /cancelbatch to clear it."
                 )
                 return
             await run_async(
@@ -11541,13 +11688,8 @@ async def batch_add_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
     except Exception as e:
-        BATCH_SESSION.update({
-            "active": False, "movie_id": None, "movie_title": None,
-            "batch_id": None, "admin_id": None,
-            "identity_reviewed_movie_id": None,
-        })
-        coordinator_session["start_failed"] = True
-        batch_upload_coordinator.mark_ready(user_id)
+        _reset_movie_batch_session()
+        batch_upload_coordinator.mark_failed(user_id, coordinator_session)
         logger.error("Manual batch creation failed (%s)", type(e).__name__)
         await _safe_batch_status_edit(
             status_msg, "❌ Batch could not be created. Please retry /batch."
@@ -11565,33 +11707,47 @@ async def superbatch_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     session = batch_upload_coordinator.session_for_update(update)
     if not session or session.get("kind") != "super":
-        if BATCH_SESSION.get("active"):
-            await update.message.reply_text(
-                "❌ A normal movie batch is active. Finish it before starting SuperBatch."
-            )
+        if _has_valid_active_movie_batch():
+            active_title = BATCH_SESSION.get("movie_title") or "Unknown Movie"
+            owner_id = BATCH_SESSION.get("admin_id")
+            if owner_id and owner_id != update.effective_user.id:
+                await update.message.reply_text(
+                    f"❌ A normal movie batch is active ({active_title}, started by admin {owner_id}).\n"
+                    "👉 Wait for them to send /done, or run /cancelbatch to clear it before starting SuperBatch."
+                )
+            else:
+                await update.message.reply_text(
+                    f"❌ A normal movie batch is active ({active_title}).\n"
+                    "👉 Send /done to finish it or /cancelbatch to abort it before starting SuperBatch."
+                )
         else:
             await update.message.reply_text("❌ SuperBatch session could not be reserved. Try again.")
         return
     if session.get("start_update_id") != getattr(update, "update_id", None):
         await update.message.reply_text(
-            "❌ A SuperBatch is already collecting files. Finish it with `/superdone` first.",
+            "❌ A SuperBatch is already collecting files. Finish it with `/superdone` or abort with `/cancelbatch`.",
             parse_mode="Markdown",
         )
         return
 
     async with auto_batch_lock:
         current_superbatch_id = SUPER_BATCH_SESSION.get("batch_id")
-        if BATCH_SESSION.get("active") or (
+        if _has_valid_active_movie_batch() or (
             SUPER_BATCH_SESSION.get("active")
             and current_superbatch_id != session.get("batch_id")
             and SUPER_BATCH_SESSION.get("status") != "closing"
         ):
-            session["start_failed"] = True
-            session["active"] = False
-            batch_upload_coordinator.mark_ready(update.effective_user.id, session)
-            await update.message.reply_text(
-                "❌ Another batch is collecting files. Finish it before starting SuperBatch."
-            )
+            batch_upload_coordinator.mark_failed(update.effective_user.id, session)
+            if _has_valid_active_movie_batch():
+                active_title = BATCH_SESSION.get("movie_title") or "Unknown Movie"
+                await update.message.reply_text(
+                    f"❌ A normal movie batch is active ({active_title}).\n"
+                    "👉 Send /done to finish it or /cancelbatch to abort it before starting SuperBatch."
+                )
+            else:
+                await update.message.reply_text(
+                    "❌ Another batch is collecting files. Finish it with /superdone or abort with /cancelbatch."
+                )
             return
         batch_id = session["batch_id"]
         session.update({
@@ -11618,15 +11774,8 @@ async def superbatch_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 context.bot.id,
             )
         except Exception as exc:
-            if SUPER_BATCH_SESSION.get("batch_id") == batch_id:
-                SUPER_BATCH_SESSION.update({
-                    "active": False, "admin_id": None, "files": [],
-                    "batch_id": None, "status": "idle",
-                    "closing_update_id": None,
-                })
-            session["start_failed"] = True
-            session["active"] = False
-            batch_upload_coordinator.mark_ready(update.effective_user.id, session)
+            _reset_superbatch_session(batch_id)
+            batch_upload_coordinator.mark_failed(update.effective_user.id, session)
             logger.error(
                 "Batch checkpoint creation failed (error_class=%s)",
                 type(exc).__name__,
@@ -12169,7 +12318,7 @@ async def _superbatch_done_impl(
             secure_url = f"https://flimfybox-bot-yht0.onrender.com/watch/{movie_id}"
 
             post_keyboard = InlineKeyboardMarkup([
-                [InlineKeyboardButton("Get Now", url=secure_url)],
+                [InlineKeyboardButton("📤 Click Here To Download 📤", url=secure_url)],
                 [InlineKeyboardButton("Join Channel", url=FILMFYBOX_CHANNEL_URL)]
             ])
 
@@ -13722,8 +13871,17 @@ async def pm_file_listener(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # ==========================================
         # 🤖 PHASE 1: START BATCH — _core_movie_processor se power lelo
         # ==========================================
-        if not BATCH_SESSION.get('active'):
+        if not _has_valid_active_movie_batch():
             coordinator_session = batch_upload_coordinator._sessions.get(user.id)
+            if (
+                coordinator_session
+                and (
+                    coordinator_session.get("start_failed")
+                    or coordinator_session.get("kind") != "movie"
+                    or coordinator_session.get("finalization_started")
+                )
+            ):
+                coordinator_session = None
             batch_id = (
                 coordinator_session.get("batch_id")
                 if coordinator_session else str(uuid.uuid4())
@@ -13744,8 +13902,7 @@ async def pm_file_listener(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     raise RuntimeError("The first batch file could not be claimed")
             except Exception as exc:
                 if coordinator_session:
-                    coordinator_session["start_failed"] = True
-                    batch_upload_coordinator.mark_ready(user.id)
+                    batch_upload_coordinator.mark_failed(user.id, coordinator_session)
                 logger.error(
                     "Automatic batch checkpoint failed (error_class=%s)",
                     type(exc).__name__,
@@ -13766,8 +13923,7 @@ async def pm_file_listener(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     error_detail="The first file has no caption or filename identity",
                 )
                 if coordinator_session:
-                    coordinator_session["start_failed"] = True
-                    batch_upload_coordinator.mark_ready(user.id)
+                    batch_upload_coordinator.mark_failed(user.id, coordinator_session)
                 await message.reply_text(
                     "❌ **Batch Off!**\nCaption ya Telegram filename mein movie identity nahi mili.",
                     parse_mode='Markdown',
@@ -13821,8 +13977,7 @@ async def pm_file_listener(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
             if not result:
                 if coordinator_session:
-                    coordinator_session["start_failed"] = True
-                    batch_upload_coordinator.mark_ready(user.id)
+                    batch_upload_coordinator.mark_failed(user.id, coordinator_session)
                 await _safe_batch_status_edit(
                     status_msg,
                     f"⚠️ Movie identity unresolved; file retained.\nInspect: /batchstatus {batch_id}\nSelect the correct title with /batchresolve <item_id> <catalogue_id>.",
@@ -13861,10 +14016,9 @@ async def pm_file_listener(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     movie_id=movie_id,
                 )
             except Exception as exc:
-                BATCH_SESSION["active"] = False
+                _reset_movie_batch_session()
                 if coordinator_session:
-                    coordinator_session["start_failed"] = True
-                    batch_upload_coordinator.mark_ready(user.id)
+                    batch_upload_coordinator.mark_failed(user.id, coordinator_session)
                 logger.error(
                     "Automatic batch identity checkpoint failed (%s)",
                     type(exc).__name__,
@@ -14010,38 +14164,148 @@ async def pm_file_listener(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     "❌ The file was not saved. Its checkpoint is retained; check /batchstatus for the reason.",
                 )
     
+async def _cancel_active_batches(requesting_admin_id):
+    """Safely cancel any active/stuck normal movie batch or collecting SuperBatch."""
+    movie_cancelled = False
+    movie_title = None
+    super_cancelled = False
+    stale_cleared = False
+
+    movie_id = BATCH_SESSION.get("movie_id")
+    movie_batch_id = BATCH_SESSION.get("batch_id")
+    movie_owner_id = BATCH_SESSION.get("admin_id")
+    if BATCH_SESSION.get("active") or movie_id or movie_batch_id:
+        movie_cancelled = bool(BATCH_SESSION.get("active"))
+        movie_title = BATCH_SESSION.get("movie_title") or "Unknown Movie"
+        if movie_id:
+            try:
+                await run_interactive(_cleanup_empty_movie_sync, movie_id)
+            except Exception as exc:
+                logger.warning("Cancel batch empty-movie cleanup skipped (%s)", type(exc).__name__)
+        if movie_batch_id:
+            _RECOVERED_BATCH_IDS.discard(movie_batch_id)
+            try:
+                await run_async(
+                    _batch_job_update,
+                    movie_batch_id,
+                    status="completed",
+                    completed_at="now",
+                    lease_owner=None,
+                )
+            except Exception as exc:
+                logger.warning("Cancel movie batch checkpoint update skipped (%s)", type(exc).__name__)
+        _reset_movie_batch_session()
+        if movie_owner_id is not None:
+            batch_upload_coordinator.force_clear(movie_owner_id)
+
+    super_batch_id = SUPER_BATCH_SESSION.get("batch_id")
+    super_owner_id = SUPER_BATCH_SESSION.get("admin_id")
+    if SUPER_BATCH_SESSION.get("active") and SUPER_BATCH_SESSION.get("status") != "processing":
+        super_cancelled = True
+        if super_batch_id:
+            _RECOVERED_BATCH_IDS.discard(super_batch_id)
+            try:
+                await run_async(
+                    _batch_job_update,
+                    super_batch_id,
+                    status="completed",
+                    completed_at="now",
+                    lease_owner=None,
+                )
+            except Exception as exc:
+                logger.warning("Cancel SuperBatch checkpoint update skipped (%s)", type(exc).__name__)
+        _reset_superbatch_session()
+        if super_owner_id is not None:
+            batch_upload_coordinator.force_clear(super_owner_id)
+
+    if batch_upload_coordinator.force_clear(requesting_admin_id) is not None:
+        stale_cleared = True
+
+    return {
+        "movie_cancelled": movie_cancelled,
+        "movie_title": movie_title,
+        "super_cancelled": super_cancelled,
+        "stale_cleared": stale_cleared,
+    }
+
+
+async def cancel_batch_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Force-cancel and clean any active or stuck movie batch / collecting SuperBatch."""
+    if not update.effective_user or update.effective_user.id not in ADMIN_IDS:
+        return
+
+    summary = await _cancel_active_batches(update.effective_user.id)
+    if summary["movie_cancelled"] or summary["super_cancelled"] or summary["stale_cleared"]:
+        parts = []
+        if summary["movie_cancelled"]:
+            parts.append(f"🎬 Movie Batch (`{summary['movie_title']}`)")
+        if summary["super_cancelled"]:
+            parts.append("🚀 SuperBatch (collecting)")
+        if not parts and summary["stale_cleared"]:
+            parts.append("🧹 Stale batch lock")
+        await update.message.reply_text(
+            "🛑 **Batch Reset Ho Gaya!**\n\n"
+            f"Cleared: {', '.join(parts)}\n"
+            "Ab aap naya `/superbatch` ya `/batch Movie Name, Year` start kar sakte hain.",
+            parse_mode="Markdown",
+        )
+    else:
+        await update.message.reply_text(
+            "ℹ️ Koi active ya stuck batch nahi tha. Ab aap `/superbatch` ya `/batch` start kar sakte hain.",
+            parse_mode="Markdown",
+        )
+
+
 async def batch_done_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not update.effective_user:
+    if not update.effective_user or update.effective_user.id not in ADMIN_IDS:
         return
     admin_id = update.effective_user.id
     session = await batch_upload_coordinator.wait_until_ready(admin_id)
+    movie_batch_active = _has_valid_active_movie_batch()
+    if movie_batch_active and BATCH_SESSION.get("admin_id") != admin_id:
+        active_title = BATCH_SESSION.get("movie_title") or "Unknown Movie"
+        owner_id = BATCH_SESSION.get("admin_id")
+        await update.message.reply_text(
+            f"⚠️ Active movie batch `{active_title}` dusre admin (`{owner_id}`) ne start kiya hai.\n"
+            "👉 Unse `/done` karwayein ya force-reset ke liye `/cancelbatch` chalayein.",
+            parse_mode="Markdown",
+        )
+        return
+    if movie_batch_active and BATCH_SESSION.get("admin_id") == admin_id:
+        if (
+            not session
+            or session.get("kind") != "movie"
+            or session.get("start_failed")
+        ):
+            session = batch_upload_coordinator.reconcile_movie_session(admin_id)
     if (
-        not session
+        not movie_batch_active
+        or not session
         or session.get("kind") != "movie"
         or session.get("start_failed")
-        or not BATCH_SESSION.get("active")
         or BATCH_SESSION.get("admin_id") != admin_id
     ):
+        if session and (session.get("start_failed") or session.get("kind") == "movie"):
+            batch_upload_coordinator.force_clear(admin_id)
         await update.message.reply_text("❌ Koi batch active nahi hai!")
         return
 
-    if not batch_upload_coordinator.claim_finalization(admin_id):
+    if not batch_upload_coordinator.claim_finalization(admin_id, session):
         return
     
     status_msg = await update.message.reply_text("🔄 **Batch complete kar raha hoon...**", parse_mode='Markdown')
     batch_id = session.get("batch_id") or BATCH_SESSION.get("batch_id")
 
     try:
-        await batch_upload_coordinator.wait_for_prior_uploads(admin_id)
-        if not batch_id:
-            raise RuntimeError("Active batch has no durable batch ID")
-        await run_async(
-            _batch_job_update,
-            batch_id,
-            status="processing",
-            closing_update_id=session.get("closing_update_id"),
-            lease_owner=BATCH_PROCESS_ID,
-        )
+        await batch_upload_coordinator.wait_for_prior_uploads(admin_id, session)
+        if batch_id:
+            await run_async(
+                _batch_job_update,
+                batch_id,
+                status="processing",
+                closing_update_id=session.get("closing_update_id"),
+                lease_owner=BATCH_PROCESS_ID,
+            )
 
         movie_id = BATCH_SESSION.get('movie_id')
         movie_title = BATCH_SESSION.get('movie_title', 'Unknown')
@@ -14096,7 +14360,7 @@ async def batch_done_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
         secure_url = f"https://flimfybox-bot-yht0.onrender.com/watch/{movie_id}"
 
         post_keyboard = InlineKeyboardMarkup([
-            [InlineKeyboardButton("Get Now", url=secure_url)],
+            [InlineKeyboardButton("📤 Click Here To Download 📤", url=secure_url)],
             [InlineKeyboardButton("Join Channel", url=FILMFYBOX_CHANNEL_URL)]
         ])
         
@@ -14107,16 +14371,19 @@ async def batch_done_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 photo_to_send = thumb_file_id
         if not photo_to_send: photo_to_send = DEFAULT_POSTER
 
-
+        saved_files_count = len(qrows)
+        if batch_id:
+            snapshot = await run_async(_batch_job_snapshot, batch_id, admin_id)
+            if snapshot:
+                saved_files_count = snapshot[6]
 
         report = (
             f"🎉 **Batch Completed!**\n\n"
             f"🎬 **Movie:** `{movie_title}`\n"
-            f"🆔 **Batch ID:** `{batch_id}`\n"
+            f"🆔 **Batch ID:** `{batch_id or 'N/A'}`\n"
             f"📅 **Year:** {movie_year if movie_year else 'N/A'}\n"
             f"🏷️ **Category:** {movie_category}\n"
-            f"📂 **Files Saved:** "
-            f"{(await run_async(_batch_job_snapshot, batch_id, admin_id))[6]}\n\n"
+            f"📂 **Files Saved:** {saved_files_count}\n\n"
         )
 
         extracted_thumb = BATCH_SESSION.get('extracted_thumb')
@@ -14151,13 +14418,8 @@ async def batch_done_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
                     "Could not finalize batch checkpoint (error_class=%s)",
                     type(exc).__name__,
                 )
-        BATCH_SESSION.update({
-            'active': False, 'movie_id': None, 'movie_title': None, 
-            'file_count': 0, 'admin_id': None, 'year': '', 'category': '', 
-            'extracted_thumb': None, 'batch_id': None,
-            'identity_reviewed_movie_id': None,
-        })
-        batch_upload_coordinator.finish(admin_id)
+        _reset_movie_batch_session()
+        batch_upload_coordinator.finish(admin_id, session)
 
                 
 async def handle_admin_poster(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -14212,7 +14474,7 @@ async def handle_admin_poster(update: Update, context: ContextTypes.DEFAULT_TYPE
     secure_url = f"https://flimfybox-bot-yht0.onrender.com/watch/{movie_id}"
 
     keyboard = InlineKeyboardMarkup([
-        [InlineKeyboardButton("Get Now", url=secure_url)],
+        [InlineKeyboardButton("📤 Click Here To Download 📤", url=secure_url)],
         [InlineKeyboardButton("Join Channel", url=FILMFYBOX_CHANNEL_URL)]
     ])
 
@@ -14413,7 +14675,7 @@ async def process_post_query_album(mg_id: str, update: Update, context: ContextT
 
     # Build Keyboard
     keyboard = InlineKeyboardMarkup([
-        [InlineKeyboardButton("Get Now", url=link1)],
+        [InlineKeyboardButton("📤 Click Here To Download 📤", url=link1)],
         [InlineKeyboardButton("Join Channel", url=FILMFYBOX_CHANNEL_URL)]
     ])
 
@@ -14628,13 +14890,13 @@ async def admin_post_query(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if movie_id:
             # ✅ Yahan se web_app= hata diya hai, ab direct tumhara /watch/ wala link khulega
             keyboard = InlineKeyboardMarkup([
-                [InlineKeyboardButton("Get Now", url=link1)],
+                [InlineKeyboardButton("📤 Click Here To Download 📤", url=link1)],
                 [InlineKeyboardButton("Join Channel", url=FILMFYBOX_CHANNEL_URL)]
             ])
         else:
             # Agar fallback tg:// link hai, toh normal URL rehne do
             keyboard = InlineKeyboardMarkup([
-                [InlineKeyboardButton("Get Now", url=link1)],
+                [InlineKeyboardButton("📤 Click Here To Download 📤", url=link1)],
                 [InlineKeyboardButton("Join Channel", url=FILMFYBOX_CHANNEL_URL)]
             ])
         # 7. Build Caption
@@ -14811,7 +15073,7 @@ async def admin_post_query_text(update: Update, context: ContextTypes.DEFAULT_TY
 
         # 3. Build Keyboard
         keyboard = InlineKeyboardMarkup([
-            [InlineKeyboardButton("Get Now", url=link1)],
+            [InlineKeyboardButton("📤 Click Here To Download 📤", url=link1)],
             [InlineKeyboardButton("Join Channel", url=FILMFYBOX_CHANNEL_URL)]
         ])
 
@@ -16973,7 +17235,7 @@ async def _batch18_publish_adult_post(
 
     secure_url = f"https://flimfybox-bot-yht0.onrender.com/watch/{movie_id}"
     post_keyboard = InlineKeyboardMarkup([
-        [InlineKeyboardButton("Get Now", url=secure_url)],
+        [InlineKeyboardButton("📤 Click Here To Download 📤", url=secure_url)],
         [InlineKeyboardButton("Join Channel", url=FILMFYBOX_CHANNEL_URL)],
     ])
 
@@ -20882,6 +21144,8 @@ def register_handlers(application: Application):
     # Batch Commands
     application.add_handler(CommandHandler("batch", batch_add_command))
     application.add_handler(CommandHandler("done", batch_done_command))
+    application.add_handler(CommandHandler("cancelbatch", cancel_batch_command))
+    application.add_handler(CommandHandler("batchcancel", cancel_batch_command))
     application.add_handler(CommandHandler("batchid", batch_id_command))
     application.add_handler(CommandHandler("batchstatus", batch_status_command))
     application.add_handler(CommandHandler("batchresolve", batch_resolve_command))
