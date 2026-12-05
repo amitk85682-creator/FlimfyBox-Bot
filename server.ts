@@ -1859,96 +1859,113 @@ app.get('/api/imdb_id/:tmdbId', async (req: Request, res: Response) => {
   sendApiError(res, 404, 'IMDB_NOT_FOUND', 'No IMDB ID found');
 });
 
-function renderSecureWatchHtml(movieId: number, movieFileId: number | null): string {
-  const apiPath = movieFileId ? `/api/gen_link/${movieId}/file/${movieFileId}` : `/api/gen_link/${movieId}`;
-  return `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>FlimfyBox - Verifying Secure Connection...</title>
-  <style>
-    body { background: #06070b; color: white; display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; font-family: sans-serif; margin: 0; text-align: center; padding: 24px; }
-    .loader { border: 4px solid rgba(255,255,255,0.1); border-top: 4px solid #8b5cf6; border-radius: 50%; width: 40px; height: 40px; animation: spin 1s linear infinite; margin-bottom: 20px; }
-    @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
-    a { color: #a78bfa; margin-top: 16px; }
-    .cta { display: inline-block; padding: 10px 18px; background: #8b5cf6; color: #fff; border-radius: 8px; text-decoration: none; margin: 12px; }
-  </style>
-</head>
-<body>
-  <div id="watchRoot">
-    <div class="loader"></div>
-    <h3>Securely verifying your connection...</h3>
-    <p style="color: #a1a1aa; font-size: 13px;">Preparing your Telegram link for FlimfyBox.</p>
-    <a href="/webapp?movie=${movieId}">Return to FlimfyBox</a>
-  </div>
-  <script>
-    function renderState(headingText, bodyText, telegramUrl) {
-      const root = document.getElementById('watchRoot');
-      root.replaceChildren();
-      const h3 = document.createElement('h3');
-      h3.textContent = headingText;
-      root.appendChild(h3);
-      if (bodyText) {
-        const p = document.createElement('p');
-        p.style.color = '#a1a1aa';
-        p.style.fontSize = '13px';
-        p.textContent = bodyText;
-        root.appendChild(p);
-      }
-      if (typeof telegramUrl === 'string' && telegramUrl.startsWith('https://t.me/')) {
-        const cta = document.createElement('a');
-        cta.className = 'cta';
-        cta.href = telegramUrl;
-        cta.rel = 'noopener noreferrer';
-        cta.textContent = 'Open in Telegram';
-        root.appendChild(cta);
-        root.appendChild(document.createElement('br'));
-      }
-      const back = document.createElement('a');
-      back.href = '/webapp?movie=${movieId}';
-      back.textContent = 'Back to FlimfyBox';
-      root.appendChild(back);
-    }
+const SECURE_WATCH_TEMPLATE_PATH = path.join(__dirname, 'templates', 'secure_watch.html');
 
-    setTimeout(() => {
-      fetch(${JSON.stringify(apiPath)}, { method: 'POST' })
-        .then((r) => r.json())
-        .then((data) => {
-          if (data && typeof data.url === 'string' && data.url.startsWith('https://t.me/')) {
-            renderState('Link Ready', 'Open in Telegram or return to the catalogue.', data.url);
-          } else {
-            renderState('Link unavailable', 'Please try again from the catalogue.', null);
-          }
-        })
-        .catch(() => {
-          renderState('Connection failed', 'Unable to reach the server right now.', null);
-        });
-    }, 600);
-  </script>
-</body>
-</html>`;
+function escapeHtmlAttr(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
-app.get('/watch/:movieId', (req: Request, res: Response) => {
-  const movieId = Number(req.params.movieId);
-  if (!Number.isInteger(movieId) || movieId <= 0) {
-    sendApiError(res, 400, 'INVALID_WATCH_TARGET', 'Invalid movie or file');
-    return;
+function safeJsonForScript(payload: unknown): string {
+  return JSON.stringify(payload)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
+async function renderSecureWatchHtml(movieId: number, movieFileId: number | null): Promise<string> {
+  const apiPath = movieFileId ? `/api/gen_link/${movieId}/file/${movieFileId}` : `/api/gen_link/${movieId}`;
+  let movieTitle = 'Preparing your screening';
+  let movieYear = '';
+  let moviePoster = '';
+  let qualityLabel = '';
+
+  try {
+    const movie: CatalogMovie | null = isDatabaseActive()
+      ? await fetchCatalogMovieFromDb(movieId)
+      : (getMovieById(movieId) ?? null);
+    if (movie) {
+      if (movie.title) movieTitle = String(movie.title).trim();
+      if (movie.year && Number(movie.year) > 0) movieYear = String(movie.year);
+      if (
+        movie.image &&
+        movie.image !== 'N/A' &&
+        !movie.image.includes('poster-placeholder.svg') &&
+        (movie.image.startsWith('http://') || movie.image.startsWith('https://') || movie.image.startsWith('/'))
+      ) {
+        moviePoster = movie.image;
+      }
+      if (movieFileId !== null && Array.isArray(movie.files)) {
+        const matchedFile = movie.files.find((f) => f.id === movieFileId);
+        if (matchedFile) {
+          const parts = [matchedFile.quality, matchedFile.size].filter((v) => v && String(v).trim());
+          qualityLabel = parts.join(' · ');
+        }
+      }
+    }
+  } catch (err) {
+    logEvent('warn', 'watch_page_metadata_fallback', { movie_id: movieId, error: err });
   }
-  res.setHeader('Content-Type', 'text/html; charset=utf-8');
-  res.send(renderSecureWatchHtml(movieId, null));
+
+  const watchConfig = {
+    movieId,
+    movieFileId,
+    apiPath,
+    backUrl: `/webapp?movie=${movieId}`,
+    title: movieTitle,
+    year: movieYear,
+    quality: qualityLabel,
+    posterUrl: moviePoster,
+    waitMs: 2000,
+    autoRedirect: true,
+  };
+
+  const pageTitle =
+    movieTitle !== 'Preparing your screening'
+      ? `${movieTitle} · FlimfyBox`
+      : 'FlimfyBox · Verifying Secure Connection';
+
+  const templateHtml = fs.readFileSync(SECURE_WATCH_TEMPLATE_PATH, 'utf8');
+  return templateHtml
+    .replace('__PAGE_TITLE__', escapeHtmlAttr(pageTitle))
+    .replace('__WATCH_CONFIG_JSON__', safeJsonForScript(watchConfig));
+}
+
+app.get('/watch/:movieId', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const movieId = Number(req.params.movieId);
+    if (!Number.isInteger(movieId) || movieId <= 0) {
+      sendApiError(res, 400, 'INVALID_WATCH_TARGET', 'Invalid movie or file');
+      return;
+    }
+    const html = await renderSecureWatchHtml(movieId, null);
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(html);
+  } catch (err) {
+    next(err);
+  }
 });
 
-app.get('/watch/:movieId/file/:movieFileId', (req: Request, res: Response) => {
-  const movieId = Number(req.params.movieId);
-  const movieFileId = Number(req.params.movieFileId);
-  if (!Number.isInteger(movieId) || movieId <= 0 || !Number.isInteger(movieFileId) || movieFileId <= 0) {
-    sendApiError(res, 400, 'INVALID_WATCH_TARGET', 'Invalid movie or file');
-    return;
+app.get('/watch/:movieId/file/:movieFileId', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const movieId = Number(req.params.movieId);
+    const movieFileId = Number(req.params.movieFileId);
+    if (!Number.isInteger(movieId) || movieId <= 0 || !Number.isInteger(movieFileId) || movieFileId <= 0) {
+      sendApiError(res, 400, 'INVALID_WATCH_TARGET', 'Invalid movie or file');
+      return;
+    }
+    const html = await renderSecureWatchHtml(movieId, movieFileId);
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(html);
+  } catch (err) {
+    next(err);
   }
-  res.setHeader('Content-Type', 'text/html; charset=utf-8');
-  res.send(renderSecureWatchHtml(movieId, movieFileId));
 });
 
 async function handleGenLink(req: Request, res: Response, next: NextFunction): Promise<void> {

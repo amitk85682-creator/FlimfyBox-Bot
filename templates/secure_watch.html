@@ -1,0 +1,1249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#06070b">
+  <meta name="color-scheme" content="dark">
+  <title>__PAGE_TITLE__</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&family=Outfit:wght@500;600;700;800&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg: #06070b;
+      --surface: #0d0f18;
+      --surface-2: #141726;
+      --text: #f5f6fc;
+      --muted: #98a0b8;
+      --primary: #b5a1ff;
+      --accent: #cabaff;
+      --violet-deep: #7b5cff;
+      --gold: #e5c27b;
+      --gold-bright: #f7dfaa;
+      --danger: #f87171;
+      --border: rgba(255, 255, 255, 0.09);
+      --border-strong: rgba(255, 255, 255, 0.18);
+      --ease-cinema: cubic-bezier(0.16, 1, 0.3, 1);
+      --font-display: 'Outfit', system-ui, sans-serif;
+      --font-body: 'DM Sans', system-ui, sans-serif;
+      --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100svh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-body);
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
+    }
+
+    body {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      padding: max(20px, env(safe-area-inset-top)) clamp(18px, 4vw, 40px) max(24px, env(safe-area-inset-bottom));
+      isolation: isolate;
+    }
+
+    /* Full-bleed 3D motion graphics canvas */
+    #cinemaCanvas {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 0;
+      pointer-events: none;
+    }
+
+    /* Atmospheric cinema lighting & vignette */
+    .ambient-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 1;
+      pointer-events: none;
+      background:
+        radial-gradient(ellipse 68% 48% at 50% 42%, rgba(123, 92, 255, 0.17), transparent 66%),
+        radial-gradient(ellipse 46% 34% at 50% 44%, rgba(229, 194, 123, 0.11), transparent 58%),
+        radial-gradient(circle at 50% 50%, transparent 45%, rgba(4, 5, 9, 0.84) 100%);
+      transition: opacity 700ms var(--ease-cinema);
+    }
+
+    body.is-ready .ambient-backdrop {
+      background:
+        radial-gradient(ellipse 72% 52% at 50% 42%, rgba(229, 194, 123, 0.22), transparent 64%),
+        radial-gradient(ellipse 52% 38% at 50% 46%, rgba(181, 161, 255, 0.16), transparent 62%),
+        radial-gradient(circle at 50% 50%, transparent 42%, rgba(4, 5, 9, 0.86) 100%);
+    }
+
+    /* Anamorphic horizontal cinema beam */
+    .anamorphic-flare {
+      position: fixed;
+      left: -15%;
+      right: -15%;
+      top: 44%;
+      height: 2px;
+      z-index: 2;
+      pointer-events: none;
+      background: linear-gradient(
+        90deg,
+        transparent 0%,
+        rgba(181, 161, 255, 0.08) 22%,
+        rgba(229, 194, 123, 0.52) 50%,
+        rgba(181, 161, 255, 0.08) 78%,
+        transparent 100%
+      );
+      filter: blur(1px);
+      transform-origin: center;
+      animation: flareBreath 3.2s ease-in-out infinite;
+    }
+
+    .anamorphic-flare::after {
+      content: '';
+      position: absolute;
+      inset: -14px 20%;
+      background: linear-gradient(
+        90deg,
+        transparent,
+        rgba(181, 161, 255, 0.18) 38%,
+        rgba(229, 194, 123, 0.24) 50%,
+        rgba(181, 161, 255, 0.18) 62%,
+        transparent
+      );
+      filter: blur(18px);
+    }
+
+    @keyframes flareBreath {
+      0%, 100% { opacity: 0.48; transform: scaleX(0.92) translateY(0); }
+      50% { opacity: 0.92; transform: scaleX(1.04) translateY(-2px); }
+    }
+
+    /* Minimal top bar: single brand wordmark */
+    .top-brand {
+      position: relative;
+      z-index: 5;
+      width: 100%;
+      max-width: 1120px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 0;
+      opacity: 0;
+      transform: translateY(-10px);
+      animation: fadeSlideDown 650ms var(--ease-cinema) 60ms forwards;
+    }
+
+    .brand-link {
+      font-family: var(--font-display);
+      font-size: 1.25rem;
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      color: var(--text);
+      text-decoration: none;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .brand-link span {
+      color: var(--primary);
+    }
+
+    .top-return {
+      font-size: 0.875rem;
+      font-weight: 500;
+      color: var(--muted);
+      text-decoration: none;
+      white-space: nowrap;
+      flex-shrink: 0;
+      padding: 8px 4px;
+      transition: color 180ms var(--ease-cinema);
+    }
+
+    .top-return:hover,
+    .top-return:focus-visible {
+      color: var(--text);
+      outline: none;
+    }
+
+    @keyframes fadeSlideDown {
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    /* Main focal composition */
+    .watch-shell {
+      position: relative;
+      z-index: 5;
+      width: 100%;
+      max-width: 680px;
+      margin: auto 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      padding: clamp(12px, 3vh, 28px) 0;
+    }
+
+    /* 3D Gyroscopic Aperture & Floating Core Stage */
+    .stage-3d-viewport {
+      position: relative;
+      width: clamp(236px, 42vw, 310px);
+      height: clamp(236px, 42vw, 310px);
+      perspective: 1150px;
+      display: grid;
+      place-items: center;
+      margin-bottom: clamp(22px, 3.6vh, 36px);
+      opacity: 0;
+      transform: scale(0.84);
+      animation: stageEntrance 820ms var(--ease-cinema) 40ms forwards;
+    }
+
+    @keyframes stageEntrance {
+      to { opacity: 1; transform: scale(1); }
+    }
+
+    .stage-3d-rig {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      transform-style: preserve-3d;
+      will-change: transform;
+      display: grid;
+      place-items: center;
+    }
+
+    /* Volumetric soft core glow behind rings */
+    .core-halo {
+      position: absolute;
+      width: 72%;
+      height: 72%;
+      border-radius: 50%;
+      background: radial-gradient(circle, rgba(181, 161, 255, 0.32) 0%, rgba(229, 194, 123, 0.14) 48%, transparent 74%);
+      filter: blur(22px);
+      transform: translateZ(-40px);
+      transition: transform 650ms var(--ease-cinema), opacity 650ms var(--ease-cinema);
+    }
+
+    body.is-ready .core-halo {
+      background: radial-gradient(circle, rgba(229, 194, 123, 0.42) 0%, rgba(181, 161, 255, 0.24) 50%, transparent 74%);
+      transform: translateZ(-30px) scale(1.22);
+    }
+
+    /* 3D orbital gyroscope rings */
+    .orbit-ring {
+      position: absolute;
+      border-radius: 50%;
+      pointer-events: none;
+      transform-style: preserve-3d;
+      will-change: transform;
+      transition: border-color 500ms var(--ease-cinema), box-shadow 500ms var(--ease-cinema);
+    }
+
+    .orbit-ring--outer {
+      width: 98%;
+      height: 98%;
+      border: 1px solid rgba(181, 161, 255, 0.28);
+      box-shadow:
+        0 0 28px rgba(123, 92, 255, 0.16),
+        inset 0 0 18px rgba(181, 161, 255, 0.08);
+      animation: orbitOuter 9.5s linear infinite;
+    }
+
+    .orbit-ring--outer::before {
+      content: '';
+      position: absolute;
+      top: -4px;
+      left: 50%;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--primary);
+      box-shadow: 0 0 14px var(--primary), 0 0 28px var(--violet-deep);
+      transform: translateX(-50%);
+    }
+
+    .orbit-ring--gold {
+      width: 84%;
+      height: 84%;
+      border: 1.5px solid rgba(229, 194, 123, 0.42);
+      box-shadow:
+        0 0 24px rgba(229, 194, 123, 0.18),
+        inset 0 0 14px rgba(229, 194, 123, 0.08);
+      animation: orbitGold 6.2s linear infinite;
+    }
+
+    .orbit-ring--gold::before {
+      content: '';
+      position: absolute;
+      bottom: -4px;
+      left: 50%;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--gold-bright);
+      box-shadow: 0 0 16px var(--gold), 0 0 32px rgba(229, 194, 123, 0.7);
+      transform: translateX(-50%);
+    }
+
+    .orbit-ring--inner {
+      width: 70%;
+      height: 70%;
+      border: 1px dashed rgba(202, 186, 255, 0.34);
+      animation: orbitInner 7.8s linear infinite reverse;
+    }
+
+    body.is-ready .orbit-ring--outer {
+      border-color: rgba(229, 194, 123, 0.5);
+      box-shadow: 0 0 36px rgba(229, 194, 123, 0.25);
+    }
+
+    body.is-ready .orbit-ring--gold {
+      border-color: rgba(247, 223, 170, 0.78);
+      box-shadow: 0 0 34px rgba(229, 194, 123, 0.38);
+    }
+
+    @keyframes orbitOuter {
+      0%   { transform: rotateX(66deg) rotateY(-18deg) rotateZ(0deg); }
+      100% { transform: rotateX(66deg) rotateY(-18deg) rotateZ(360deg); }
+    }
+
+    @keyframes orbitGold {
+      0%   { transform: rotateX(-52deg) rotateY(42deg) rotateZ(0deg); }
+      100% { transform: rotateX(-52deg) rotateY(42deg) rotateZ(360deg); }
+    }
+
+    @keyframes orbitInner {
+      0%   { transform: rotateX(34deg) rotateY(58deg) rotateZ(0deg); }
+      100% { transform: rotateX(34deg) rotateY(58deg) rotateZ(360deg); }
+    }
+
+    /* Precision SVG countdown ring around core */
+    .progress-ring-svg {
+      position: absolute;
+      width: 74%;
+      height: 74%;
+      transform: translateZ(18px) rotate(-90deg);
+      pointer-events: none;
+      filter: drop-shadow(0 0 10px rgba(181, 161, 255, 0.35));
+    }
+
+    .progress-ring-track {
+      fill: none;
+      stroke: rgba(255, 255, 255, 0.08);
+      stroke-width: 2.5;
+    }
+
+    .progress-ring-arc {
+      fill: none;
+      stroke: url(#cinemaArcGrad);
+      stroke-width: 3.2;
+      stroke-linecap: round;
+      stroke-dasharray: 565.49;
+      stroke-dashoffset: 565.49;
+      transition: stroke-width 320ms var(--ease-cinema);
+    }
+
+    body.is-ready .progress-ring-arc {
+      stroke-width: 4;
+    }
+
+    /* Floating 3D core: either actual Movie Poster or Sculpted Play Prism */
+    .core-card-3d {
+      position: relative;
+      z-index: 3;
+      width: 46%;
+      aspect-ratio: 2 / 3;
+      border-radius: 14px;
+      overflow: hidden;
+      background: linear-gradient(155deg, rgba(28, 32, 54, 0.96), rgba(10, 12, 20, 0.98));
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      box-shadow:
+        0 24px 55px rgba(0, 0, 0, 0.72),
+        0 0 32px rgba(123, 92, 255, 0.24);
+      transform: translateZ(42px);
+      display: grid;
+      place-items: center;
+      animation: coreLevitate 3.4s ease-in-out infinite;
+    }
+
+    .core-card-3d.is-prism {
+      width: 44%;
+      aspect-ratio: 1 / 1;
+      border-radius: 26px;
+      background:
+        radial-gradient(circle at 30% 24%, rgba(181, 161, 255, 0.28), transparent 56%),
+        radial-gradient(circle at 75% 78%, rgba(229, 194, 123, 0.2), transparent 54%),
+        linear-gradient(155deg, #171b2d, #0a0c15);
+    }
+
+    @keyframes coreLevitate {
+      0%, 100% { transform: translateZ(42px) translateY(0px); }
+      50% { transform: translateZ(54px) translateY(-6px); }
+    }
+
+    .core-poster-img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    .core-card-sheen {
+      position: absolute;
+      inset: -40%;
+      background: linear-gradient(
+        118deg,
+        transparent 38%,
+        rgba(255, 255, 255, 0.26) 49%,
+        rgba(229, 194, 123, 0.22) 52%,
+        transparent 62%
+      );
+      transform: translateX(-110%);
+      animation: sheenSweep 2.4s var(--ease-cinema) infinite;
+      pointer-events: none;
+    }
+
+    @keyframes sheenSweep {
+      0% { transform: translateX(-110%); }
+      55%, 100% { transform: translateX(115%); }
+    }
+
+    .prism-mark {
+      width: 44px;
+      height: 44px;
+      color: var(--text);
+      filter: drop-shadow(0 0 18px rgba(181, 161, 255, 0.65));
+      transition: transform 420ms var(--ease-cinema), color 420ms var(--ease-cinema);
+    }
+
+    body.is-ready .prism-mark {
+      color: var(--gold-bright);
+      transform: scale(1.1);
+      filter: drop-shadow(0 0 22px rgba(229, 194, 123, 0.75));
+    }
+
+    /* Ignition shockwave ring on completion */
+    .ignition-pulse {
+      position: absolute;
+      width: 68%;
+      height: 68%;
+      border-radius: 50%;
+      border: 2px solid rgba(229, 194, 123, 0.85);
+      opacity: 0;
+      transform: scale(0.8);
+      pointer-events: none;
+    }
+
+    body.is-ready .ignition-pulse {
+      animation: ignitionShockwave 900ms var(--ease-cinema) forwards;
+    }
+
+    @keyframes ignitionShockwave {
+      0%   { opacity: 0.9; transform: scale(0.88); }
+      100% { opacity: 0; transform: scale(1.55); }
+    }
+
+    /* Editorial typography & unboxed metadata */
+    .content-block {
+      width: 100%;
+      max-width: 520px;
+      opacity: 0;
+      transform: translateY(14px);
+      animation: contentRise 700ms var(--ease-cinema) 140ms forwards;
+    }
+
+    @keyframes contentRise {
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    .watch-title {
+      font-family: var(--font-display);
+      font-size: clamp(1.55rem, 3.6vw, 2.35rem);
+      font-weight: 700;
+      line-height: 1.15;
+      letter-spacing: -0.025em;
+      text-wrap: balance;
+      margin: 0 0 10px;
+      color: var(--text);
+    }
+
+    .watch-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      font-size: 0.875rem;
+      color: var(--muted);
+      margin: 0 0 22px;
+      letter-spacing: 0.01em;
+    }
+
+    .watch-meta-sep {
+      opacity: 0.45;
+    }
+
+    /* Countdown & horizontal cinema rail */
+    .progress-telemetry {
+      width: 100%;
+      max-width: 340px;
+      margin: 0 auto 24px;
+    }
+
+    .status-row {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 10px;
+    }
+
+    .status-label {
+      font-size: 0.92rem;
+      font-weight: 500;
+      color: rgba(245, 246, 252, 0.9);
+      text-align: left;
+      transition: opacity 220ms ease;
+    }
+
+    .countdown-figure {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 0.95rem;
+      font-weight: 600;
+      color: var(--gold);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    body.is-error .countdown-figure {
+      color: var(--danger);
+    }
+
+    .rail-track {
+      position: relative;
+      width: 100%;
+      height: 3px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.09);
+      overflow: hidden;
+    }
+
+    .rail-fill {
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      background: linear-gradient(90deg, var(--violet-deep), var(--primary), var(--gold));
+      transform-origin: left center;
+      transform: scaleX(0);
+      will-change: transform;
+    }
+
+    body.is-error .rail-fill {
+      background: var(--danger);
+    }
+
+    /* Action buttons */
+    .action-stack {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+      min-height: 88px;
+    }
+
+    .primary-cta {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      min-height: 48px;
+      padding: 12px 28px;
+      border-radius: 12px;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      background: linear-gradient(135deg, var(--primary) 0%, var(--violet-deep) 100%);
+      color: #ffffff;
+      font-family: var(--font-display);
+      font-size: 0.96rem;
+      font-weight: 600;
+      letter-spacing: 0.005em;
+      text-decoration: none;
+      white-space: nowrap;
+      cursor: pointer;
+      box-shadow: 0 14px 34px rgba(123, 92, 255, 0.34);
+      transition: transform 180ms var(--ease-cinema), box-shadow 180ms var(--ease-cinema), filter 180ms ease;
+    }
+
+    .primary-cta:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 18px 42px rgba(123, 92, 255, 0.48);
+      filter: brightness(1.06);
+    }
+
+    .primary-cta:active {
+      transform: translateY(0) scale(0.98);
+    }
+
+    .primary-cta:focus-visible {
+      outline: 2px solid var(--gold);
+      outline-offset: 3px;
+    }
+
+    .primary-cta--gold {
+      background: linear-gradient(135deg, var(--gold-bright) 0%, var(--gold) 100%);
+      color: #14110a;
+      border-color: rgba(255, 245, 220, 0.5);
+      box-shadow: 0 14px 36px rgba(229, 194, 123, 0.34);
+    }
+
+    .primary-cta--gold:hover {
+      box-shadow: 0 18px 44px rgba(229, 194, 123, 0.48);
+    }
+
+    .secondary-link {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 40px;
+      padding: 8px 16px;
+      font-size: 0.875rem;
+      font-weight: 500;
+      color: var(--muted);
+      text-decoration: none;
+      white-space: nowrap;
+      transition: color 180ms var(--ease-cinema);
+    }
+
+    .secondary-link:hover,
+    .secondary-link:focus-visible {
+      color: var(--text);
+      outline: none;
+    }
+
+    .helper-note {
+      font-size: 0.82rem;
+      color: var(--muted);
+      margin: 0;
+      line-height: 1.5;
+    }
+
+    /* Quiet footer */
+    .watch-footer {
+      position: relative;
+      z-index: 5;
+      font-size: 0.78rem;
+      color: rgba(152, 160, 184, 0.62);
+      letter-spacing: 0.01em;
+    }
+
+    /* Mobile refinement */
+    @media (max-width: 640px) {
+      .stage-3d-viewport {
+        width: 224px;
+        height: 224px;
+        margin-bottom: 20px;
+      }
+
+      .primary-cta {
+        width: 100%;
+        max-width: 320px;
+      }
+    }
+
+    /* Respect reduced-motion preferences */
+    @media (prefers-reduced-motion: reduce) {
+      .anamorphic-flare,
+      .orbit-ring,
+      .core-card-3d,
+      .core-card-sheen,
+      .ignition-pulse {
+        animation: none !important;
+      }
+
+      .top-brand,
+      .stage-3d-viewport,
+      .content-block {
+        opacity: 1 !important;
+        transform: none !important;
+        animation: none !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <canvas id="cinemaCanvas" aria-hidden="true"></canvas>
+  <div class="ambient-backdrop" aria-hidden="true"></div>
+  <div class="anamorphic-flare" aria-hidden="true"></div>
+
+  <header class="top-brand">
+    <a class="brand-link" id="brandHomeLink" href="/webapp">Flimfy<span>Box</span></a>
+    <a class="top-return" id="topReturnLink" href="/webapp">Catalogue</a>
+  </header>
+
+  <main class="watch-shell" id="watchShell">
+    <div class="stage-3d-viewport" id="stageViewport" aria-hidden="true">
+      <div class="stage-3d-rig" id="stageRig">
+        <div class="core-halo"></div>
+        <div class="orbit-ring orbit-ring--outer"></div>
+        <div class="orbit-ring orbit-ring--gold"></div>
+        <div class="orbit-ring orbit-ring--inner"></div>
+        <div class="ignition-pulse"></div>
+
+        <svg class="progress-ring-svg" viewBox="0 0 200 200" focusable="false">
+          <defs>
+            <linearGradient id="cinemaArcGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#7b5cff" />
+              <stop offset="55%" stop-color="#b5a1ff" />
+              <stop offset="100%" stop-color="#e5c27b" />
+            </linearGradient>
+          </defs>
+          <circle class="progress-ring-track" cx="100" cy="100" r="90"></circle>
+          <circle class="progress-ring-arc" id="progressArc" cx="100" cy="100" r="90"></circle>
+        </svg>
+
+        <div class="core-card-3d is-prism" id="coreCard">
+          <svg class="prism-mark" id="prismMark" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M7.5 4.86c0-1.15 1.24-1.88 2.24-1.31l10.62 6.14c1 .58 1 2.04 0 2.62L9.74 18.45c-1 .57-2.24-.16-2.24-1.31V4.86z" />
+          </svg>
+          <div class="core-card-sheen"></div>
+        </div>
+      </div>
+    </div>
+
+    <section class="content-block" aria-live="polite">
+      <h1 class="watch-title" id="watchTitle">Preparing your screening</h1>
+      <p class="watch-meta" id="watchMeta">
+        <span>FlimfyBox</span>
+        <span class="watch-meta-sep" aria-hidden="true">&middot;</span>
+        <span>Direct Telegram Delivery</span>
+      </p>
+
+      <div class="progress-telemetry">
+        <div class="status-row">
+          <span class="status-label" id="statusLabel">Verifying secure channel</span>
+          <span class="countdown-figure" id="countdownFigure">2.0s</span>
+        </div>
+        <div class="rail-track">
+          <div class="rail-fill" id="railFill"></div>
+        </div>
+      </div>
+
+      <div class="action-stack" id="actionStack">
+        <p class="helper-note" id="helperNote">Please wait 2 seconds while your private Telegram link is prepared.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="watch-footer">FlimfyBox Direct Delivery</footer>
+
+  <script id="watchConfig" type="application/json">__WATCH_CONFIG_JSON__</script>
+  <script>
+    (function () {
+      'use strict';
+
+      let config = {
+        movieId: 0,
+        movieFileId: null,
+        apiPath: '',
+        backUrl: '/webapp',
+        title: 'Preparing your screening',
+        year: '',
+        quality: '',
+        posterUrl: '',
+        waitMs: 2000,
+        autoRedirect: true
+      };
+
+      try {
+        const raw = document.getElementById('watchConfig');
+        if (raw && raw.textContent) {
+          config = Object.assign(config, JSON.parse(raw.textContent));
+        }
+      } catch (_err) {
+        /* keep safe defaults */
+      }
+
+      const prefersReducedMotion = Boolean(
+        window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      );
+
+      const titleEl = document.getElementById('watchTitle');
+      const metaEl = document.getElementById('watchMeta');
+      const statusLabelEl = document.getElementById('statusLabel');
+      const countdownEl = document.getElementById('countdownFigure');
+      const railFillEl = document.getElementById('railFill');
+      const progressArcEl = document.getElementById('progressArc');
+      const actionStackEl = document.getElementById('actionStack');
+      const coreCardEl = document.getElementById('coreCard');
+      const prismMarkEl = document.getElementById('prismMark');
+      const stageRigEl = document.getElementById('stageRig');
+      const brandHomeLink = document.getElementById('brandHomeLink');
+      const topReturnLink = document.getElementById('topReturnLink');
+
+      const backHref = typeof config.backUrl === 'string' && config.backUrl.startsWith('/')
+        ? config.backUrl
+        : '/webapp';
+      if (brandHomeLink) brandHomeLink.href = backHref;
+      if (topReturnLink) topReturnLink.href = backHref;
+
+      // Populate movie title & clean unboxed metadata
+      if (titleEl && config.title) {
+        titleEl.textContent = String(config.title);
+      }
+
+      if (metaEl) {
+        metaEl.replaceChildren();
+        const parts = [];
+        if (config.year) parts.push(String(config.year));
+        if (config.quality) parts.push(String(config.quality));
+        parts.push('Direct Telegram Delivery');
+        parts.forEach(function (part, idx) {
+          if (idx > 0) {
+            const sep = document.createElement('span');
+            sep.className = 'watch-meta-sep';
+            sep.setAttribute('aria-hidden', 'true');
+            sep.textContent = '\u00b7';
+            metaEl.appendChild(sep);
+          }
+          const span = document.createElement('span');
+          span.textContent = part;
+          metaEl.appendChild(span);
+        });
+      }
+
+      // Optional 3D floating movie poster with zero-broken-image fallback to 3D Play Prism
+      if (
+        coreCardEl &&
+        typeof config.posterUrl === 'string' &&
+        (config.posterUrl.startsWith('https://') || config.posterUrl.startsWith('http://') || config.posterUrl.startsWith('/'))
+      ) {
+        const posterImg = document.createElement('img');
+        posterImg.className = 'core-poster-img';
+        posterImg.alt = config.title ? String(config.title) + ' poster' : 'Movie poster';
+        posterImg.referrerPolicy = 'no-referrer';
+        posterImg.decoding = 'async';
+        posterImg.addEventListener('load', function () {
+          coreCardEl.classList.remove('is-prism');
+          if (prismMarkEl && prismMarkEl.parentNode === coreCardEl) {
+            coreCardEl.removeChild(prismMarkEl);
+          }
+          coreCardEl.insertBefore(posterImg, coreCardEl.firstChild);
+        });
+        posterImg.addEventListener('error', function () {
+          coreCardEl.classList.add('is-prism');
+        });
+        posterImg.src = config.posterUrl;
+      }
+
+      // ============================================================
+      // 1. 3D PERSPECTIVE MOTION GRAPHICS CANVAS (60FPS, ZERO DEPS)
+      // ============================================================
+      let boostSpeed = 1;
+      let ignitionFlash = 0;
+      let targetTiltX = 0;
+      let targetTiltY = 0;
+      let currentTiltX = 0;
+      let currentTiltY = 0;
+
+      function initCinemaCanvas() {
+        const canvas = document.getElementById('cinemaCanvas');
+        if (!canvas || !canvas.getContext) return;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+
+        let width = 0;
+        let height = 0;
+        let dpr = 1;
+
+        function resize() {
+          dpr = Math.min(window.devicePixelRatio || 1, 2);
+          width = window.innerWidth;
+          height = window.innerHeight;
+          canvas.width = Math.floor(width * dpr);
+          canvas.height = Math.floor(height * dpr);
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        }
+
+        resize();
+        window.addEventListener('resize', resize, { passive: true });
+
+        // 3D Starlight / Projector Dust Particles in (x, y, z)
+        const particleCount = width < 640 ? 52 : 88;
+        const particles = [];
+        for (let i = 0; i < particleCount; i++) {
+          particles.push({
+            x: (Math.random() - 0.5) * 1600,
+            y: (Math.random() - 0.5) * 1000,
+            z: Math.random() * 1400 + 80,
+            size: Math.random() * 1.9 + 0.7,
+            isGold: i % 3 === 0
+          });
+        }
+
+        // 3D Concentric Camera Aperture Rings moving along Z
+        const ringCount = 12;
+        const tunnelRings = [];
+        for (let i = 0; i < ringCount; i++) {
+          tunnelRings.push({
+            z: (i + 1) * (1500 / ringCount),
+            sides: 8,
+            rot: i * 0.16
+          });
+        }
+
+        let lastTime = performance.now();
+
+        function drawFrame(now) {
+          const dt = Math.min((now - lastTime) / 1000, 0.05);
+          lastTime = now;
+
+          // Smooth pointer / gyro 3D parallax damping
+          currentTiltX += (targetTiltX - currentTiltX) * 0.08;
+          currentTiltY += (targetTiltY - currentTiltY) * 0.08;
+
+          if (stageRigEl && !prefersReducedMotion) {
+            stageRigEl.style.transform =
+              'rotateX(' + (-currentTiltY * 14).toFixed(2) + 'deg) ' +
+              'rotateY(' + (currentTiltX * 16).toFixed(2) + 'deg)';
+          }
+
+          ctx.clearRect(0, 0, width, height);
+
+          const cx = width * 0.5 + currentTiltX * 34;
+          const cy = height * 0.44 + currentTiltY * 24;
+          const focal = Math.min(width, height) * 0.82;
+          const speed = prefersReducedMotion ? 0 : 240 * boostSpeed;
+
+          // Subtle 3D perspective horizon rays (floor & ceiling architectural cues)
+          ctx.save();
+          ctx.lineWidth = 1;
+          const rayCount = 8;
+          for (let i = -rayCount; i <= rayCount; i++) {
+            const spread = i / rayCount;
+            const alpha = (1 - Math.abs(spread)) * 0.055;
+            ctx.strokeStyle = 'rgba(181, 161, 255, ' + alpha.toFixed(3) + ')';
+            ctx.beginPath();
+            ctx.moveTo(cx + spread * 46, cy + 56);
+            ctx.lineTo(cx + spread * width * 0.95, height + 40);
+            ctx.stroke();
+          }
+          ctx.restore();
+
+          // Draw 3D Volumetric Aperture Tunnel Rings
+          for (let i = 0; i < tunnelRings.length; i++) {
+            const ring = tunnelRings[i];
+            ring.z -= speed * dt;
+            ring.rot += (prefersReducedMotion ? 0 : 0.18 * boostSpeed) * dt;
+            if (ring.z < 90) {
+              ring.z += 1500;
+            }
+
+            const scale = focal / ring.z;
+            const radius = 320 * scale;
+            if (radius < 12 || radius > Math.max(width, height) * 1.4) continue;
+
+            const depthAlpha = Math.max(0, Math.min(1, 1 - ring.z / 1500));
+            const nearFade = Math.max(0, Math.min(1, (ring.z - 90) / 220));
+            const alpha = depthAlpha * nearFade * (0.22 + ignitionFlash * 0.25);
+
+            ctx.save();
+            ctx.translate(cx, cy);
+            ctx.rotate(ring.rot);
+            ctx.beginPath();
+            for (let s = 0; s <= ring.sides; s++) {
+              const angle = (s / ring.sides) * Math.PI * 2;
+              const px = Math.cos(angle) * radius;
+              const py = Math.sin(angle) * radius * 0.88;
+              if (s === 0) ctx.moveTo(px, py);
+              else ctx.lineTo(px, py);
+            }
+            ctx.strokeStyle = ignitionFlash > 0.25
+              ? 'rgba(229, 194, 123, ' + alpha.toFixed(3) + ')'
+              : (i % 2 === 0
+                ? 'rgba(181, 161, 255, ' + alpha.toFixed(3) + ')'
+                : 'rgba(229, 194, 123, ' + (alpha * 0.72).toFixed(3) + ')');
+            ctx.lineWidth = Math.max(0.7, 1.45 * scale * 0.7);
+            ctx.stroke();
+            ctx.restore();
+          }
+
+          // Draw 3D Depth-Field Starlight Particles
+          for (let i = 0; i < particles.length; i++) {
+            const p = particles[i];
+            p.z -= speed * 1.35 * dt;
+            if (p.z < 60) {
+              p.z = 1480;
+              p.x = (Math.random() - 0.5) * 1600;
+              p.y = (Math.random() - 0.5) * 1000;
+            }
+
+            const scale = focal / p.z;
+            const sx = cx + p.x * scale;
+            const sy = cy + p.y * scale;
+            if (sx < -20 || sx > width + 20 || sy < -20 || sy > height + 20) continue;
+
+            const r = Math.max(0.6, p.size * scale * 0.85);
+            const alpha = Math.max(0.06, Math.min(0.88, (1 - p.z / 1500) * 0.92));
+
+            ctx.beginPath();
+            ctx.arc(sx, sy, r, 0, Math.PI * 2);
+            ctx.fillStyle = p.isGold || ignitionFlash > 0.35
+              ? 'rgba(247, 223, 170, ' + alpha.toFixed(3) + ')'
+              : 'rgba(198, 182, 255, ' + alpha.toFixed(3) + ')';
+            ctx.fill();
+          }
+
+          if (ignitionFlash > 0) {
+            ignitionFlash = Math.max(0, ignitionFlash - dt * 1.1);
+          }
+
+          if (!prefersReducedMotion) {
+            requestAnimationFrame(drawFrame);
+          }
+        }
+
+        requestAnimationFrame(drawFrame);
+
+        if (!prefersReducedMotion) {
+          window.addEventListener('pointermove', function (ev) {
+            targetTiltX = (ev.clientX / Math.max(1, window.innerWidth) - 0.5) * 2;
+            targetTiltY = (ev.clientY / Math.max(1, window.innerHeight) - 0.5) * 2;
+          }, { passive: true });
+
+          window.addEventListener('pointerleave', function () {
+            targetTiltX = 0;
+            targetTiltY = 0;
+          }, { passive: true });
+        }
+      }
+
+      initCinemaCanvas();
+
+      // ============================================================
+      // 2. SAFE TELEGRAM URL VALIDATION & DOM STATE RENDERER
+      // ============================================================
+      function isSafeTelegramUrl(url) {
+        return (
+          typeof url === 'string' &&
+          (url.startsWith('https://t.me/') || url.startsWith('tg://resolve?'))
+        );
+      }
+
+      function createTelegramIcon() {
+        const ns = 'http://www.w3.org/2000/svg';
+        const svg = document.createElementNS(ns, 'svg');
+        svg.setAttribute('width', '18');
+        svg.setAttribute('height', '18');
+        svg.setAttribute('viewBox', '0 0 24 24');
+        svg.setAttribute('fill', 'currentColor');
+        svg.setAttribute('aria-hidden', 'true');
+        const path = document.createElementNS(ns, 'path');
+        path.setAttribute(
+          'd',
+          'M21.94 4.18a1.25 1.25 0 0 0-1.32-.2L2.88 11.03a1.2 1.2 0 0 0 .08 2.25l4.46 1.46 1.72 5.34a1.1 1.1 0 0 0 1.84.42l2.58-2.66 4.44 3.27a1.25 1.25 0 0 0 1.96-.75l2.53-14.92a1.25 1.25 0 0 0-.55-1.26zM9.2 14.12l8.78-5.58-6.86 7.05-.42 2.94-1.5-4.41z'
+        );
+        svg.appendChild(path);
+        return svg;
+      }
+
+      function renderReadyActions(telegramUrl, didAutoLaunch) {
+        if (!actionStackEl) return;
+        actionStackEl.replaceChildren();
+
+        const openBtn = document.createElement('a');
+        openBtn.className = 'primary-cta primary-cta--gold';
+        openBtn.href = telegramUrl;
+        openBtn.rel = 'noopener noreferrer';
+        openBtn.appendChild(createTelegramIcon());
+        const label = document.createElement('span');
+        label.textContent = 'Open in Telegram';
+        openBtn.appendChild(label);
+        actionStackEl.appendChild(openBtn);
+
+        if (didAutoLaunch) {
+          const note = document.createElement('p');
+          note.className = 'helper-note';
+          note.textContent = 'Opening Telegram automatically. Tap the button above if it did not launch.';
+          actionStackEl.appendChild(note);
+        }
+
+        const backLink = document.createElement('a');
+        backLink.className = 'secondary-link';
+        backLink.href = backHref;
+        backLink.textContent = 'Back to FlimfyBox';
+        actionStackEl.appendChild(backLink);
+      }
+
+      function renderErrorActions(message) {
+        if (!actionStackEl) return;
+        actionStackEl.replaceChildren();
+
+        const retryBtn = document.createElement('button');
+        retryBtn.type = 'button';
+        retryBtn.className = 'primary-cta';
+        retryBtn.textContent = 'Try Again';
+        retryBtn.addEventListener('click', function () {
+          startVerificationFlow();
+        });
+        actionStackEl.appendChild(retryBtn);
+
+        const note = document.createElement('p');
+        note.className = 'helper-note';
+        note.textContent = message;
+        actionStackEl.appendChild(note);
+
+        const backLink = document.createElement('a');
+        backLink.className = 'secondary-link';
+        backLink.href = backHref;
+        backLink.textContent = 'Return to FlimfyBox';
+        actionStackEl.appendChild(backLink);
+      }
+
+      // ============================================================
+      // 3. SYNCHRONIZED 2.0-SECOND COUNTDOWN & /api/gen_link FLOW
+      // ============================================================
+      const ARC_CIRCUMFERENCE = 2 * Math.PI * 90;
+      const WAIT_MS = Math.max(800, Number(config.waitMs) || 2000);
+      let activeRunToken = 0;
+
+      function setVisualProgress(fraction, secondsLeft) {
+        const clamped = Math.max(0, Math.min(1, fraction));
+        if (railFillEl) {
+          railFillEl.style.transform = 'scaleX(' + clamped.toFixed(4) + ')';
+        }
+        if (progressArcEl) {
+          progressArcEl.style.strokeDashoffset = (ARC_CIRCUMFERENCE * (1 - clamped)).toFixed(2);
+        }
+        if (countdownEl) {
+          countdownEl.textContent = Math.max(0, secondsLeft).toFixed(1) + 's';
+        }
+      }
+
+      function startVerificationFlow() {
+        activeRunToken += 1;
+        const runId = activeRunToken;
+
+        document.body.classList.remove('is-ready', 'is-error');
+        boostSpeed = 1.15;
+        ignitionFlash = 0;
+
+        if (statusLabelEl) statusLabelEl.textContent = 'Verifying secure channel';
+        if (actionStackEl) {
+          actionStackEl.replaceChildren();
+          const note = document.createElement('p');
+          note.className = 'helper-note';
+          note.textContent = 'Please wait 2 seconds while your private Telegram link is prepared.';
+          actionStackEl.appendChild(note);
+        }
+
+        const startTime = performance.now();
+        let apiDone = false;
+        let apiUrl = null;
+        let apiError = null;
+        let finished = false;
+
+        // Kick off secure token generation early in parallel so zero time is wasted after 2.0s
+        if (config.apiPath) {
+          setTimeout(function () {
+            if (runId !== activeRunToken) return;
+            fetch(config.apiPath, { method: 'POST', credentials: 'same-origin' })
+              .then(function (resp) {
+                return resp.json().catch(function () { return null; });
+              })
+              .then(function (data) {
+                if (runId !== activeRunToken) return;
+                if (data && isSafeTelegramUrl(data.url)) {
+                  apiUrl = data.url;
+                } else {
+                  apiError = (data && data.message) || 'Link unavailable right now. Please try again.';
+                }
+                apiDone = true;
+              })
+              .catch(function () {
+                if (runId !== activeRunToken) return;
+                apiError = 'Unable to reach FlimfyBox right now. Check your connection and retry.';
+                apiDone = true;
+              });
+          }, 260);
+        } else {
+          apiDone = true;
+          apiError = 'Invalid download target.';
+        }
+
+        function tick(now) {
+          if (runId !== activeRunToken || finished) return;
+
+          const elapsed = now - startTime;
+          const timeProgress = Math.min(1, elapsed / WAIT_MS);
+          const eased = 1 - Math.pow(1 - timeProgress, 2.2);
+          const remainingSec = Math.max(0, (WAIT_MS - elapsed) / 1000);
+
+          // Hold just shy of 100% if API is still responding past 2.0s
+          const visualProgress = timeProgress < 1
+            ? eased * 0.96
+            : (apiDone ? 1 : 0.96);
+
+          setVisualProgress(visualProgress, remainingSec);
+
+          if (statusLabelEl) {
+            if (timeProgress < 0.35) {
+              statusLabelEl.textContent = 'Verifying secure channel';
+            } else if (timeProgress < 0.72) {
+              statusLabelEl.textContent = 'Preparing Telegram handoff';
+            } else if (!apiDone) {
+              statusLabelEl.textContent = 'Finalizing private link';
+            }
+          }
+
+          if (timeProgress >= 1 && apiDone) {
+            finished = true;
+            if (apiUrl) {
+              document.body.classList.add('is-ready');
+              boostSpeed = 2.6;
+              ignitionFlash = 1;
+              setVisualProgress(1, 0);
+              if (statusLabelEl) statusLabelEl.textContent = 'Link ready';
+              if (countdownEl) countdownEl.textContent = 'Ready';
+
+              const isTopLevelWindow = (function () {
+                try { return window.self === window.top; } catch (_e) { return false; }
+              })();
+              const shouldAutoRedirect = Boolean(config.autoRedirect) && isTopLevelWindow;
+
+              renderReadyActions(apiUrl, shouldAutoRedirect);
+
+              if (shouldAutoRedirect) {
+                setTimeout(function () {
+                  if (runId === activeRunToken) {
+                    window.location.href = apiUrl;
+                  }
+                }, 240);
+              }
+            } else {
+              document.body.classList.add('is-error');
+              boostSpeed = 0.35;
+              setVisualProgress(1, 0);
+              if (statusLabelEl) statusLabelEl.textContent = 'Connection interrupted';
+              if (countdownEl) countdownEl.textContent = 'Error';
+              renderErrorActions(apiError || 'Please try again from the catalogue.');
+            }
+            return;
+          }
+
+          requestAnimationFrame(tick);
+        }
+
+        requestAnimationFrame(tick);
+      }
+
+      startVerificationFlow();
+    })();
+  </script>
+</body>
+</html>
