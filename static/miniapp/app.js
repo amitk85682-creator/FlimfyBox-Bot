@@ -773,17 +773,34 @@ const tg = window.Telegram?.WebApp || {
         }
 
         async function apiRequest(url, options = {}) {
-            const response = await fetchWithTimeout(url, options);
-            let data;
-            try {
-                data = await response.json();
-            } catch (_error) {
-                throw new Error(response.ok ? 'The server returned an invalid response.' : 'The server is temporarily unavailable.');
+            const method = String(options.method || 'GET').toUpperCase();
+            const isSafeGet = method === 'GET' || method === 'HEAD';
+            const mergedHeaders = {
+                Accept: 'application/json',
+                ...(options.headers || {}),
+            };
+            const maxAttempts = isSafeGet ? 2 : 1;
+
+            for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+                const response = await fetchWithTimeout(url, { ...options, headers: mergedHeaders });
+                let data;
+                try {
+                    data = await response.json();
+                } catch (parseError) {
+                    if (isAbortError(parseError) || options.signal?.aborted) {
+                        throw parseError;
+                    }
+                    if (attempt < maxAttempts) {
+                        await new Promise(resolve => setTimeout(resolve, 400));
+                        continue;
+                    }
+                    throw new Error(response.ok ? 'The server returned an invalid response.' : 'The server is temporarily unavailable.');
+                }
+                if (!response.ok || (data && data.status === 'error')) {
+                    throw new Error(data?.message || 'The request could not be completed.');
+                }
+                return data;
             }
-            if (!response.ok || (data && data.status === 'error')) {
-                throw new Error(data?.message || 'The request could not be completed.');
-            }
-            return data;
         }
 
         function guestChatToken() {

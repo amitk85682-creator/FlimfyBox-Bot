@@ -150,6 +150,7 @@ const chatAndLinkRateLimiter = createRateLimiter({
 
 app.use('/api/', apiRateLimiter);
 app.use('/api/', (req: Request, res: Response, next: NextFunction) => {
+  res.setHeader('Cache-Control', 'no-store');
   if (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH' || req.method === 'DELETE') {
     writeRateLimiter(req, res, next);
     return;
@@ -2045,6 +2046,11 @@ async function handleGenLink(req: Request, res: Response, next: NextFunction): P
 
 app.post('/api/gen_link/:movieId', chatAndLinkRateLimiter, handleGenLink);
 app.post('/api/gen_link/:movieId/file/:movieFileId', chatAndLinkRateLimiter, handleGenLink);
+
+// Ensure unknown /api/* routes always return structured JSON instead of HTML
+app.use('/api', (_req: Request, res: Response) => {
+  sendApiError(res, 404, 'NOT_FOUND', 'API endpoint not found.');
+});
 
 // Global structured error handler (never leaks stack traces to clients)
 app.use((err: Error, req: Request, res: Response, _next: NextFunction) => {

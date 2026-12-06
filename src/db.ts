@@ -259,29 +259,37 @@ export async function fetchCatalogPageFromDb(options: {
   }
 
   const whereSql = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
-  const countRes = await pool.query(`SELECT COUNT(*)::int AS total FROM movies m ${whereSql}`, params);
-  const total = Number(countRes.rows[0]?.total || 0);
-
   const offset = (options.page - 1) * options.limit;
-  params.push(options.limit, offset);
-  const listRes = await pool.query(
-    `SELECT m.id, m.tmdb_id, m.imdb_id, m.title, m.year, m.poster_url, m.backdrop_poster_url,
-            m.rating, m.genre, m.category, m.language, m.content_type, m.description,
-            m."cast" AS cast_list, m.trailer_key, m.seasons_data, m.created_at,
-            m.is_unreleased,
-            EXISTS (SELECT 1 FROM movie_files mf WHERE mf.movie_id = m.id) AS has_files
-     FROM movies m
-     ${whereSql}
-     ORDER BY m.id DESC
-     LIMIT $${params.length - 1} OFFSET $${params.length}`,
-    params,
-  );
+  params.push(options.limit + 1, offset);
 
-  const movies: CatalogMovie[] = listRes.rows.map((row: Record<string, unknown>) =>
-    mapMovieRowToCatalogMovie(row, [], Boolean(row.has_files)),
-  );
+  try {
+    const listRes = await pool.query(
+      `SELECT m.id, m.tmdb_id, m.imdb_id, m.title, m.year, m.poster_url, m.backdrop_poster_url,
+              m.rating, m.genre, m.category, m.language, m.content_type, m.description,
+              m."cast" AS cast_list, m.trailer_key, m.seasons_data, m.created_at,
+              m.is_unreleased,
+              EXISTS (SELECT 1 FROM movie_files mf WHERE mf.movie_id = m.id) AS has_files
+       FROM movies m
+       ${whereSql}
+       ORDER BY m.id DESC
+       LIMIT $${params.length - 1} OFFSET $${params.length}`,
+      params,
+    );
 
-  return { movies, total };
+    const hasMore = listRes.rows.length > options.limit;
+    const pageRows = hasMore ? listRes.rows.slice(0, options.limit) : listRes.rows;
+    const movies: CatalogMovie[] = pageRows.map((row: Record<string, unknown>) =>
+      mapMovieRowToCatalogMovie(row, [], Boolean(row.has_files)),
+    );
+
+    return {
+      movies,
+      total: offset + movies.length + (hasMore ? 1 : 0),
+    };
+  } catch (err) {
+    logEvent('warn', 'db_catalog_page_failed', { error: err, page: options.page, limit: options.limit });
+    return null;
+  }
 }
 
 // ---------- PostgreSQL Global Chat Storage ----------
