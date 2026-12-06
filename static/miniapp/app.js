@@ -2828,8 +2828,8 @@ document.addEventListener('keydown', (e) => {
                 ? window.FlimfyCinema.parseCredits(movie?.cast, movie?.director)
                 : [];
             if (!credits.length) {
-                container.innerHTML = '';
-                if (wrap) wrap.hidden = true;
+                container.innerHTML = '<p class="cast-empty-state">Cast &amp; crew details are not available for this title yet.</p>';
+                if (wrap) wrap.hidden = false;
                 return;
             }
             container.innerHTML = credits.map(person => `
@@ -3204,12 +3204,56 @@ document.addEventListener('keydown', (e) => {
                 }
             }
         };
+        const DETAIL_TAB_ORDER = ['rating', 'cast', 'reviews'];
+
+        window.switchDetailTab = function(tabName, options = {}) {
+            const normalized = DETAIL_TAB_ORDER.includes(tabName) ? tabName : 'rating';
+            if (typeof document.querySelectorAll !== 'function') return normalized;
+            const tabs = Array.from(document.querySelectorAll('#detailTabList [data-detail-tab]'));
+            const panels = Array.from(document.querySelectorAll('#detailTabsShell [data-detail-panel]'));
+            tabs.forEach(tab => {
+                const isActive = tab.getAttribute('data-detail-tab') === normalized;
+                tab.setAttribute('aria-selected', String(isActive));
+                tab.tabIndex = isActive ? 0 : -1;
+                if (tab.classList) tab.classList.toggle('is-active', isActive);
+                if (isActive && options.focusTab && typeof tab.focus === 'function') {
+                    tab.focus();
+                }
+            });
+            panels.forEach(panel => {
+                const isActive = panel.getAttribute('data-detail-panel') === normalized;
+                panel.hidden = !isActive;
+                if (panel.classList) panel.classList.toggle('is-active', isActive);
+            });
+            return normalized;
+        };
+
+        window.handleDetailTabKeydown = function(event) {
+            if (!event) return;
+            const activeTab = event.target?.closest?.('[data-detail-tab]');
+            if (!activeTab) return;
+            const current = activeTab.getAttribute('data-detail-tab');
+            const currentIndex = DETAIL_TAB_ORDER.indexOf(current);
+            if (currentIndex < 0) return;
+            let nextIndex = null;
+            if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % DETAIL_TAB_ORDER.length;
+            else if (event.key === 'ArrowLeft') nextIndex = (currentIndex - 1 + DETAIL_TAB_ORDER.length) % DETAIL_TAB_ORDER.length;
+            else if (event.key === 'Home') nextIndex = 0;
+            else if (event.key === 'End') nextIndex = DETAIL_TAB_ORDER.length - 1;
+            if (nextIndex === null) return;
+            event.preventDefault();
+            window.switchDetailTab(DETAIL_TAB_ORDER[nextIndex], { focusTab: true });
+        };
+
         window.scrollToDetailDownloads = function() {
             const target = document.getElementById('dpLinks');
             if (!target) return;
             target.scrollIntoView({ behavior: 'smooth', block: 'start' });
         };
         window.scrollToCommunityRating = function() {
+            if (typeof window.switchDetailTab === 'function') {
+                window.switchDetailTab('rating');
+            }
             const target = document.getElementById('communityRating');
             if (!target) return;
             target.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -3237,6 +3281,7 @@ document.addEventListener('keydown', (e) => {
             const detailsTitle = document.getElementById('dpTitle');
             const detailsDescription = document.getElementById('dpDesc');
             setMovieDetailsMeta(movie);
+            window.switchDetailTab('rating');
             detailsPage.scrollTop = 0;
             document.getElementById('searchDropdown').classList.remove('active');
             const detailsArtwork = movie.backdrop || movie.image;
@@ -3293,6 +3338,74 @@ document.addEventListener('keydown', (e) => {
                 loadFlimfyCommunityReviews(movie, requestId, detailsController.signal);
                 if (!isTMDB && movie.source !== 'tmdb' && !movie.is_upcoming) {
                     renderCommunityRating(movie.id, movie.title || 'this title', requestId, detailsController.signal);
+                }
+                if (isTMDB || movie.source === 'tmdb') {
+                    const mediaType = movie.media_type === 'tv' ? 'tv' : 'movie';
+                    const rawTmdbId = String(movie.tmdb_id || movie.id || '')
+                        .replace(/^tmdb_(?:movie|tv)_/, '')
+                        .replace(/^tmdb_/, '');
+                    if (/^\d+$/.test(rawTmdbId)) {
+                        const tmdbCacheKey = `tmdb:${mediaType}:${rawTmdbId}`;
+                        const cachedTmdbEntry = movieDetailsCache.get(tmdbCacheKey);
+                        const cachedTmdb = cachedTmdbEntry
+                            && Date.now() - cachedTmdbEntry.cachedAt < movieDetailsCacheTtlMs
+                            ? cachedTmdbEntry.movie
+                            : null;
+                        const applyTmdbEnrichment = enriched => {
+                            if (!enriched || requestId !== detailsRequestId || String(activeDetailsMovieId) !== String(id)) return;
+                            const merged = {
+                                ...movie,
+                                ...enriched,
+                                id: movie.id,
+                                source: 'tmdb',
+                                is_available: false,
+                            };
+                            activeMovie = merged;
+                            tmdbMoviesMap[id] = merged;
+                            setMovieDetailsMeta(merged);
+                            const richBackdrop = merged.backdrop || merged.image;
+                            if (richBackdrop) {
+                                document.getElementById('dpBackdrop').style.backgroundImage =
+                                    `url("${artworkUrl(richBackdrop, 'w1280')}"), ${IMAGE_FALLBACK_GRADIENT}`;
+                            }
+                            if (merged.image) {
+                                document.getElementById('dpFloatPoster').src = artworkUrl(merged.image);
+                            }
+                            if (merged.title) {
+                                document.getElementById('dpTitle').innerText = merged.title;
+                            }
+                            applyDetailSynopsis(merged.description || 'No description available.');
+                            renderDetailCastAndCrew(merged);
+                            const nowUpcoming = FlimfyUI.futureRelease(merged);
+                            if (nowUpcoming !== isGenuinelyUpcoming || (nowUpcoming && merged.release_date !== movie.release_date)) {
+                                if (nowUpcoming) {
+                                    renderUpcomingActions(merged);
+                                } else {
+                                    renderUnavailableAction(merged, true);
+                                }
+                            }
+                        };
+                        if (cachedTmdb) {
+                            applyTmdbEnrichment(cachedTmdb);
+                        } else {
+                            fetchWithTimeout(
+                                `/api/tmdb/${mediaType}/${encodeURIComponent(rawTmdbId)}/details`,
+                                { signal: detailsController.signal },
+                                7000,
+                            )
+                                .then(res => res.json().then(data => ({ ok: res.ok, data })))
+                                .then(({ ok, data }) => {
+                                    if (!ok || data?.status !== 'success' || !data.movie) return;
+                                    movieDetailsCache.set(tmdbCacheKey, { movie: data.movie, cachedAt: Date.now() });
+                                    applyTmdbEnrichment(data.movie);
+                                })
+                                .catch(error => {
+                                    if (!isAbortError(error)) {
+                                        console.debug('TMDb detail enrichment skipped:', error);
+                                    }
+                                });
+                        }
+                    }
                 }
                 detailsPage.classList.remove('is-loading');
                 return;
@@ -3830,21 +3943,28 @@ document.addEventListener('keydown', (e) => {
                 return;
             }
             const movieId = activeMovie.id;
-            if (!movieId || String(movieId).startsWith('tmdb_')) {
+            const isRemoteTmdb = activeMovie.source === 'tmdb' || String(movieId || '').startsWith('tmdb_');
+            const rawTmdbId = String(activeMovie.tmdb_id || movieId || '')
+                .replace(/^tmdb_(?:movie|tv)_/, '')
+                .replace(/^tmdb_/, '');
+            if (!movieId || (isRemoteTmdb && !/^\d+$/.test(rawTmdbId))) {
                 showToast('Trailer is not available for this title');
                 return;
             }
+            const detailUrl = isRemoteTmdb
+                ? `/api/tmdb/${activeMovie.media_type === 'tv' ? 'tv' : 'movie'}/${encodeURIComponent(rawTmdbId)}/details`
+                : `/api/movie/${encodeURIComponent(movieId)}`;
             const button = document.querySelector('.detail-play');
             if (button) {
                 button.disabled = true;
                 button.classList.add('is-loading');
             }
             try {
-                const response = await fetchWithTimeout(`/api/movie/${encodeURIComponent(movieId)}`);
+                const response = await fetchWithTimeout(detailUrl);
                 const data = await response.json();
                 if (String(activeMovie?.id) !== String(movieId)) return;
                 const details = data && data.status === 'success' ? data.movie : null;
-                activeMovie = details ? { ...activeMovie, ...details } : activeMovie;
+                activeMovie = details ? { ...activeMovie, ...details, id: activeMovie.id } : activeMovie;
                 const fetchedKey = normalizeTrailerKey(details?.trailer_key);
                 if (fetchedKey) {
                     playTrailer(fetchedKey);

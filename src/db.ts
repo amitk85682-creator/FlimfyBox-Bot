@@ -292,6 +292,65 @@ export async function fetchCatalogPageFromDb(options: {
   }
 }
 
+export async function searchCatalogInDb(options: {
+  query: string;
+  normalizedQuery: string;
+  autocomplete: boolean;
+  limit: number;
+}): Promise<CatalogMovie[] | null> {
+  if (!isDatabaseActive() || !pool) return null;
+  try {
+    const { query, normalizedQuery, autocomplete, limit } = options;
+    const sql = autocomplete
+      ? `SELECT m.id, m.tmdb_id, m.imdb_id, m.title, m.year, m.poster_url, m.backdrop_poster_url,
+                m.rating, m.genre, m.category, m.language, m.content_type, m.description,
+                m."cast" AS cast_list, m.trailer_key, m.seasons_data, m.created_at,
+                m.is_unreleased,
+                (
+                  COALESCE(NULLIF(m.url, ''), NULLIF(m.file_id, '')) IS NOT NULL
+                  OR EXISTS (
+                    SELECT 1 FROM movie_files mf
+                    WHERE mf.movie_id = m.id
+                      AND (NULLIF(mf.url, '') IS NOT NULL OR NULLIF(mf.file_id, '') IS NOT NULL)
+                  )
+                ) AS has_files
+         FROM movies m
+         WHERE regexp_replace(LOWER(m.title), '[^a-z0-9]', '', 'g') LIKE $1
+         ORDER BY m.year DESC NULLS LAST, LOWER(m.title), m.id DESC
+         LIMIT $2`
+      : `SELECT m.id, m.tmdb_id, m.imdb_id, m.title, m.year, m.poster_url, m.backdrop_poster_url,
+                m.rating, m.genre, m.category, m.language, m.content_type, m.description,
+                m."cast" AS cast_list, m.trailer_key, m.seasons_data, m.created_at,
+                m.is_unreleased,
+                (
+                  COALESCE(NULLIF(m.url, ''), NULLIF(m.file_id, '')) IS NOT NULL
+                  OR EXISTS (
+                    SELECT 1 FROM movie_files mf
+                    WHERE mf.movie_id = m.id
+                      AND (NULLIF(mf.url, '') IS NOT NULL OR NULLIF(mf.file_id, '') IS NOT NULL)
+                  )
+                ) AS has_files
+         FROM movies m
+         WHERE m.title ILIKE $1
+            OR m.title ILIKE $2
+            OR ($3 <> '' AND regexp_replace(LOWER(m.title), '[^a-z0-9]', '', 'g') LIKE $4)
+         ORDER BY m.year DESC NULLS LAST, m.id DESC
+         LIMIT $5`;
+
+    const params = autocomplete
+      ? [`${normalizedQuery}%`, limit]
+      : [`%${query}%`, `%${query.replace(/\s+/g, '%')}%`, normalizedQuery, `%${normalizedQuery}%`, limit];
+
+    const res = await pool.query(sql, params);
+    return res.rows.map((row: Record<string, unknown>) =>
+      mapMovieRowToCatalogMovie(row, [], Boolean(row.has_files)),
+    );
+  } catch (err) {
+    logEvent('warn', 'db_catalog_search_failed', { error: err });
+    return null;
+  }
+}
+
 // ---------- PostgreSQL Global Chat Storage ----------
 
 export async function ensureMiniappUserInDb(user: AppUser): Promise<void> {

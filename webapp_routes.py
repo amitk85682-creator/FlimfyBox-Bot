@@ -263,6 +263,7 @@ def register_webapp_routes(
         '/api/movie/<int:movie_id>/reviews',
         '/api/movie/<int:movie_id>/rating-sources',
         '/api/movie/<int:movie_id>/audience-reviews',
+        '/api/tmdb/<media_type>/<int:tmdb_id>/details',
         '/api/tmdb/<media_type>/<int:tmdb_id>/rating-sources',
         '/api/tmdb/<media_type>/<int:tmdb_id>/audience-reviews',
     }
@@ -3455,6 +3456,94 @@ def register_webapp_routes(
             return jsonify({'status': 'error', 'message': 'TMDb reviews are temporarily unavailable'}), 503
         return jsonify({**result, 'linked': True})
 
+    @flask_app.route('/api/tmdb/<media_type>/<int:tmdb_id>/details', methods=['GET'])
+    def get_tmdb_title_details(media_type, tmdb_id):
+        if media_type not in {'movie', 'tv'} or tmdb_id <= 0:
+            return jsonify({'status': 'error', 'message': 'Invalid TMDb title'}), 404
+        if not TMDB_API_KEY:
+            return jsonify({'status': 'error', 'message': 'TMDb metadata is not configured'}), 503
+
+        data, _hit = tmdb_cached_request(
+            f'/{media_type}/{tmdb_id}',
+            {'append_to_response': 'credits,videos,external_ids'},
+            f'tmdb-title-details:v1:{media_type}:{tmdb_id}',
+            ttl_seconds=3600,
+            attempts=2,
+            request_timeout=5,
+        )
+        if not isinstance(data, dict) or not data.get('id'):
+            return jsonify({'status': 'error', 'message': 'Title details are temporarily unavailable'}), 503
+
+        raw_release = data.get('first_air_date' if media_type == 'tv' else 'release_date') or ''
+        release_date = raw_release if isinstance(raw_release, str) and re.fullmatch(r'\d{4}-\d{2}-\d{2}', raw_release) else ''
+        is_upcoming = False
+        if release_date:
+            try:
+                release_day = datetime.strptime(release_date, '%Y-%m-%d').date()
+                is_upcoming = release_day > datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
+            except ValueError:
+                is_upcoming = False
+
+        poster_path = data.get('poster_path')
+        backdrop_path = data.get('backdrop_path')
+        poster_url = f"https://image.tmdb.org/t/p/w500{poster_path}" if poster_path else (
+            f"https://image.tmdb.org/t/p/w500{backdrop_path}" if backdrop_path else '/static/miniapp/poster-placeholder.svg'
+        )
+        backdrop_url = f"https://image.tmdb.org/t/p/w1280{backdrop_path}" if backdrop_path else poster_url
+
+        genres = [g.get('name') for g in (data.get('genres') or []) if isinstance(g, dict) and g.get('name')]
+        cast_rows = ((data.get('credits') or {}).get('cast') or [])[:10]
+        cast_names = [c.get('name') for c in cast_rows if isinstance(c, dict) and c.get('name')]
+
+        videos = ((data.get('videos') or {}).get('results') or [])
+        trailer_key = None
+        for v in videos:
+            if isinstance(v, dict) and v.get('site') == 'YouTube' and v.get('type') == 'Trailer' and v.get('key'):
+                trailer_key = v['key']
+                break
+        if not trailer_key:
+            for v in videos:
+                if isinstance(v, dict) and v.get('site') == 'YouTube' and v.get('type') == 'Teaser' and v.get('key'):
+                    trailer_key = v['key']
+                    break
+
+        spoken_langs = [
+            lang.get('english_name') or lang.get('name')
+            for lang in (data.get('spoken_languages') or [])
+            if isinstance(lang, dict) and (lang.get('english_name') or lang.get('name'))
+        ]
+        vote_avg = data.get('vote_average') or 0
+        rating_str = str(round(float(vote_avg), 1)) if vote_avg else 'N/A'
+
+        movie_payload = {
+            'id': f"tmdb_{media_type}_{tmdb_id}",
+            'tmdb_id': int(data['id']),
+            'imdb_id': (data.get('external_ids') or {}).get('imdb_id') or data.get('imdb_id') or '',
+            'title': data.get('title') or data.get('name') or 'Unknown',
+            'year': release_date[:4] if release_date else '',
+            'release_date': release_date,
+            'first_air_date': release_date if media_type == 'tv' else '',
+            'image': poster_url,
+            'backdrop': backdrop_url,
+            'rating': rating_str,
+            'genre': ', '.join(genres) if genres else '',
+            'category': 'TV Series' if media_type == 'tv' else 'Movie',
+            'content_type': 'Web Series' if media_type == 'tv' else 'Movie',
+            'media_type': media_type,
+            'language': ', '.join(spoken_langs[:4]),
+            'description': data.get('overview') or '',
+            'cast': ', '.join(cast_names),
+            'trailer_key': trailer_key,
+            'status': data.get('status') or '',
+            'source': 'tmdb',
+            'is_available': False,
+            'is_upcoming': is_upcoming,
+            'is_released': not is_upcoming,
+            'availability_state': 'upcoming' if is_upcoming else 'unavailable',
+            'files': [],
+        }
+        return jsonify({'status': 'success', 'movie': movie_payload})
+
     @flask_app.route('/api/movie/<int:movie_id>/rating', methods=['POST'])
     def submit_movie_rating(movie_id):
         user, error = require_telegram_user()
@@ -3593,10 +3682,23 @@ def register_webapp_routes(
         if not normalized_query:
             return jsonify({'status': 'success', 'results': []})
     
-        cache_key = f"api-search:v3:{'prefix' if autocomplete else 'full'}:{limit}:{query.casefold()}"
+        cache_key = f"api-search:v4:{'prefix' if autocomplete else 'full'}:{limit}:{query.casefold()}"
         cached = search_cache.get(cache_key)
         if cached:
             return jsonify(cached)
+
+        def _norm_title_key(value):
+            cleaned = re.sub(r"'s\b|’s\b", "", str(value or '').lower())
+            return re.sub(r"[^a-z0-9]", "", cleaned)
+
+        tmdb_genre_names = {
+            28: 'Action', 12: 'Adventure', 16: 'Animation', 35: 'Comedy', 80: 'Crime',
+            99: 'Documentary', 18: 'Drama', 10751: 'Family', 14: 'Fantasy', 36: 'History',
+            27: 'Horror', 10402: 'Music', 9648: 'Mystery', 10749: 'Romance', 878: 'Sci-Fi',
+            10770: 'TV Movie', 53: 'Thriller', 10752: 'War', 37: 'Western',
+            10759: 'Action & Adventure', 10762: 'Kids', 10763: 'News', 10764: 'Reality',
+            10765: 'Sci-Fi & Fantasy', 10766: 'Soap', 10767: 'Talk', 10768: 'War & Politics',
+        }
     
         conn = get_db_connection()
         local_results = []
@@ -3711,9 +3813,18 @@ def register_webapp_routes(
             finally:
                 close_db_connection(conn)
 
-        # Keystrokes are a local prefix lookup only. Likewise, a successful
-        # catalogue search must never wait for TMDB or a Google suggestion.
-        if autocomplete or local_results:
+        exact_local_match = any(_norm_title_key(m.get('title')) == normalized_query for m in local_results)
+        # Query TMDB whenever:
+        # 1) Full search doesn't already have an exact local title match (or has few local hits)
+        #    so unreleased titles ("Avengers: Doomsday") and released missing titles always appear.
+        # 2) Live autocomplete (3+ chars) found zero local matches so users can tap TMDB titles
+        #    directly from the search dropdown without an extra click.
+        needs_tmdb_discovery = (
+            (not autocomplete and (not exact_local_match or len(local_results) < 5))
+            or (autocomplete and len(query) >= 3 and not local_results)
+        )
+
+        if not needs_tmdb_discovery:
             if local_failed and not local_results:
                 return jsonify({'status': 'error', 'message': 'Search is temporarily unavailable. Please try again.'}), 503
             result = {'status': 'success', 'results': local_results[:limit]}
@@ -3722,82 +3833,112 @@ def register_webapp_routes(
     
         tmdb_results = []
         discovery_failed = False
-        # Only an explicit full search with no local result needs discovery.
-        # One bounded provider lookup replaces Google + up to four serial calls.
         if TMDB_API_KEY:
             try:
-                search_terms = [query]
-                for search_term in search_terms:
-                    tmdb_url = f"https://api.themoviedb.org/3/search/multi?api_key={TMDB_API_KEY}&query={quote(search_term)}"
-                    provider_response = requests.get(tmdb_url, timeout=(1, 2))
-                    provider_response.raise_for_status()
-                    resp = provider_response.json()
-                    for item in resp.get('results', [])[:8]:
-                        # Skip non-movie/TV results (e.g. person)
-                        if item.get('media_type') not in ('movie', 'tv', None):
-                            continue
-                        media_type = item.get('media_type') or 'movie'
-                        release_date = item.get('first_air_date' if media_type == 'tv' else 'release_date') or ''
-                        is_upcoming = False
-                        try:
-                            if not isinstance(release_date, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', release_date):
-                                raise ValueError('Unknown release date')
-                            release_day = datetime.strptime(release_date, '%Y-%m-%d').date()
-                            is_upcoming = release_day > datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
-                        except (TypeError, ValueError):
-                            release_date = ''
-                        img_path = item.get('poster_path') or item.get('backdrop_path')
-                        poster_url = f"https://image.tmdb.org/t/p/w500{img_path}" if img_path else '/static/miniapp/poster-placeholder.svg'
-                        tmdb_results.append({
-                            'id': f"tmdb_{media_type}_{item['id']}",
-                            'tmdb_id': item.get('id'),
-                            'title': item.get('title') or item.get('name') or 'Unknown',
-                            'year': release_date[:4],
-                            'release_date': release_date,
-                            'image': poster_url,
-                            'rating': round(item.get('vote_average', 0), 1),
-                            'genre': '',
-                            'category': 'Movie' if media_type == 'movie' else 'TV Series',
-                            'media_type': media_type,
-                            'source': 'tmdb',
-                            'description': item.get('overview', ''),
-                            'is_available': False,
-                            'is_upcoming': is_upcoming,
-                            'availability_state': 'upcoming' if is_upcoming else 'unavailable',
-                        })
+                resp, _hit = tmdb_cached_request(
+                    '/search/multi',
+                    {'query': query, 'include_adult': 'false'},
+                    f"tmdb-search-multi:v1:{query.casefold()}",
+                    ttl_seconds=900,
+                    attempts=1,
+                    request_timeout=3.5 if not autocomplete else 2.2,
+                )
+                if not isinstance(resp, dict):
+                    discovery_failed = True
+                    resp = {}
+                today_ist = datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
+                for item in (resp.get('results') or [])[:12]:
+                    # Skip non-movie/TV results (e.g. person)
+                    if item.get('media_type') not in ('movie', 'tv', None):
+                        continue
+                    media_type = item.get('media_type') or 'movie'
+                    release_date = item.get('first_air_date' if media_type == 'tv' else 'release_date') or ''
+                    is_upcoming = False
+                    try:
+                        if not isinstance(release_date, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', release_date):
+                            raise ValueError('Unknown release date')
+                        release_day = datetime.strptime(release_date, '%Y-%m-%d').date()
+                        is_upcoming = release_day > today_ist
+                    except (TypeError, ValueError):
+                        release_date = ''
+                    poster_path = item.get('poster_path')
+                    backdrop_path = item.get('backdrop_path')
+                    img_path = poster_path or backdrop_path
+                    poster_url = f"https://image.tmdb.org/t/p/w500{img_path}" if img_path else '/static/miniapp/poster-placeholder.svg'
+                    backdrop_url = f"https://image.tmdb.org/t/p/w1280{backdrop_path}" if backdrop_path else poster_url
+                    genre_list = [
+                        tmdb_genre_names[gid]
+                        for gid in (item.get('genre_ids') or [])
+                        if gid in tmdb_genre_names
+                    ]
+                    vote_avg = item.get('vote_average') or 0
+                    tmdb_results.append({
+                        'id': f"tmdb_{media_type}_{item['id']}",
+                        'tmdb_id': item.get('id'),
+                        'title': item.get('title') or item.get('name') or 'Unknown',
+                        'year': release_date[:4],
+                        'release_date': release_date,
+                        'first_air_date': release_date if media_type == 'tv' else '',
+                        'image': poster_url,
+                        'backdrop': backdrop_url,
+                        'rating': round(float(vote_avg), 1) if vote_avg else 'N/A',
+                        'genre': ', '.join(genre_list[:4]),
+                        'category': 'Movie' if media_type == 'movie' else 'TV Series',
+                        'content_type': 'Movie' if media_type == 'movie' else 'Web Series',
+                        'media_type': media_type,
+                        'source': 'tmdb',
+                        'description': item.get('overview', ''),
+                        'is_available': False,
+                        'is_upcoming': is_upcoming,
+                        'is_released': not is_upcoming,
+                        'availability_state': 'upcoming' if is_upcoming else 'unavailable',
+                    })
             except Exception as e:
                 discovery_failed = True
                 logger.error('TMDB search failed type=%s', type(e).__name__)
     
-        # Only verified, typed provider IDs identify the same work. A local
-        # title/year match may still be a different film or an unreviewed upload.
         local_by_tmdb = {}
+        local_by_title_year = set()
         for movie in local_results:
             if movie.get('tmdb_id') is not None:
                 key = (movie.get('media_type') or 'movie', str(movie['tmdb_id']))
                 local_by_tmdb.setdefault(key, []).append(movie)
+            local_by_title_year.add((_norm_title_key(movie.get('title')), str(movie.get('year') or '')))
+
         merged_tmdb_results = []
         for movie in tmdb_results:
             key = (movie.get('media_type') or 'movie', str(movie.get('tmdb_id')))
-            if key not in local_by_tmdb:
+            title_year_key = (_norm_title_key(movie.get('title')), str(movie.get('year') or ''))
+            if key not in local_by_tmdb and title_year_key not in local_by_title_year:
                 merged_tmdb_results.append(movie)
 
         seen = set()
-        combined = []
-        # Local movies first
+        exact_local = []
+        other_local = []
+        exact_tmdb = []
+        other_tmdb = []
+
         for m in local_results:
-            # Same-title movies are valid distinct catalogue records. Use the
-            # stable movie ID for deduplication, not the display title.
             key = ('local', m['id'])
-            if key not in seen:
-                seen.add(key)
-                combined.append(m)
-        # Then TMDB movies (only if not already seen)
+            if key in seen:
+                continue
+            seen.add(key)
+            if _norm_title_key(m.get('title')) == normalized_query:
+                exact_local.append(m)
+            else:
+                other_local.append(m)
+
         for m in merged_tmdb_results:
             key = ('tmdb', m.get('media_type') or 'movie', m['id'])
-            if key not in seen and len(combined) < 30:
-                seen.add(key)
-                combined.append(m)
+            if key in seen:
+                continue
+            seen.add(key)
+            if _norm_title_key(m.get('title')) == normalized_query:
+                exact_tmdb.append(m)
+            else:
+                other_tmdb.append(m)
+
+        combined = (exact_local + exact_tmdb + other_local + other_tmdb)[:max(limit, 24)]
     
         if not combined and (discovery_failed or (local_failed and not TMDB_API_KEY)):
             return jsonify({'status': 'error', 'message': 'Search is temporarily unavailable. Please try again.'}), 503

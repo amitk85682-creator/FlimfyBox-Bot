@@ -2095,29 +2095,32 @@ body:has(.details-page.open, .info-modal.open, .trailer-modal.active, .web-playe
 /* Dedicated Movie vs. TV Series Architectural Grid */
 .dp-content-grid {
     display: grid;
-    grid-template-columns: minmax(0, 1.55fr) minmax(330px, 0.9fr);
-    grid-template-rows: auto 1fr;
-    grid-template-areas:
-        "main watch"
-        "main side";
+    grid-template-columns: minmax(0, 1.48fr) minmax(330px, 0.92fr);
+    grid-template-areas: "main watch";
     align-items: start;
-    gap: 24px 36px;
+    gap: 28px 36px;
 }
 
 .details-page[data-media-mode="series"] .dp-content-grid {
-    grid-template-columns: minmax(0, 1.65fr) minmax(320px, 0.85fr);
-    grid-template-rows: auto 1fr;
+    grid-template-columns: minmax(0, 1fr);
     grid-template-areas:
-        "watch side"
-        "main side";
+        "watch"
+        "main";
+    gap: 28px;
 }
 
 .dp-watch-panel {
     grid-area: watch;
+    position: sticky;
+    top: 88px;
     display: flex;
     min-width: 0;
     flex-direction: column;
     gap: 16px;
+}
+
+.details-page[data-media-mode="series"] .dp-watch-panel {
+    position: static;
 }
 
 .dp-main-column {
@@ -2125,17 +2128,7 @@ body:has(.details-page.open, .info-modal.open, .trailer-modal.active, .web-playe
     display: flex;
     min-width: 0;
     flex-direction: column;
-    gap: 36px;
-}
-
-.dp-side-column {
-    grid-area: side;
-    position: sticky;
-    top: 88px;
-    display: flex;
-    min-width: 0;
-    flex-direction: column;
-    gap: 18px;
+    gap: 32px;
 }
 
 .overview-section {
@@ -2178,10 +2171,126 @@ body:has(.details-page.open, .info-modal.open, .trailer-modal.active, .web-playe
 
 .dp-desc-toggle:hover { color: var(--primary); }
 
+/* Detail Insights Underline Tabs (Rating / Cast & Crew / Reviews) */
+.detail-tabs-shell {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    min-width: 0;
+}
+
+.detail-tablist {
+    display: flex;
+    align-items: center;
+    gap: 26px;
+    border-bottom: 1px solid var(--border);
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+}
+
+.detail-tablist::-webkit-scrollbar {
+    display: none;
+}
+
+.detail-tab {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 46px;
+    padding: 10px 2px 12px;
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    font: 600 14.5px/1.2 var(--font-display);
+    letter-spacing: -0.01em;
+    white-space: nowrap;
+    flex: 0 0 auto;
+    cursor: pointer;
+    transition: color 0.18s var(--ease);
+}
+
+.detail-tab:hover {
+    color: var(--text);
+}
+
+.detail-tab[aria-selected="true"],
+.detail-tab.is-active {
+    color: var(--text);
+}
+
+.detail-tab::after {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: -1px;
+    height: 2.5px;
+    border-radius: 999px 999px 0 0;
+    background: var(--primary);
+    transform: scaleX(0);
+    transform-origin: center;
+    opacity: 0;
+    transition: transform 0.22s var(--ease), opacity 0.18s var(--ease);
+    content: '';
+}
+
+.detail-tab[aria-selected="true"]::after,
+.detail-tab.is-active::after {
+    transform: scaleX(1);
+    opacity: 1;
+}
+
+.detail-tab:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 3px;
+    border-radius: 6px;
+}
+
+:root[data-theme="light"] .detail-tablist {
+    border-bottom-color: var(--border-strong);
+}
+
+:root[data-theme="light"] .detail-tab[aria-selected="true"],
+:root[data-theme="light"] .detail-tab.is-active {
+    color: var(--primary);
+}
+
+.detail-tabpanel {
+    min-width: 0;
+}
+
+.detail-tabpanel[hidden] {
+    display: none;
+}
+
+.detail-tabpanel.is-active {
+    animation: detailTabReveal 0.2s var(--ease);
+}
+
+@keyframes detailTabReveal {
+    from {
+        opacity: 0;
+        transform: translateY(6px);
+    }
+    to {
+        opacity: 1;
+        transform: none;
+    }
+}
+
 /* Cast & Crew Ensemble Cards */
 .cast-section-shell {
-    padding-top: 28px;
-    border-top: 1px solid var(--border);
+    padding: 0;
+    border-top: 0;
+}
+
+.cast-section-shell .detail-section-heading {
+    margin-bottom: 14px;
+}
+
+.cast-section-shell .detail-section-heading h2 {
+    font-size: 19px;
 }
 
 .cast-list {
@@ -2189,6 +2298,18 @@ body:has(.details-page.open, .info-modal.open, .trailer-modal.active, .web-playe
     grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
     gap: 12px;
     margin: 0;
+}
+
+.cast-empty-state {
+    grid-column: 1 / -1;
+    margin: 0;
+    padding: 20px 18px;
+    border: 1px dashed var(--border-strong);
+    border-radius: 16px;
+    background: var(--surface);
+    color: var(--muted);
+    font-size: 13.5px;
+    line-height: 1.6;
 }
 
 .credit-card {
@@ -2814,9 +2935,9 @@ body:has(.details-page.open, .info-modal.open, .trailer-modal.active, .web-playe
         flex-direction: column;
         gap: 24px;
     }
-    .dp-watch-panel { order: 1; width: 100%; }
-    .dp-main-column { order: 2; width: 100%; }
-    .dp-side-column { position: static; order: 3; width: 100%; }
+    .dp-watch-panel { position: static; order: 1; width: 100%; }
+    .dp-main-column { order: 2; width: 100%; gap: 26px; }
+    .detail-tablist { gap: 20px; }
 }
 
 @media (max-width: 699px) {
