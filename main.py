@@ -16970,7 +16970,21 @@ async def _batch18_prepare_title_session(group: dict) -> dict:
                 forward_source={"title": forward_title, "available": bool(forward_title)},
             )
             ai_title_clean = parse_batch18_text(ai_data.get("title", "")).get("title", "")
-            if ai_title_clean and not is_generic_channel_or_junk_title(ai_title_clean):
+            fn_parsed = reconciled.get("filename_parsed") or {}
+            has_strong_local_title = (
+                movie_name != "UNKNOWN"
+                and not is_generic_channel_or_junk_title(movie_name)
+                and int(fn_parsed.get("confidence") or 0) >= 75
+            )
+            if (
+                ai_title_clean
+                and ai_title_clean != "UNKNOWN"
+                and not is_generic_channel_or_junk_title(ai_title_clean)
+                and (
+                    not has_strong_local_title
+                    or ai_data.get("_source") == "gemini"
+                )
+            ):
                 movie_name = ai_title_clean
             if not movie_year and ai_data.get("year"):
                 movie_year = str(ai_data["year"]).strip()
@@ -17353,6 +17367,33 @@ async def _batch18_upload_and_save_file(
     return {"status": "saved", "upgraded_deleted": upgraded_deleted}
 
 
+def _resolve_adult_channel_target():
+    """Parse ADULT_CHANNEL_ID from env (supports numeric IDs, quoted values, or @username)."""
+    raw = str(os.environ.get('ADULT_CHANNEL_ID') or '').strip().strip('"').strip("'").strip()
+    if not raw:
+        return None, "", "ADULT_CHANNEL_ID not configured"
+    if raw.startswith("@"):
+        return raw, raw, ""
+    try:
+        parsed_int = int(raw)
+        return parsed_int, str(parsed_int), ""
+    except ValueError:
+        return None, raw, f"ADULT_CHANNEL_ID invalid ({raw})"
+
+
+def _adult_channel_id_candidates(chat_target):
+    """Return primary channel target plus -100 normalized fallback if numeric ID omitted -100."""
+    candidates = [chat_target]
+    if isinstance(chat_target, int):
+        s = str(chat_target)
+        digits = str(abs(chat_target))
+        if not s.startswith("-100") and len(digits) >= 9:
+            normalized = int(f"-100{digits}")
+            if normalized not in candidates:
+                candidates.append(normalized)
+    return candidates
+
+
 async def _batch18_publish_adult_post(
     context: ContextTypes.DEFAULT_TYPE,
     movie_id: int,
@@ -17363,14 +17404,9 @@ async def _batch18_publish_adult_post(
     Generates the landscape poster + HTML-escaped adult caption, sends to
     ADULT_CHANNEL_ID with FloodWait retry, and persists to `channel_posts` (`content_type="adult"`).
     """
-    adult_channel_id_str = os.environ.get('ADULT_CHANNEL_ID')
-    if not adult_channel_id_str:
-        return False, "ADULT_CHANNEL_ID not configured"
-
-    try:
-        adult_channel_id = int(adult_channel_id_str)
-    except ValueError:
-        return False, "ADULT_CHANNEL_ID invalid"
+    adult_channel_id, adult_channel_display, channel_err = _resolve_adult_channel_target()
+    if channel_err or adult_channel_id is None:
+        return False, channel_err or "ADULT_CHANNEL_ID not configured"
 
     def _fetch_post_data():
         conn = get_db_connection()
@@ -17453,41 +17489,67 @@ async def _batch18_publish_adult_post(
         [InlineKeyboardButton("Join Channel", url=FILMFYBOX_CHANNEL_URL)],
     ])
 
-    async def _send_channel_photo():
-        if hasattr(photo_to_send, 'seek'):
-            photo_to_send.seek(0)
-        return await context.bot.send_photo(
-            chat_id=adult_channel_id,
-            photo=photo_to_send,
-            caption=caption,
-            parse_mode='HTML',
-            reply_markup=post_keyboard,
-        )
+    candidate_targets = _adult_channel_id_candidates(adult_channel_id)
+    last_exc = None
+    sent = None
+    posted_chat_id = adult_channel_id
 
-    try:
-        sent = await _batch18_run_with_retry(
-            _send_channel_photo,
-            label=f"post_send:{movie_title}",
-            max_attempts=4,
-        )
-        if sent:
-            await run_async(
-                save_post_to_db,
-                movie_id=movie_id,
-                channel_id=adult_channel_id,
-                message_id=sent.message_id,
-                bot_username="FlimfyBoxBot",
+    for target_chat in candidate_targets:
+        async def _send_channel_photo(chat_target=target_chat):
+            if hasattr(photo_to_send, 'seek'):
+                photo_to_send.seek(0)
+            return await context.bot.send_photo(
+                chat_id=chat_target,
+                photo=photo_to_send,
                 caption=caption,
-                media_file_id=sent.photo[-1].file_id if sent.photo else None,
-                media_type="photo",
-                keyboard_data=post_keyboard.to_dict(),
-                topic_id=None,
-                content_type="adult",
+                parse_mode='HTML',
+                reply_markup=post_keyboard,
             )
-        return True, ""
-    except Exception as exc:
-        logger.error("Batch18 auto /done18 post failed for '%s': %s", movie_title, exc)
-        return False, f"{type(exc).__name__}: {str(exc)[:100]}"
+
+        try:
+            sent = await _batch18_run_with_retry(
+                _send_channel_photo,
+                label=f"post_send:{movie_title}",
+                max_attempts=4,
+            )
+            posted_chat_id = sent.chat.id if (sent and getattr(sent, "chat", None)) else target_chat
+            last_exc = None
+            break
+        except Exception as exc:
+            last_exc = exc
+            if "chat not found" in str(exc).lower() and len(candidate_targets) > 1:
+                continue
+            break
+
+    if last_exc is not None:
+        logger.error(
+            "Batch18 auto /done18 post failed for '%s' (ADULT_CHANNEL_ID=%s): %s",
+            movie_title, adult_channel_display, last_exc,
+        )
+        err_text = str(last_exc)
+        if "chat not found" in err_text.lower() or "forbidden" in err_text.lower():
+            return (
+                False,
+                f"{type(last_exc).__name__}: {err_text[:60]} "
+                f"(ADULT_CHANNEL_ID={adult_channel_display} — bot ko channel me Admin banayein ya Render env me sahi -100... ID set karein)",
+            )
+        return False, f"{type(last_exc).__name__}: {err_text[:100]}"
+
+    if sent:
+        await run_async(
+            save_post_to_db,
+            movie_id=movie_id,
+            channel_id=posted_chat_id,
+            message_id=sent.message_id,
+            bot_username="FlimfyBoxBot",
+            caption=caption,
+            media_file_id=sent.photo[-1].file_id if sent.photo else None,
+            media_type="photo",
+            keyboard_data=post_keyboard.to_dict(),
+            topic_id=None,
+            content_type="adult",
+        )
+    return True, ""
 
 
 async def _batch18_execute_pipeline(
@@ -17765,24 +17827,35 @@ async def batch18_done(update: Update, context: ContextTypes.DEFAULT_TYPE):
         BATCH_18_SESSION['status'] = 'processing'
         BATCH_18_SESSION['cancel_requested'] = False
 
-    adult_channel_id_str = os.environ.get('ADULT_CHANNEL_ID')
-    if not adult_channel_id_str:
+    adult_channel_id, adult_channel_display, channel_err = _resolve_adult_channel_target()
+    if channel_err or adult_channel_id is None:
         async with BATCH18_SESSION_LOCK:
             BATCH_18_SESSION['status'] = 'collecting'
-        await update.message.reply_text("❌ .env में ADULT_CHANNEL_ID सेट नहीं है।")
+        await update.message.reply_text(f"❌ {channel_err or '.env में ADULT_CHANNEL_ID सेट नहीं है।'}")
         return
 
+    channel_warning = ""
     try:
-        int(adult_channel_id_str)
-    except ValueError:
-        async with BATCH18_SESSION_LOCK:
-            BATCH_18_SESSION['status'] = 'collecting'
-        await update.message.reply_text("❌ ADULT_CHANNEL_ID invalid है।")
-        return
+        chat_ok = False
+        for candidate_chat in _adult_channel_id_candidates(adult_channel_id):
+            try:
+                await context.bot.get_chat(candidate_chat)
+                chat_ok = True
+                break
+            except Exception:
+                continue
+        if not chat_ok:
+            channel_warning = (
+                f"\n⚠️ <b>Warning:</b> Bot ko <code>ADULT_CHANNEL_ID={html_escape(adult_channel_display)}</code> "
+                f"nahi mil raha (Chat not found). Files DB mein save hongi, par channel post ke liye bot ko "
+                f"18+ channel mein <b>Admin (Post Messages)</b> banayein aur Render env mein sahi <code>-100...</code> ID verify karein."
+            )
+    except Exception:
+        pass
 
     status_msg = await update.message.reply_text(
         f"🚀 <b>Batch18 Auto-Pipeline shuru ho raha hai...</b>\n"
-        f"📦 Collected files: <b>{len(records)}</b>",
+        f"📦 Collected files: <b>{len(records)}</b>{channel_warning}",
         parse_mode='HTML',
     )
 

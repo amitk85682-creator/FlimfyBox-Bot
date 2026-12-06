@@ -1422,7 +1422,7 @@ def register_webapp_routes(
     def normalize_title_lookup(value):
         return re.sub(r'[^a-z0-9]+', '', str(value or '').lower())
 
-    def fetch_tmdb_home_ranking(source, max_pages=5):
+    def fetch_tmdb_home_ranking(source, max_pages=3):
         source = source if source in {'day', 'week', 'popular'} else 'day'
         now = time.time()
         ttl_by_source = {
@@ -1430,6 +1430,7 @@ def register_webapp_routes(
             'week': int(os.environ.get('TMDB_TRENDING_WEEK_TTL', '600')),
             'popular': int(os.environ.get('TMDB_POPULAR_TTL', '600')),
         }
+        source_ttl = max(30, ttl_by_source[source])
         stale = None
         with tmdb_ranking_cache_lock:
             cached = tmdb_ranking_cache.get(source)
@@ -1439,8 +1440,8 @@ def register_webapp_routes(
                     return cached['items'], 'cached', cached.get('fetched_at')
 
         endpoint_map = {
-            'day': ('trending/movie/day', {}),
-            'week': ('trending/movie/week', {}),
+            'day': ('trending/all/day', {}),
+            'week': ('trending/all/week', {}),
             'popular': ('movie/popular', {}),
         }
         endpoint, base_params = endpoint_map[source]
@@ -1450,63 +1451,48 @@ def register_webapp_routes(
             page_data, _ = tmdb_cached_request(
                 endpoint,
                 {**base_params, 'page': page},
-                f'tmdb-ranking:{source}:{page}'
+                f'tmdb-ranking-v2:{source}:{page}',
+                ttl_seconds=source_ttl,
+                request_timeout=4,
             )
             if not page_data:
                 if stale and stale.get('items'):
                     logger.warning('TMDB %s ranking stale fallback used after failed refresh', source)
                     return stale['items'], 'stale', stale.get('fetched_at')
-                return ranked, 'fresh', None
+                break
             for item in (page_data or {}).get('results', []):
-                tmdb_id = item.get('id')
-                if not tmdb_id or tmdb_id in seen_ids:
+                media_type = str(item.get('media_type') or ('movie' if source == 'popular' else '')).lower()
+                if media_type == 'person':
                     continue
-                seen_ids.add(tmdb_id)
+                tmdb_id = item.get('id')
+                if not tmdb_id:
+                    continue
+                dedupe_key = (media_type or 'movie', int(tmdb_id))
+                if dedupe_key in seen_ids:
+                    continue
+                seen_ids.add(dedupe_key)
+                raw_date = item.get('release_date') or item.get('first_air_date') or ''
                 ranked.append({
-                    'id': tmdb_id,
+                    'id': int(tmdb_id),
+                    'media_type': media_type or 'movie',
                     'title': item.get('title') or item.get('name') or '',
-                    'release_date': item.get('release_date') or item.get('first_air_date') or '',
-                    'year': item.get('release_date')[:4] if isinstance(item.get('release_date'), str) and item.get('release_date') else (item.get('first_air_date')[:4] if isinstance(item.get('first_air_date'), str) and item.get('first_air_date') else ''),
+                    'release_date': raw_date,
+                    'year': raw_date[:4] if isinstance(raw_date, str) and len(raw_date) >= 4 else '',
                     'poster_path': item.get('poster_path'),
                     'backdrop_path': item.get('backdrop_path'),
+                    'overview': item.get('overview') or '',
+                    'vote_average': item.get('vote_average') or 0,
                 })
 
         if not ranked and stale and stale.get('items'):
             logger.warning('TMDB %s ranking returned no results; reusing stale cache', source)
             return stale['items'], 'stale', stale.get('fetched_at')
 
-        if ranked:
-            detail_ids = [item['id'] for item in ranked]
-            details = []
-            with ThreadPoolExecutor(max_workers=8) as executor:
-                futures = [executor.submit(
-                    lambda tmdb_id, _=None: tmdb_cached_request(
-                        f'movie/{tmdb_id}',
-                        {'append_to_response': 'external_ids'},
-                        f'tmdb-ranking-detail:{tmdb_id}'
-                    )[0],
-                    tmdb_id
-                ) for tmdb_id in detail_ids]
-                details = [future.result() for future in as_completed(futures)]
-            detail_map = {}
-            for detail in details:
-                if not detail:
-                    continue
-                tmdb_id = detail.get('id')
-                if tmdb_id is None:
-                    continue
-                detail_map[tmdb_id] = detail
-            for item in ranked:
-                detail = detail_map.get(item['id'])
-                item['imdb_id'] = (detail.get('external_ids') or {}).get('imdb_id') if detail else ''
-                item['overview'] = detail.get('overview') if detail else ''
-                item['vote_average'] = detail.get('vote_average') if detail else 0
-
         result = {
             'items': ranked,
             'fresh': True,
             'fetched_at': datetime.utcnow().isoformat(),
-            'expires_at': now + ttl_by_source[source],
+            'expires_at': now + source_ttl,
         }
         with tmdb_ranking_cache_lock:
             tmdb_ranking_cache[source] = result
@@ -1517,13 +1503,13 @@ def register_webapp_routes(
         source = request.args.get('source', 'day')
         if source not in {'day', 'week', 'popular'}:
             source = 'day'
-        cache_key = f'home_trending_v4:{source}'
+        cache_key = f'home_trending_v5:{source}'
         now = time.time()
         with home_response_cache_lock:
             cached = home_response_cache.get(cache_key)
             if cached and cached[0] > now:
                 return jsonify(cached[1])
-        hero_limit = int(os.environ.get('HOME_TRENDING_HERO_LIMIT', '10'))
+        hero_limit = max(1, min(20, int(os.environ.get('HOME_TRENDING_HERO_LIMIT', '10'))))
         ranking, cache_state, fetched_at = fetch_tmdb_home_ranking(source)
         conn = get_db_connection()
         if not conn:
@@ -1533,41 +1519,42 @@ def register_webapp_routes(
             cur.execute(f"""
                 SELECT m.id, m.title, m.year, m.poster_url, m.backdrop_poster_url,
                        m.rating, m.genre, m.category, m.language, m.imdb_id,
-                       {local_movie_has_file_sql('m')} AS is_available
+                       {local_movie_has_file_sql('m')} AS is_available,
+                       m.tmdb_id, m.description, m.content_type
                 FROM movies m
                 WHERE m.poster_url IS NOT NULL AND m.poster_url <> ''
+                ORDER BY m.id DESC
             """)
             local_rows = cur.fetchall()
+            cur.close()
         finally:
             close_db_connection(conn)
 
-        local_by_imdb = {str(row[9]).strip().lower(): row for row in local_rows if row[9]}
+        local_by_tmdb = {}
+        local_by_imdb = {}
         local_by_title_year = {}
+        local_by_title = {}
         for row in local_rows:
-            key = (normalize_title_lookup(row[1]), str(row[2] or '')[:4])
-            if key[0] and key[1].isdigit():
-                local_by_title_year.setdefault(key, []).append(row)
+            tmdb_val = row[11]
+            if tmdb_val is not None:
+                try:
+                    local_by_tmdb.setdefault(int(tmdb_val), row)
+                except (TypeError, ValueError):
+                    pass
+            if row[9]:
+                local_by_imdb.setdefault(str(row[9]).strip().lower(), row)
+            norm_title = normalize_title_lookup(row[1])
+            year_str = str(row[2] or '')[:4]
+            if norm_title:
+                local_by_title.setdefault(norm_title, []).append(row)
+                if year_str.isdigit():
+                    local_by_title_year.setdefault((norm_title, year_str), []).append(row)
 
-        results = []
-        seen_ids = set()
-        for item in ranking:
-            imdb_id = str(item.get('imdb_id') or '').strip().lower()
-            local_row = local_by_imdb.get(imdb_id) if imdb_id else None
-            if not local_row:
-                title_key = (normalize_title_lookup(item.get('title')), str(item.get('year') or '')[:4])
-                matches = local_by_title_year.get(title_key, [])
-                if len(matches) == 1:
-                    local_row = matches[0]
-                elif len(matches) > 1:
-                    continue
-            if not local_row:
-                continue
-            movie_id = local_row[0]
-            if movie_id in seen_ids:
-                continue
-            seen_ids.add(movie_id)
-            results.append({
-                'id': movie_id,
+        def serialize_trending_row(local_row, rank_num, tmdb_item=None, origin_source=source):
+            is_avail = bool(local_row[10])
+            desc = (local_row[12] or '') or ((tmdb_item or {}).get('overview') or '')
+            return {
+                'id': local_row[0],
                 'title': local_row[1],
                 'year': local_row[2] or '',
                 'image': local_row[3] or '/static/miniapp/poster-placeholder.svg',
@@ -1576,17 +1563,109 @@ def register_webapp_routes(
                 'genre': local_row[6] or 'Unknown',
                 'category': local_row[7] or 'Movie',
                 'language': local_row[8] or '',
+                'description': desc,
+                'content_type': local_row[13] or '',
                 'source': 'local',
-                'tmdb_id': item.get('id'),
-                'tmdb_rank': len(results) + 1,
-                'tmdb_source': source,
-                'is_available': bool(local_row[10]),
-                'availability_state': 'available' if local_row[10] else 'unavailable',
+                'tmdb_id': (tmdb_item or {}).get('id') or local_row[11],
+                'tmdb_rank': rank_num,
+                'tmdb_source': origin_source,
+                'is_available': is_avail,
+                'availability_state': 'available' if is_avail else 'unavailable',
                 'cached': cache_state in {'cached', 'stale'},
                 'fetched_at': fetched_at,
-            })
+            }
+
+        results = []
+        seen_ids = set()
+        unmatched_top_items = []
+        for item in ranking:
+            tmdb_id = item.get('id')
+            local_row = local_by_tmdb.get(int(tmdb_id)) if tmdb_id is not None else None
+            if not local_row:
+                imdb_id = str(item.get('imdb_id') or '').strip().lower()
+                local_row = local_by_imdb.get(imdb_id) if imdb_id else None
+            if not local_row:
+                norm_t = normalize_title_lookup(item.get('title'))
+                year_str = str(item.get('year') or '')[:4]
+                matches = local_by_title_year.get((norm_t, year_str), []) if year_str.isdigit() else []
+                if len(matches) == 1:
+                    local_row = matches[0]
+                elif not matches and norm_t:
+                    title_matches = local_by_title.get(norm_t, [])
+                    if len(title_matches) == 1:
+                        local_row = title_matches[0]
+            if not local_row:
+                if len(unmatched_top_items) < 12 and tmdb_id is not None:
+                    unmatched_top_items.append(item)
+                continue
+            movie_id = local_row[0]
+            if movie_id in seen_ids:
+                continue
+            seen_ids.add(movie_id)
+            results.append(serialize_trending_row(local_row, len(results) + 1, tmdb_item=item))
             if len(results) >= hero_limit:
                 break
+
+        # Bounded external_ids lookup ONLY if fast matching found fewer than hero_limit titles
+        if len(results) < hero_limit and unmatched_top_items and TMDB_API_KEY:
+            def _fetch_ext_imdb(item):
+                mt = 'tv' if item.get('media_type') == 'tv' else 'movie'
+                detail, _ = tmdb_cached_request(
+                    f'{mt}/{item["id"]}/external_ids',
+                    {},
+                    f'tmdb-ext-id:{mt}:{item["id"]}',
+                    ttl_seconds=tmdb_rating_cache_ttl,
+                    attempts=1,
+                    request_timeout=3,
+                )
+                return item, str((detail or {}).get('imdb_id') or '').strip().lower()
+
+            with ThreadPoolExecutor(max_workers=6) as executor:
+                ext_results = list(executor.map(_fetch_ext_imdb, unmatched_top_items))
+            for item, ext_imdb in ext_results:
+                if not ext_imdb:
+                    continue
+                local_row = local_by_imdb.get(ext_imdb)
+                if not local_row or local_row[0] in seen_ids:
+                    continue
+                seen_ids.add(local_row[0])
+                results.append(serialize_trending_row(local_row, len(results) + 1, tmdb_item=item))
+                if len(results) >= hero_limit:
+                    break
+
+        # Prioritize available titles first so the default Available view always has full slides
+        results.sort(key=lambda entry: (0 if entry['is_available'] else 1, entry['tmdb_rank']))
+
+        # Backfill remaining hero slots with freshest available catalogue uploads (daily-rotated)
+        # so newly added movies/series/anime always rotate into the Hero instead of freezing on 2-3 titles.
+        available_count = sum(1 for entry in results if entry['is_available'])
+        if available_count < hero_limit:
+            recent_pool = [
+                row for row in local_rows
+                if row[0] not in seen_ids
+                and bool(row[10])
+                and 'adult' not in str(row[7] or '').lower()
+            ][:40]
+            if recent_pool:
+                day_seed = (datetime.utcnow() + timedelta(hours=5, minutes=30)).strftime('%Y-%m-%d')
+                # Keep newest titles with backdrops at the front, with a gentle daily rotation
+                recent_pool.sort(
+                    key=lambda row: (
+                        0 if (row[4] and str(row[4]).strip()) else 1,
+                        hashlib.sha256(f'{day_seed}:{row[0]}'.encode('utf-8')).hexdigest()[:8],
+                    )
+                )
+                for row in recent_pool:
+                    if available_count >= hero_limit:
+                        break
+                    seen_ids.add(row[0])
+                    results.append(
+                        serialize_trending_row(row, len(results) + 1, tmdb_item=None, origin_source='recent_spotlight')
+                    )
+                    available_count += 1
+
+        for idx, entry in enumerate(results, start=1):
+            entry['tmdb_rank'] = idx
 
         result = {
             'status': 'success',
@@ -1596,7 +1675,7 @@ def register_webapp_routes(
             'total_ranked': len(ranking),
             'local_matches': len(results),
             'cached': cache_state in {'cached', 'stale'},
-            'fetched_at': fetched_at,
+            'fetched_at': fetched_at or datetime.utcnow().isoformat(),
             'hero_limit': hero_limit,
         }
         with home_response_cache_lock:

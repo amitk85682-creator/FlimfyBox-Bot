@@ -234,11 +234,26 @@ def normalize_title_tokens(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", normalize_fancy_unicode(str(value or "")).lower()).strip()
 
 
+_PROMO_CREDIT_TITLE_RE = re.compile(
+    r"^(?:"
+    r"(?:b\s+)?must\s+join\b|"
+    r"join\s+(?:our|now|fast|here|channel|channels|backup|telegram)\b|"
+    r"(?:uploaded|powered|encoded|ripped|presented|posted|shared|brought|credit(?:ed)?)\s+by\b|"
+    r"by\s+[a-z0-9_]{2,18}$|"
+    r"(?:new|latest|more|free)\s+(?:movies|series|web\s*series|adult)\b|"
+    r"adult\s+channel\b"
+    r")",
+    re.I,
+)
+
+
 def is_generic_channel_or_junk_title(title: str) -> bool:
     norm = normalize_title_tokens(title)
     if not norm or len(norm) < 2:
         return True
     if norm in GENERIC_CHANNEL_TITLES:
+        return True
+    if _PROMO_CREDIT_TITLE_RE.search(norm):
         return True
     words = norm.split()
     if all(w in TRAILING_JUNK_WORDS or w.isdigit() for w in words):
@@ -260,7 +275,9 @@ def detect_ott_platform(*sources: str) -> str:
 
 
 def _strip_telegram_promo_lines(text: str) -> str:
-    """Drop obvious promotional / channel-footer lines from multi-line Telegram captions."""
+    """Drop obvious promotional / channel-footer lines from multi-line Telegram captions
+    without discarding real filename/title lines that merely start with a [@channel] tag.
+    """
     if not text:
         return ""
     cleaned_lines: List[str] = []
@@ -268,16 +285,46 @@ def _strip_telegram_promo_lines(text: str) -> str:
         line = normalize_fancy_unicode(raw_line).strip()
         if not line:
             continue
-        lower = re.sub(r"^[^\w@#]+", "", line).strip().lower()
-        # Skip pure promo / join / link / bot footer lines
-        if re.match(r"^(?:join|subscribe|follow|backup|channel|powered\s*by|uploaded\s*by|credit|share|request|more\s*movies|t\.me/|https?://|@)", lower):
+        # Strip HTML tags and broken leading tag fragments like `b>♨️MUST JOIN CHANNELS`
+        sanitized = re.sub(r"</?[a-z]{1,6}\b[^>]*>", " ", line, flags=re.I)
+        sanitized = re.sub(r"^\s*/?[a-z]{1,4}>\s*", "", sanitized, flags=re.I).strip()
+        if not sanitized:
             continue
-        if re.search(r"(?:join\s+(?:our|now|fast|here|channel|backup)|t\.me/|telegram\.me/)", lower) and not LEADING_LABEL_RE.match(line):
-            # If the line is mostly promo, skip it
-            stripped = re.sub(r"https?://\S+|t\.me/\S+|@\w+|#\w+", "", line).strip()
-            if len(stripped) < 18:
+
+        # Skip pure decorative divider lines like `★━━━━━━━━━━━━━━★`
+        if len(re.sub(r"[^a-zA-Z0-9]+", "", sanitized)) < 2:
+            continue
+
+        lower = re.sub(r"^[^\w@#]+", "", sanitized).strip().lower()
+
+        # Skip pure @handle / URL-only lines, but KEEP lines like `[@RMGBACKUP] Marham (2026) ...`
+        if re.match(r"^(?:t\.me/|https?://)", lower):
+            continue
+        if lower.startswith("@"):
+            remainder = re.sub(r"\[[^\]]*\]|@\w+|#\w+|https?://\S+|t\.me/\S+", " ", sanitized)
+            remainder_alnum = re.sub(r"[^a-zA-Z0-9]+", "", remainder)
+            if len(remainder_alnum) < 3:
                 continue
-        cleaned_lines.append(line)
+
+        # Skip pure promo / join / credit / channel-header footer lines
+        if re.match(
+            r"^(?:must\s+join|join|subscribe|follow|backup|channel|"
+            r"by\s+\S+|powered\s*by|uploaded\s*by|encoded\s*by|ripped\s*by|"
+            r"presented\s*by|credit|share|request|more\s*movies|"
+            r"new\s*movies|adult\s*channel)\b",
+            lower,
+        ):
+            continue
+
+        if re.search(
+            r"(?:must\s+join|join\s+(?:our|now|fast|here|channel|channels|backup)|t\.me/|telegram\.me/)",
+            lower,
+        ) and not LEADING_LABEL_RE.match(sanitized):
+            stripped = re.sub(r"https?://\S+|t\.me/\S+|@\w+|#\w+", "", sanitized).strip()
+            if len(stripped) < 18 or re.search(r"(?:must\s+join|new\s+movies|adult\s+channel)", lower):
+                continue
+
+        cleaned_lines.append(sanitized)
     return "\n".join(cleaned_lines)
 
 
@@ -364,10 +411,13 @@ def _extract_extra_and_series_flags(text: str) -> Tuple[str, bool]:
 def _clean_candidate_title_fragment(raw_fragment: str) -> str:
     """Clean a candidate title fragment while preserving real words and meaningful numbers."""
     text = normalize_fancy_unicode(raw_fragment)
-    text = VIDEO_EXT_RE.sub("", text)
+    text = re.sub(r"</?[a-z]{1,6}\b[^>]*>", " ", text, flags=re.I)
+    text = re.sub(r"^\s*/?[a-z]{1,4}>\s*", "", text, flags=re.I)
     text = re.sub(r"https?://\S+|t\.me/\S+|www\.[A-Za-z0-9.-]+\.[A-Za-z]{2,}", " ", text, flags=re.I)
+    text = re.sub(r"\[\s*@\w+[^\]]*\]", " ", text)
     text = re.sub(r"@\w+|#\w+", " ", text)
-    # Remove leading uploader brackets/braces like [Ullu], {@Channel}, (18+)
+    text = re.sub(r"\.(?:mkv|mp4|avi|mov|m4v|webm|ts|wmv|flv)(?=\b|\s|$|\[|\()", " ", text, flags=re.I)
+    # Remove leading uploader brackets/braces like [Ullu], {@Channel}, (18+), []
     text = re.sub(r"^(?:\s*(?:\[[^\]]*\]|\{[^}]*\}|\([^)]*\)|[^\w\s]+)\s*)+", "", text)
     text = LEADING_LABEL_RE.sub("", text)
     # Normalize dots and underscores to spaces first so \b word boundaries work on MoodX_Title_2025

@@ -192,19 +192,39 @@ const tg = window.Telegram?.WebApp || {
             }
         }
 
-        async function loadHomeSection(url, cacheKey) {
+        const HOME_SECTION_MAX_STALE_MS = 15 * 60 * 1000;
+        const homeSectionRefreshCallbacks = new Map();
+
+        async function loadHomeSection(url, cacheKey, onRefresh = null) {
             const storageKey = `flimfybox-home-section-${cacheKey}-v5`;
+            if (typeof onRefresh === 'function') {
+                homeSectionRefreshCallbacks.set(storageKey, onRefresh);
+            } else {
+                homeSectionRefreshCallbacks.delete(storageKey);
+            }
             let cached = null;
             try {
                 cached = JSON.parse(localStorage.getItem(storageKey) || 'null');
                 if (cached && cached.savedAt && cached.data) {
-                    const isFresh = Date.now() - cached.savedAt < HOME_CATALOGUE_CACHE_TTL;
-                    if (!isFresh) {
-                        // Stale-while-refresh: never hide a previously loaded
-                        // Home section just because its refresh window expired.
-                        refreshHomeSection(url, cacheKey, storageKey);
+                    const ageMs = Date.now() - cached.savedAt;
+                    const isFresh = ageMs < HOME_CATALOGUE_CACHE_TTL;
+                    if (isFresh) {
+                        return cached.data;
                     }
-                    return cached.data;
+                    if (ageMs < HOME_SECTION_MAX_STALE_MS) {
+                        // Stale-while-refresh: render recent cache immediately,
+                        // then live-update the section once fresh data arrives.
+                        refreshHomeSection(url, cacheKey, storageKey);
+                        return cached.data;
+                    }
+                    // Cache is too old (> 15 min): fetch fresh first, falling
+                    // back to stale data only if the network request fails.
+                    try {
+                        return await fetchHomeSection(url, cacheKey, storageKey);
+                    } catch (error) {
+                        console.warn(`Home section fresh fetch failed (${cacheKey}), using stale fallback:`, error);
+                        return cached.data;
+                    }
                 }
             } catch (_error) {
                 localStorage.removeItem(storageKey);
@@ -215,7 +235,11 @@ const tg = window.Telegram?.WebApp || {
 
         async function refreshHomeSection(url, cacheKey, storageKey) {
             try {
-                await fetchHomeSection(url, cacheKey, storageKey);
+                const freshData = await fetchHomeSection(url, cacheKey, storageKey);
+                const onRefresh = homeSectionRefreshCallbacks.get(storageKey);
+                if (typeof onRefresh === 'function') {
+                    onRefresh(freshData);
+                }
             } catch (error) {
                 console.warn(`Home section refresh failed (${cacheKey}):`, error);
             }
@@ -2304,30 +2328,47 @@ const tg = window.Telegram?.WebApp || {
                 .finally(completeInitialHomeLoadingStep);
 
             const trendingRequest = ++trendingRequestId;
-            loadHomeSection('/api/home/trending?source=day', 'trending')
-                .then(data => {
-                    if (trendingRequest !== trendingRequestId) return;
-                    if (data.status !== 'success') throw new Error(data.message || 'Could not load trending titles');
-                    const trending = (Array.isArray(data.results) ? data.results : []).filter(matchesCatalogueAvailability);
-                    const trendingRow = document.getElementById('rowTrending');
-                    document.getElementById('trendingScroll').innerHTML = trending.length
-                        ? renderCards(trending.slice(0, 12), 'card', false)
-                        : '';
-                    trendingRow.style.display = trending.length ? '' : 'none';
-                    const heroSlider = document.getElementById('heroSlider');
-                    heroItems = trending.slice(0, Number(data.hero_limit || 10))
-                        .filter((movie, index, items) => items.findIndex(item => String(item.id) === String(movie.id)) === index);
-                    if (!heroItems.length) {
-                        showCatalogueHeroFallback(movies);
-                        return;
-                    }
-                    heroSlider.classList.remove('is-loading');
-                    heroIndex = 0;
-                    heroSlider.querySelector('.hero-progress')?.remove();
-                    renderHeroProgress(heroItems.length, heroIndex);
-                    showHeroSlide(heroIndex);
-                    heroTimer = setInterval(() => stepHero(1, false), 6500);
-                })
+            const applyTrendingData = (data, isLiveRefresh = false) => {
+                if (trendingRequest !== trendingRequestId) return;
+                if (data.status !== 'success') throw new Error(data.message || 'Could not load trending titles');
+                const trending = (Array.isArray(data.results) ? data.results : []).filter(matchesCatalogueAvailability);
+                const trendingRow = document.getElementById('rowTrending');
+                document.getElementById('trendingScroll').innerHTML = trending.length
+                    ? renderCards(trending.slice(0, 12), 'card', false)
+                    : '';
+                trendingRow.style.display = trending.length ? '' : 'none';
+                const heroSlider = document.getElementById('heroSlider');
+                const nextHeroItems = trending.slice(0, Number(data.hero_limit || 10))
+                    .filter((movie, index, items) => items.findIndex(item => String(item.id) === String(movie.id)) === index);
+                if (!nextHeroItems.length) {
+                    if (!isLiveRefresh) showCatalogueHeroFallback(movies);
+                    return;
+                }
+                const prevSignature = heroItems.map(item => String(item.id)).join(',');
+                const nextSignature = nextHeroItems.map(item => String(item.id)).join(',');
+                if (isLiveRefresh && prevSignature === nextSignature) {
+                    return;
+                }
+                heroItems = nextHeroItems;
+                heroSlider.classList.remove('is-loading');
+                heroIndex = 0;
+                heroSlider.querySelector('.hero-progress')?.remove();
+                renderHeroProgress(heroItems.length, heroIndex);
+                showHeroSlide(heroIndex);
+                if (heroTimer) {
+                    clearInterval(heroTimer);
+                    heroTimer = null;
+                }
+                heroTimer = setInterval(() => stepHero(1, false), 6500);
+            };
+            loadHomeSection('/api/home/trending?source=day', 'trending', freshData => {
+                try {
+                    applyTrendingData(freshData, true);
+                } catch (error) {
+                    console.warn('Trending live refresh apply failed:', error);
+                }
+            })
+                .then(data => applyTrendingData(data, false))
                 .catch(error => {
                     console.error('Trending load failed:', error);
                     if (trendingRequest !== trendingRequestId) return;

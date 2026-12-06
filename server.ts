@@ -400,9 +400,18 @@ app.get('/api/home/trending', (req: Request, res: Response) => {
   const source = ['day', 'week', 'popular'].includes(sourceParam) ? sourceParam : 'day';
   const heroLimit = Math.max(1, Math.min(20, Number(process.env.HOME_TRENDING_HERO_LIMIT || 10)));
 
-  const sorted = [...CATALOG_MOVIES]
+  const daySeed = getIndiaDateString();
+  const baseSorted = [...CATALOG_MOVIES]
     .filter((movie) => movie.is_available)
-    .sort((a, b) => Number(b.rating) - Number(a.rating) || b.year - a.year)
+    .sort((a, b) => Number(b.rating) - Number(a.rating) || b.year - a.year);
+  const rotationOffset = baseSorted.length > 1
+    ? parseInt(crypto.createHash('sha256').update(`${daySeed}:${source}`).digest('hex').slice(0, 8), 16) % baseSorted.length
+    : 0;
+  const rotated = [
+    ...baseSorted.slice(rotationOffset),
+    ...baseSorted.slice(0, rotationOffset),
+  ];
+  const sorted = rotated
     .slice(0, heroLimit)
     .map((movie, idx) => ({
       ...serializeMovieCard(movie),
