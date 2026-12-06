@@ -476,23 +476,22 @@ test('one unavailable review provider does not hide the reviews returned by the 
     assert.equal(renders.at(-1).tmdb_unavailable, false);
 });
 
-test('detail page keeps Download panel up front and organizes Rating, Cast & Crew, and Reviews into 3 tabs', () => {
-    const watchIndex = templateSource.indexOf('id="dpWatchPanel"');
-    const tabsIndex = templateSource.indexOf('id="detailTabsShell"');
-    assert.ok(watchIndex > 0 && tabsIndex > watchIndex, 'Download panel must remain ahead of the detail tabs');
-    assert.ok(templateSource.includes('id="dpLinks"'), 'Download links container remains intact');
-    assert.ok(templateSource.includes('id="detailTabRating"') && templateSource.includes('data-detail-tab="rating"'));
-    assert.ok(templateSource.includes('id="detailTabCast"') && templateSource.includes('data-detail-tab="cast"'));
-    assert.ok(templateSource.includes('id="detailTabReviews"') && templateSource.includes('data-detail-tab="reviews"'));
+test('detail page organizes Download, Rating, Cast & Crew, and Reviews into 4 tabs with Download first', () => {
+    const downloadIdx = templateSource.indexOf('id="detailTabDownload"');
+    const ratingIdx = templateSource.indexOf('id="detailTabRating"');
+    const castIdx = templateSource.indexOf('id="detailTabCast"');
+    const reviewsIdx = templateSource.indexOf('id="detailTabReviews"');
+    assert.ok(downloadIdx > 0 && downloadIdx < ratingIdx && ratingIdx < castIdx && castIdx < reviewsIdx,
+        'Tabs must appear in order: Download, Rating, Cast & Crew, Reviews');
 
-    const tabsMarkup = templateSource.slice(tabsIndex, templateSource.indexOf('id="similarSection"'));
+    const tabsMarkup = templateSource.slice(templateSource.indexOf('id="detailTabsShell"'), templateSource.indexOf('class="overview-section"'));
+    assert.ok(tabsMarkup.includes('id="detailPanelDownload"') && tabsMarkup.includes('id="dpWatchPanel"') && tabsMarkup.includes('id="dpLinks"'));
     assert.ok(tabsMarkup.includes('id="flimfyVerdict"') && tabsMarkup.includes('id="communityRating"'));
     assert.ok(tabsMarkup.includes('id="castSectionWrap"') && tabsMarkup.includes('id="castSection"'));
     assert.ok(tabsMarkup.includes('id="flimfyReviews"'));
-    assert.ok(!tabsMarkup.includes('id="dpWatchPanel"') && !tabsMarkup.includes('id="dpLinks"'), 'Download section must not be moved inside tabs');
 });
 
-test('switchDetailTab switches Rating, Cast & Crew, and Reviews panels and Rate this returns to Rating', () => {
+test('switchDetailTab switches Download, Rating, Cast & Crew, and Reviews panels and action buttons jump to the right tab', () => {
     const makeNode = (attrName, attrValue, initialHidden = false) => {
         const classes = new Set(initialHidden ? [] : ['is-active']);
         const attrs = { [attrName]: attrValue };
@@ -515,41 +514,45 @@ test('switchDetailTab switches Rating, Cast & Crew, and Reviews panels and Rate 
         };
     };
     const tabs = [
-        makeNode('data-detail-tab', 'rating', false),
+        makeNode('data-detail-tab', 'download', false),
+        makeNode('data-detail-tab', 'rating', true),
         makeNode('data-detail-tab', 'cast', true),
         makeNode('data-detail-tab', 'reviews', true)
     ];
     const panels = [
-        makeNode('data-detail-panel', 'rating', false),
+        makeNode('data-detail-panel', 'download', false),
+        makeNode('data-detail-panel', 'rating', true),
         makeNode('data-detail-panel', 'cast', true),
         makeNode('data-detail-panel', 'reviews', true)
     ];
-    let scrolled = false;
-    const communityTarget = { scrollIntoView: () => { scrolled = true; } };
+    const scrolled = [];
     const api = runtime(sourceSection('const DETAIL_TAB_ORDER', 'window.openDetails = function'), {
         document: {
             querySelectorAll: selector => selector.includes('data-detail-tab') ? tabs : panels,
-            getElementById: id => id === 'communityRating' ? communityTarget : null
+            getElementById: id => ({ scrollIntoView: () => scrolled.push(id) })
         }
     });
 
     api.switchDetailTab('cast');
     assert.equal(tabs[0].attrs['aria-selected'], 'false');
-    assert.equal(tabs[1].attrs['aria-selected'], 'true');
+    assert.equal(tabs[2].attrs['aria-selected'], 'true');
     assert.equal(panels[0].hidden, true);
-    assert.equal(panels[1].hidden, false);
-    assert.equal(panels[2].hidden, true);
+    assert.equal(panels[2].hidden, false);
 
     api.switchDetailTab('reviews', { focusTab: true });
-    assert.equal(tabs[2].attrs['aria-selected'], 'true');
-    assert.equal(tabs[2].focused, true);
-    assert.equal(panels[2].hidden, false);
-    assert.equal(panels[1].hidden, true);
+    assert.equal(tabs[3].attrs['aria-selected'], 'true');
+    assert.equal(tabs[3].focused, true);
+    assert.equal(panels[3].hidden, false);
 
     api.scrollToCommunityRating();
+    assert.equal(tabs[1].attrs['aria-selected'], 'true');
+    assert.equal(panels[1].hidden, false);
+    assert.equal(scrolled.at(-1), 'communityRating');
+
+    api.scrollToDetailDownloads();
     assert.equal(tabs[0].attrs['aria-selected'], 'true');
     assert.equal(panels[0].hidden, false);
-    assert.equal(panels[2].hidden, true);
-    assert.equal(scrolled, true);
+    assert.equal(panels[1].hidden, true);
+    assert.equal(scrolled.at(-1), 'dpLinks');
 });
 

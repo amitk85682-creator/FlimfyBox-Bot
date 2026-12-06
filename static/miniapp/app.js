@@ -3204,10 +3204,10 @@ document.addEventListener('keydown', (e) => {
                 }
             }
         };
-        const DETAIL_TAB_ORDER = ['rating', 'cast', 'reviews'];
+        const DETAIL_TAB_ORDER = ['download', 'rating', 'cast', 'reviews'];
 
         window.switchDetailTab = function(tabName, options = {}) {
-            const normalized = DETAIL_TAB_ORDER.includes(tabName) ? tabName : 'rating';
+            const normalized = DETAIL_TAB_ORDER.includes(tabName) ? tabName : 'download';
             if (typeof document.querySelectorAll !== 'function') return normalized;
             const tabs = Array.from(document.querySelectorAll('#detailTabList [data-detail-tab]'));
             const panels = Array.from(document.querySelectorAll('#detailTabsShell [data-detail-panel]'));
@@ -3246,6 +3246,9 @@ document.addEventListener('keydown', (e) => {
         };
 
         window.scrollToDetailDownloads = function() {
+            if (typeof window.switchDetailTab === 'function') {
+                window.switchDetailTab('download');
+            }
             const target = document.getElementById('dpLinks');
             if (!target) return;
             target.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -3281,7 +3284,7 @@ document.addEventListener('keydown', (e) => {
             const detailsTitle = document.getElementById('dpTitle');
             const detailsDescription = document.getElementById('dpDesc');
             setMovieDetailsMeta(movie);
-            window.switchDetailTab('rating');
+            window.switchDetailTab('download');
             detailsPage.scrollTop = 0;
             document.getElementById('searchDropdown').classList.remove('active');
             const detailsArtwork = movie.backdrop || movie.image;

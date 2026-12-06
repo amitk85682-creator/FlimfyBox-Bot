@@ -20,6 +20,7 @@
     --header-h: 64px;
     --ease: cubic-bezier(0.16, 1, 0.3, 1);
     --font-display: 'Outfit', 'Manrope', system-ui, sans-serif;
+    --font-cinema: 'Cinzel', Georgia, 'Times New Roman', serif;
     --font-body: 'DM Sans', system-ui, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, monospace;
     --safe-top: max(env(safe-area-inset-top, 0px), var(--tg-safe-top, 0px));
@@ -901,7 +902,24 @@ body.screen-search .screen-container {
 }
 
 .daily-picks-header .row-header-left {
-    font-size: clamp(1.35rem, 2.6vw, 2rem);
+    font-family: var(--font-cinema);
+    font-weight: 700;
+    font-size: clamp(1.22rem, 3.8vw, 1.95rem);
+    line-height: 1.16;
+    letter-spacing: 0.045em;
+    background: linear-gradient(180deg, #fffdf8 12%, #e6d7b9 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    filter: drop-shadow(0 6px 18px rgba(0, 0, 0, 0.35));
+}
+
+:root[data-theme="light"] .daily-picks-header .row-header-left {
+    background: none;
+    -webkit-background-clip: border-box;
+    background-clip: border-box;
+    color: var(--text);
+    filter: none;
 }
 
 .daily-picks-subtitle {
@@ -1375,7 +1393,25 @@ body.screen-search .screen-container {
 }
 
 .catalogue-library-heading .section-kicker { margin-bottom: 6px; }
-.catalogue-library-heading .row-header-left { font-size: clamp(1.5rem, 2.8vw, 2.1rem); }
+.catalogue-library-heading .row-header-left {
+    font-family: var(--font-cinema);
+    font-weight: 700;
+    font-size: clamp(1.25rem, 4.1vw, 2.05rem);
+    line-height: 1.16;
+    letter-spacing: 0.045em;
+    background: linear-gradient(180deg, #fffdf8 12%, #e6d7b9 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    filter: drop-shadow(0 6px 18px rgba(0, 0, 0, 0.35));
+}
+:root[data-theme="light"] .catalogue-library-heading .row-header-left {
+    background: none;
+    -webkit-background-clip: border-box;
+    background-clip: border-box;
+    color: var(--text);
+    filter: none;
+}
 .catalogue-library-heading .row-caption { display: block; margin-top: 6px; text-align: left; }
 
 .availability-tabs {
@@ -1620,7 +1656,24 @@ body.screen-search .screen-container {
  * 7. Browse, Mood Configurator & Genres
  * ========================================================================= */
 .browse-intro { padding: 12px var(--gutter) 24px; }
-.browse-intro h1 { font-size: clamp(2.1rem, 4.5vw, 3.2rem); letter-spacing: -0.03em; margin: 8px 0 10px; }
+.browse-intro h1 {
+    font-family: var(--font-cinema);
+    font-weight: 700;
+    font-size: clamp(1.9rem, 4.5vw, 3.05rem);
+    line-height: 1.12;
+    letter-spacing: 0.055em;
+    margin: 8px 0 10px;
+    background: linear-gradient(180deg, #fffdf8 12%, #e6d7b9 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+}
+:root[data-theme="light"] .browse-intro h1 {
+    background: none;
+    -webkit-background-clip: border-box;
+    background-clip: border-box;
+    color: var(--text);
+}
 .browse-intro p { max-width: 520px; color: var(--muted); font-size: 15px; margin: 0; }
 
 .browse-surprise-panel {
@@ -1635,7 +1688,14 @@ body.screen-search .screen-container {
     background: radial-gradient(ellipse 60% 80% at 100% 0%, var(--wash), transparent 65%), var(--surface);
 }
 .browse-kicker { font-size: 11px; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase; color: var(--primary); }
-.browse-surprise-panel h2 { margin: 6px 0 6px; font-size: clamp(1.2rem, 2.2vw, 1.55rem); letter-spacing: -0.02em; }
+.browse-surprise-panel h2 {
+    margin: 6px 0 6px;
+    font-family: var(--font-cinema);
+    font-weight: 700;
+    font-size: clamp(1.1rem, 2.3vw, 1.48rem);
+    line-height: 1.24;
+    letter-spacing: 0.035em;
+}
 .browse-surprise-panel p { font-size: 13px; color: var(--muted); margin: 0; }
 .browse-surprise-button {
     flex-shrink: 0;
@@ -1797,7 +1857,24 @@ body.screen-search .screen-container {
 .genre-card-poster { width: 100%; height: 100%; object-fit: cover; object-position: center 30%; opacity: 0.78; transition: transform 0.45s var(--ease); }
 .genre-card:hover .genre-card-poster { transform: scale(1.05); }
 .genre-card::after { content: ''; position: absolute; inset: 0; background: linear-gradient(0deg, rgba(6, 7, 11, 0.92) 0%, rgba(6, 7, 11, 0.25) 65%, rgba(6, 7, 11, 0.1) 100%); }
-.genre-card-name { position: absolute; z-index: 2; bottom: 18px; left: 18px; right: 16px; font: 700 22px/1.15 var(--font-display); letter-spacing: -0.02em; }
+.genre-card-name {
+    position: absolute;
+    z-index: 2;
+    bottom: 18px;
+    left: 18px;
+    right: 16px;
+    font: 700 20px/1.15 var(--font-cinema);
+    letter-spacing: 0.055em;
+    color: #fbf5e8;
+    text-shadow: 0 4px 16px rgba(0, 0, 0, 0.65);
+}
+
+#myListContent .row-header-left,
+#genreDetailTitle {
+    font-family: var(--font-cinema);
+    font-weight: 700;
+    letter-spacing: 0.045em;
+}
 .genre-card-meta { position: absolute; z-index: 2; top: 14px; left: 16px; font: 600 11px var(--font-mono); color: rgba(245, 246, 252, 0.8); }
 .genre-card-meta > span:last-child { display: none; }
 
@@ -2092,47 +2169,33 @@ body:has(.details-page.open, .info-modal.open, .trailer-modal.active, .web-playe
 }
 .detail-icon-button:hover { border-color: var(--primary); color: var(--primary); transform: translateY(-2px); }
 
-/* Dedicated Movie vs. TV Series Architectural Grid */
-.dp-content-grid {
-    display: grid;
-    grid-template-columns: minmax(0, 1.48fr) minmax(330px, 0.92fr);
-    grid-template-areas: "main watch";
-    align-items: start;
-    gap: 28px 36px;
-}
-
+/* Unified Detail Page Content Stack (4-Tab Stage -> Synopsis -> Similar) */
+.dp-content-grid,
 .details-page[data-media-mode="series"] .dp-content-grid {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-areas:
-        "watch"
-        "main";
-    gap: 28px;
+    display: flex;
+    flex-direction: column;
+    gap: 32px;
 }
 
 .dp-watch-panel {
-    grid-area: watch;
-    position: sticky;
-    top: 88px;
+    position: static;
     display: flex;
     min-width: 0;
     flex-direction: column;
     gap: 16px;
 }
 
-.details-page[data-media-mode="series"] .dp-watch-panel {
-    position: static;
-}
-
 .dp-main-column {
-    grid-area: main;
     display: flex;
     min-width: 0;
+    width: 100%;
     flex-direction: column;
     gap: 32px;
 }
 
 .overview-section {
-    padding: 4px 0 8px;
+    padding: 24px 0 8px;
+    border-top: 1px solid var(--border);
 }
 
 .detail-section-heading { position: relative; display: flex; align-items: flex-end; flex-wrap: wrap; gap: 6px 14px; margin-bottom: 16px; }
@@ -2171,7 +2234,7 @@ body:has(.details-page.open, .info-modal.open, .trailer-modal.active, .web-playe
 
 .dp-desc-toggle:hover { color: var(--primary); }
 
-/* Detail Insights Underline Tabs (Rating / Cast & Crew / Reviews) */
+/* Detail Insights Underline Tabs (Download / Rating / Cast & Crew / Reviews) */
 .detail-tabs-shell {
     display: flex;
     flex-direction: column;
@@ -2182,7 +2245,7 @@ body:has(.details-page.open, .info-modal.open, .trailer-modal.active, .web-playe
 .detail-tablist {
     display: flex;
     align-items: center;
-    gap: 26px;
+    gap: 24px;
     border-bottom: 1px solid var(--border);
     overflow-x: auto;
     scrollbar-width: none;
@@ -2931,13 +2994,10 @@ body:has(.details-page.open, .info-modal.open, .trailer-modal.active, .web-playe
 @media (max-width: 959px) {
     .dp-content-grid,
     .details-page[data-media-mode="series"] .dp-content-grid {
-        display: flex;
-        flex-direction: column;
         gap: 24px;
     }
-    .dp-watch-panel { position: static; order: 1; width: 100%; }
-    .dp-main-column { order: 2; width: 100%; gap: 26px; }
-    .detail-tablist { gap: 20px; }
+    .dp-main-column { gap: 26px; }
+    .detail-tablist { gap: 18px; }
 }
 
 @media (max-width: 699px) {

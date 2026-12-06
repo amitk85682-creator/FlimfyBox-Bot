@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    {% set miniapp_asset_version = '20261206-detail-tabs-v1' %}
+    {% set miniapp_asset_version = '20261206-detail-4tabs-v3' %}
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta name="theme-color" content="#06070b">
@@ -12,7 +12,7 @@
     <meta property="og:description" content="Discover movies, TV series, anime, curated daily picks, mood-based recommendations, community reviews, and watchlists in FlimfyBox.">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&family=Outfit:wght@500;600;700;800&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&family=Outfit:wght@500;600;700;800&display=swap" rel="stylesheet">
     <script src="{{ url_for('static', filename='miniapp/ui-core.js') }}?v=availability-4"></script>
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
     <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
@@ -402,31 +402,29 @@
                     <button class="detail-icon-button" id="detailShareButton" type="button" aria-label="Share movie" onclick="shareCurrentMovie()"><i class="fas fa-share-alt" aria-hidden="true"></i></button>
                 </div>
                 <div class="dp-content-grid">
-                    <section class="dp-watch-panel" id="dpWatchPanel" aria-label="Available versions and episodes">
-                        <div id="dpTrailerBtn" class="detail-request-actions"></div>
-                        <div id="dpSeasons" class="seasons-container"></div>
-                        <section class="dl-section" id="dpLinks" aria-live="polite"></section>
-                    </section>
                     <main class="dp-main-column">
-                        <section class="overview-section">
-                            <div class="detail-section-heading">
-                                <span class="section-kicker" id="dpStoryKicker">THE STORY</span>
-                                <h2>Synopsis</h2>
-                            </div>
-                            <div class="rich-desc" id="dpDesc">Loading story...</div>
-                            <button type="button" class="dp-desc-toggle" id="dpDescToggle" hidden onclick="toggleDetailSynopsis()">Read full synopsis</button>
-                        </section>
-                        <section class="detail-tabs-shell" id="detailTabsShell" aria-label="Rating, cast, and reviews">
+                        <section class="detail-tabs-shell" id="detailTabsShell" aria-label="Download, rating, cast, and reviews">
                             <div class="detail-tablist" id="detailTabList" role="tablist" aria-label="Title details tabs" onkeydown="handleDetailTabKeydown(event)">
                                 <button
                                     type="button"
                                     class="detail-tab is-active"
+                                    id="detailTabDownload"
+                                    role="tab"
+                                    data-detail-tab="download"
+                                    aria-selected="true"
+                                    aria-controls="detailPanelDownload"
+                                    tabindex="0"
+                                    onclick="switchDetailTab('download')"
+                                >Download</button>
+                                <button
+                                    type="button"
+                                    class="detail-tab"
                                     id="detailTabRating"
                                     role="tab"
                                     data-detail-tab="rating"
-                                    aria-selected="true"
+                                    aria-selected="false"
                                     aria-controls="detailPanelRating"
-                                    tabindex="0"
+                                    tabindex="-1"
                                     onclick="switchDetailTab('rating')"
                                 >Rating</button>
                                 <button
@@ -453,7 +451,15 @@
                                 >Reviews</button>
                             </div>
 
-                            <div class="detail-tabpanel is-active" id="detailPanelRating" role="tabpanel" data-detail-panel="rating" aria-labelledby="detailTabRating">
+                            <div class="detail-tabpanel is-active" id="detailPanelDownload" role="tabpanel" data-detail-panel="download" aria-labelledby="detailTabDownload">
+                                <section class="dp-watch-panel" id="dpWatchPanel" aria-label="Available versions and episodes">
+                                    <div id="dpTrailerBtn" class="detail-request-actions"></div>
+                                    <div id="dpSeasons" class="seasons-container"></div>
+                                    <section class="dl-section" id="dpLinks" aria-live="polite"></section>
+                                </section>
+                            </div>
+
+                            <div class="detail-tabpanel" id="detailPanelRating" role="tabpanel" data-detail-panel="rating" aria-labelledby="detailTabRating" hidden>
                                 <section class="verdict-meter-panel" aria-label="FlimfyBox rating and your rating">
                                     <div id="flimfyVerdict" aria-live="polite"></div>
                                     <section class="community-rating" id="communityRating" aria-live="polite" aria-label="Your rating"></section>
@@ -473,6 +479,14 @@
                             <div class="detail-tabpanel" id="detailPanelReviews" role="tabpanel" data-detail-panel="reviews" aria-labelledby="detailTabReviews" hidden>
                                 <section class="flimfy-reviews-panel" id="flimfyReviews" aria-live="polite"></section>
                             </div>
+                        </section>
+                        <section class="overview-section">
+                            <div class="detail-section-heading">
+                                <span class="section-kicker" id="dpStoryKicker">THE STORY</span>
+                                <h2>Synopsis</h2>
+                            </div>
+                            <div class="rich-desc" id="dpDesc">Loading story...</div>
+                            <button type="button" class="dp-desc-toggle" id="dpDescToggle" hidden onclick="toggleDetailSynopsis()">Read full synopsis</button>
                         </section>
                         <section class="similar-section" id="similarSection" hidden aria-labelledby="similarHeading">
                             <div class="detail-section-heading">
