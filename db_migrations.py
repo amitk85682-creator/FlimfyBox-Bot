@@ -831,6 +831,34 @@ def _migration_22(conn):
             cur.execute(statement)
 
 
+def _migration_23(conn):
+    """Add batch_mode column to t2t_channels tables so channels marked batch18 use /batch18."""
+    from services.rls_audit import validate_table_identifier
+
+    with conn.cursor() as cur:
+        for table_name in ("t2t_channels", "t2t_channels_test"):
+            safe_table = validate_table_identifier(table_name)
+            cur.execute("SELECT to_regclass(%s)", (f"public.{safe_table}",))
+            row = cur.fetchone()
+            if not row or row[0] is None:
+                continue
+            cur.execute(
+                f"ALTER TABLE public.{safe_table} "
+                "ADD COLUMN IF NOT EXISTS batch_mode text NULL DEFAULT 'normal'::text"
+            )
+            constraint_name = f"{safe_table}_batch_mode_check"
+            cur.execute(
+                "SELECT 1 FROM pg_constraint WHERE conname = %s",
+                (constraint_name,),
+            )
+            if cur.fetchone() is None:
+                cur.execute(
+                    f"ALTER TABLE public.{safe_table} "
+                    f"ADD CONSTRAINT {constraint_name} "
+                    "CHECK (batch_mode = ANY (ARRAY['normal'::text, 'batch18'::text]))"
+                )
+
+
 MIGRATIONS: Tuple[Migration, ...] = (
     (1, _migration_1),
     (2, _migration_2),
@@ -854,6 +882,7 @@ MIGRATIONS: Tuple[Migration, ...] = (
     (20, _migration_20),
     (21, _migration_21),
     (22, _migration_22),
+    (23, _migration_23),
 )
 
 

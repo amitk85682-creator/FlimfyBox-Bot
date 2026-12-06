@@ -62,11 +62,44 @@ class RlsAuditAndMigrationTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_table_identifier("movies; DROP TABLE users;--")
 
-    def test_migrations_21_and_22_are_registered(self):
+    def test_migrations_21_to_23_are_registered_and_t2t_batch_mode_migration_runs(self):
         versions = [v for v, _ in db_migrations.MIGRATIONS]
         self.assertIn(21, versions)
         self.assertIn(22, versions)
+        self.assertIn(23, versions)
         self.assertEqual(len(versions), len(set(versions)))
+
+        executed = []
+
+        class _FakeCursor:
+            def __init__(self):
+                self._next = None
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def execute(self, sql, params=None):
+                executed.append((sql, params))
+                if "to_regclass" in sql:
+                    self._next = ("public.t2t_channels",) if params == ("public.t2t_channels",) else (None,)
+                elif "pg_constraint" in sql:
+                    self._next = None
+
+            def fetchone(self):
+                return self._next
+
+        class _FakeConn:
+            def cursor(self):
+                return _FakeCursor()
+
+        db_migrations._migration_23(_FakeConn())
+        sqls = [sql for sql, _ in executed]
+        self.assertTrue(any("ALTER TABLE public.t2t_channels ADD COLUMN IF NOT EXISTS batch_mode" in s for s in sqls))
+        self.assertTrue(any("ADD CONSTRAINT t2t_channels_batch_mode_check CHECK (batch_mode = ANY (ARRAY['normal'::text, 'batch18'::text]))" in s for s in sqls))
+        self.assertFalse(any("ALTER TABLE public.t2t_channels_test" in s for s in sqls))
 
 
 class Batch18SmartParserAndLookupTest(unittest.TestCase):
