@@ -6,6 +6,7 @@ import re
 import types
 import unittest
 import uuid
+from html import escape as html_escape
 
 
 MAIN_PY = pathlib.Path(__file__).resolve().parent.parent / "main.py"
@@ -19,6 +20,7 @@ TARGET_DEFINITIONS = {
     "_cancel_active_batches",
     "cancel_batch_command",
     "batch_done_command",
+    "build_cinema_channel_caption",
 }
 
 
@@ -126,6 +128,8 @@ def _load_batch_runtime(admin_ids=(101, 202)):
         "asyncio": asyncio,
         "re": re,
         "uuid": uuid,
+        "html_escape": html_escape,
+        "UPDATE_CHANNEL_URL": "https://t.me/FlimfyBoxBackUp",
         "logger": logging.getLogger("test_batch_deadlock"),
         "ADMIN_IDS": set(admin_ids),
         "BATCH_PROCESS_ID": "test-proc",

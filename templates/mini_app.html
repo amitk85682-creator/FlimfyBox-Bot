@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    {% set miniapp_asset_version = '20261206-detail-4tabs-v3' %}
+    {% set miniapp_asset_version = '20261207-detail-cadence-v4' %}
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta name="theme-color" content="#06070b">
@@ -122,40 +122,52 @@
             </section>
 
             <section class="watch-streak-card cinema-reveal" id="watchStreakCard" hidden aria-labelledby="watchStreakHeading" aria-live="polite">
-                <span class="watch-streak-icon" aria-hidden="true"><i class="fas fa-fire-flame-curved"></i></span>
                 <div class="watch-streak-main">
                     <div class="watch-streak-topline">
-                        <div>
-                            <span class="watch-streak-kicker">Daily Cadence</span>
-                            <h2 id="watchStreakHeading">Start your streak today</h2>
+                        <div class="watch-streak-identity">
+                            <span class="watch-streak-icon" aria-hidden="true"><i class="fas fa-fire-flame-curved"></i></span>
+                            <div class="watch-streak-titles">
+                                <span class="watch-streak-kicker">Daily Cadence</span>
+                                <h2 id="watchStreakHeading">Start your streak today</h2>
+                            </div>
                         </div>
                         <div class="watch-streak-count" aria-label="Current daily streak">
                             <strong id="watchStreakCount">0</strong><span>days</span>
                         </div>
                     </div>
-                    <p id="watchStreakMessage">Check in once a day and build your streak.</p>
-                    <div class="watch-streak-action-row">
-                        <button class="watch-streak-checkin" id="watchStreakCheckin" type="button" onclick="checkInToday()">
-                            <i class="fas fa-bolt" aria-hidden="true"></i><span>Check in today</span>
-                        </button>
-                        <span class="watch-streak-best" id="watchStreakBest">Best: 0 days</span>
-                    </div>
-                    <div class="watch-streak-reward" id="watchStreakReward" data-ready="false">
-                        <span class="watch-streak-reward-icon" aria-hidden="true"><i class="fas fa-ticket"></i></span>
-                        <span class="watch-streak-reward-copy"><strong>Priority movie request</strong><small id="watchStreakRewardHint">Earn one with a 7-day streak.</small></span>
-                        <strong class="watch-streak-ticket-count" id="watchStreakTickets">0</strong>
-                    </div>
-                    <div class="watch-streak-milestone">
-                        <div class="watch-streak-milestone-copy">
-                            <span>Next badge</span>
-                            <strong id="watchStreakProgressLabel">3 days to Fresh Start</strong>
+
+                    <p class="watch-streak-message" id="watchStreakMessage">Check in once a day and build your streak.</p>
+
+                    <div class="watch-streak-body">
+                        <div class="watch-streak-primary-zone">
+                            <div class="watch-streak-action-row">
+                                <button class="watch-streak-checkin" id="watchStreakCheckin" type="button" onclick="checkInToday()">
+                                    <i class="fas fa-bolt" aria-hidden="true"></i><span>Check in today</span>
+                                </button>
+                                <span class="watch-streak-best" id="watchStreakBest">Best: 0 days</span>
+                            </div>
+                            <div class="watch-streak-week" id="watchStreakWeek" role="list" aria-label="Last seven days"></div>
                         </div>
-                        <div class="watch-streak-progress" role="progressbar" aria-label="Progress to next streak badge" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-                            <span id="watchStreakProgressBar"></span>
+
+                        <div class="watch-streak-secondary-zone">
+                            <div class="watch-streak-reward" id="watchStreakReward" data-ready="false">
+                                <span class="watch-streak-reward-icon" aria-hidden="true"><i class="fas fa-ticket"></i></span>
+                                <span class="watch-streak-reward-copy"><strong>Priority movie request</strong><small id="watchStreakRewardHint">Earn one with a 7-day streak.</small></span>
+                                <strong class="watch-streak-ticket-count" id="watchStreakTickets">0</strong>
+                            </div>
+                            <div class="watch-streak-milestone">
+                                <div class="watch-streak-milestone-copy">
+                                    <span>Next badge</span>
+                                    <strong id="watchStreakProgressLabel">3 days to Fresh Start</strong>
+                                </div>
+                                <div class="watch-streak-progress" role="progressbar" aria-label="Progress to next streak badge" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                                    <span id="watchStreakProgressBar"></span>
+                                </div>
+                            </div>
+                            <div class="watch-streak-badges" id="watchStreakBadges" role="list" aria-label="Streak badges"></div>
                         </div>
                     </div>
-                    <div class="watch-streak-badges" id="watchStreakBadges" role="list" aria-label="Streak badges"></div>
-                    <div class="watch-streak-week" id="watchStreakWeek" role="list" aria-label="Last seven days"></div>
+
                     <span class="watch-streak-note">One check-in per day. You don’t need to watch a movie.</span>
                 </div>
             </section>

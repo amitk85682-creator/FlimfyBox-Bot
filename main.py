@@ -606,6 +606,79 @@ FILMFYBOX_CHANNEL_URL = ACTIVE_FSUB['url']
 # 📢 Update/Backup Channel (search results, not-found message, etc. me use hoga)
 UPDATE_CHANNEL_URL = "https://t.me/FlimfyBoxBackUp"
 
+
+def build_cinema_channel_caption(
+    title,
+    year=None,
+    genre=None,
+    language=None,
+    resolutions=None,
+    rating=None,
+    quality_tag="V2 HQ-HDTC",
+    icon="🎬",
+    backup_url=None,
+):
+    """Build Option 1 (Cinema Minimal) Telegram HTML channel post caption."""
+    raw_title = str(title or "Unknown Title").strip()
+    safe_title = html_escape(raw_title.upper())
+
+    raw_year = str(year or "").strip()
+    year_part = ""
+    if raw_year and raw_year.lower() not in {"n/a", "none", "null", "unknown", "0"}:
+        year_part = f" <code>({html_escape(raw_year)})</code>"
+
+    raw_genre = str(genre or "").strip()
+    genre_items = [
+        html_escape(part.strip())
+        for part in re.split(r"[,•|/]+", raw_genre)
+        if part.strip() and part.strip().lower() not in {"n/a", "none", "unknown"}
+    ]
+    genre_display = " • ".join(genre_items) if genre_items else "Drama"
+
+    raw_lang = str(language or "").strip()
+    if not raw_lang or raw_lang.lower() in {"n/a", "none", "unknown"}:
+        raw_lang = "Hindi"
+    lang_display = html_escape(raw_lang)
+
+    if isinstance(resolutions, (list, tuple, set)):
+        res_items = [str(r).strip() for r in resolutions if str(r).strip()]
+    else:
+        raw_res = str(resolutions or "").strip()
+        res_items = [
+            part.strip()
+            for part in re.split(r"[|•,]+", raw_res)
+            if part.strip()
+        ]
+    if not res_items:
+        res_items = ["1080p", "720p", "480p"]
+    res_display = " • ".join(f"<code>{html_escape(r)}</code>" for r in res_items)
+    safe_quality_tag = html_escape(str(quality_tag or "").strip())
+    quality_line = f"{res_display} <i>({safe_quality_tag})</i>" if safe_quality_tag else res_display
+
+    raw_rating = str(rating or "").strip()
+    cleaned_rating = re.sub(r"/\s*10\s*$", "", raw_rating, flags=re.IGNORECASE).strip()
+    if not cleaned_rating or cleaned_rating.lower() in {"n/a", "none", "null", "0", "0.0", "nan", "unknown"}:
+        rating_display = "★ Pending"
+    else:
+        rating_display = f"★ {html_escape(cleaned_rating)}/10"
+
+    safe_icon = html_escape(str(icon or "🎬"))
+    target_backup = html_escape(str(backup_url or UPDATE_CHANNEL_URL), quote=True)
+
+    return (
+        f"<blockquote>"
+        f"{safe_icon} <b>{safe_title}</b>{year_part}\n\n"
+        f"✦ <b>Genre:</b> {genre_display}\n"
+        f"✦ <b>Audio:</b> {lang_display}\n"
+        f"✦ <b>Quality:</b> {quality_line}\n"
+        f"✦ <b>IMDb:</b> {rating_display}\n\n"
+        f"━━━━━━━━━━━━━━━\n"
+        f"🔔 <b>Backup:</b> <a href='{target_backup}'>Join FlimfyBox Backup</a>\n"
+        f"<b>⬇ Tap below to download</b>"
+        f"</blockquote>"
+    )
+
+
 REQUIRED_GROUP_ID = os.environ.get('REQUIRED_GROUP_ID', '-1003930961567')
 FILMFYBOX_GROUP_URL = 'https://t.me/+dxaCr_cMmGpkYTFl'
 REQUEST_CHANNEL_ID = os.environ.get('REQUEST_CHANNEL_ID', '-1003078990647')
@@ -9879,19 +9952,14 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             # Default poster agar kuch na mile
             photo_to_send = "https://i.imgur.com/6XK4F6K.png"
 
-        # --- 3. TRENDING-STYLE POST TEMPLATE ---
-        safe_title = m_title.replace('<', '').replace('>', '')
-        channel_caption = (
-            f"🎬 <b>{safe_title}</b>\n"
-            f"➖➖➖➖➖➖➖➖➖➖\n"
-            f"📅 <b>Date:</b> {m_year}\n"
-            f"⭐ <b>iMDB Rating:</b> {m_rating}/10\n"
-            f"🎭 <b>Genre:</b> {m_genre}\n"
-            f"🔊 <b>Language:</b> {m_lang}\n"
-            f"<b>Quality:</b> V2 HQ-HDTC {dynamic_res}\n"
-            f"➖➖➖➖➖➖➖➖➖➖\n"
-            f"<b>Update Channel:</b> <a href='https://t.me/FlimfyBoxBackUp'>Join BackUp</a>\n"
-            f"👇 <b>Download Below</b> 👇"
+        # --- 3. CINEMA MINIMAL POST TEMPLATE (Option 1) ---
+        channel_caption = build_cinema_channel_caption(
+            title=m_title,
+            year=m_year,
+            genre=m_genre,
+            language=m_lang,
+            resolutions=res_list or dynamic_res,
+            rating=m_rating,
         )
 
         # --- 4. SECURE LINK & BUTTONS ---
@@ -12461,20 +12529,13 @@ async def _superbatch_done_impl(
             res_list = sorted(list(res_set), key=lambda x: int(x.replace('p','')), reverse=True)
             dynamic_res = " | ".join(res_list) if res_list else "HD"
             
-            safe_title = title.replace('<', '').replace('>', '')
-            unicode_title = get_safe_font(safe_title)
-
-            caption = (
-                f"🎬 <b>{safe_title}</b>\n"
-                f"➖➖➖➖➖➖➖➖➖➖\n"
-                f"📅 <b>Date:</b> {year or 'N/A'}\n"
-                f"⭐ <b>iMDB Rating:</b> {safe_rating}/10\n"
-                f"🎭 <b>Genre:</b> {safe_genre}\n"
-                f"🔊 <b>Language:</b> {movie_lang if movie_lang else 'Hindi'}\n"
-                f"<b>Quality:</b> V2 HQ-HDTC {dynamic_res}\n"
-                f"➖➖➖➖➖➖➖➖➖➖\n"
-                f"<b>Update Channel:</b> <a href='https://t.me/FlimfyBoxBackUp'>Join BackUp</a>\n"
-                f"👇 <b>Download Below</b> 👇"
+            caption = build_cinema_channel_caption(
+                title=title,
+                year=year,
+                genre=safe_genre,
+                language=movie_lang if movie_lang else 'Hindi',
+                resolutions=res_list or dynamic_res,
+                rating=safe_rating,
             )
 
             # --- SECURE LINK & BUTTONS (As it was) ---
@@ -14514,16 +14575,14 @@ async def batch_done_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
         res_list = sorted(list(set(re.search(r'(\d{3,4}p)', r[0]).group(1) for r in qrows if re.search(r'(\d{3,4}p)', r[0]))), key=lambda x: int(x.replace('p','')), reverse=True)
         dynamic_res = " | ".join(res_list) if res_list else "1080p | 720p | 480p"
 
-        # 🎯 आपका पसंदीदा क्लीन फॉर्मेट
-        caption = (
-            f"🎬 <b>{movie_title}</b>\n"
-            f"✨ Genre: {db_genre}\n"
-            f"Language: {db_lang}\n"
-            f"Quality: V2 HQ-HDTC {dynamic_res}\n"
-            f"━ ━ ━ ━ ━ ━ ━ ━ ━ ━ ━\n"
-            f"<b>Update Channel:</b> <a href='https://t.me/FlimfyBoxBackUp'>Join BackUp</a>\n"
-            f"━ ━ ━ ━ ━ ━ ━ ━ ━ ━ ━\n"
-            f"👇 <b>Download Below</b> 👇"
+        # 🎯 Cinema Minimal Post Template (Option 1)
+        caption = build_cinema_channel_caption(
+            title=movie_title,
+            year=movie_year,
+            genre=db_genre,
+            language=db_lang,
+            resolutions=res_list or dynamic_res,
+            rating=m_rating,
         )
         
         # 🚫 AI Alias Generation OFF — Flask Web App mein Google Suggest + pg_trgm already handles typos
@@ -14624,8 +14683,12 @@ async def handle_admin_poster(update: Update, context: ContextTypes.DEFAULT_TYPE
     conn = get_db_connection()
     if not conn: return
     cur = conn.cursor()
-    cur.execute("SELECT title, category, genre, language, content_type FROM movies WHERE id = %s", (movie_id,))
+    cur.execute("SELECT title, category, genre, language, content_type, year, rating FROM movies WHERE id = %s", (movie_id,))
     res = cur.fetchone()
+    qrows = []
+    if hasattr(cur, "fetchall"):
+        cur.execute("SELECT quality FROM movie_files WHERE movie_id = %s", (movie_id,))
+        qrows = cur.fetchall()
     cur.close()
     close_db_connection(conn)
 
@@ -14639,18 +14702,21 @@ async def handle_admin_poster(update: Update, context: ContextTypes.DEFAULT_TYPE
     m_genre = res[2] or "Action, Drama"
     m_lang = res[3] or "Hindi + English"
     m_content_type = res[4] or ""
-    dynamic_res = "1080p | 720p | 480p"
+    m_year = res[5] if len(res) > 5 else None
+    m_rating = res[6] if len(res) > 6 else None
+    res_list = sorted(
+        list(set(re.search(r'(\d{3,4}p)', r[0]).group(1) for r in qrows if r and r[0] and re.search(r'(\d{3,4}p)', r[0]))),
+        key=lambda x: int(x.replace('p', '')),
+        reverse=True,
+    )
 
-    # 🎯 FIX: This block must be indented to match the rest of the function
-    channel_caption = (
-        f"🎬 <b>{m_title}</b>\n"
-        f"✨ Genre: {m_genre}\n"
-        f"Language: {m_lang}\n"
-        f"Quality: V2 HQ-HDTC {dynamic_res}\n"
-        f"━ ━ ━ ━ ━ ━ ━ ━ ━ ━ ━\n"
-        f"<b>Update Channel:</b> <a href='https://t.me/FlimfyBoxBackUp'>Join BackUp</a>\n"
-        f"━ ━ ━ ━ ━ ━ ━ ━ ━ ━ ━\n"
-        f"👇 <b>Download Below</b> 👇"
+    channel_caption = build_cinema_channel_caption(
+        title=m_title,
+        year=m_year,
+        genre=m_genre,
+        language=m_lang,
+        resolutions=res_list or ["1080p", "720p", "480p"],
+        rating=m_rating,
     )
 
     # 3. Download Buttons Banao
@@ -17454,34 +17520,15 @@ async def _batch18_publish_adult_post(
     else:
         photo_to_send = DEFAULT_POSTER
 
-    safe_title = html_escape(str(movie_title or 'Unknown'))
-    unicode_title = html_escape(get_safe_font(str(movie_title or 'Unknown')))
-    safe_genre = html_escape(str(genre or 'Romance, Drama'))
-    safe_lang = html_escape(str(language or 'Hindi'))
-    safe_res = html_escape(str(dynamic_res))
-
-    style_choice = random.choice([1, 2])
-    if style_choice == 1:
-        caption = (
-            f"🔞 <b>{safe_title}</b>\n"
-            f"➖➖➖➖➖➖➖➖➖➖\n"
-            f"✨ <b>Genre:</b> {safe_genre}\n"
-            f"🔊 <b>Language:</b> {safe_lang}\n"
-            f"💿 <b>Quality:</b> V2 HQ-HDTC {safe_res}\n"
-            f"➖➖➖➖➖➖➖➖➖➖\n"
-            f"<b>Update Channel:</b> <a href='https://t.me/FlimfyBoxBackUp'>Join BackUp</a>\n"
-            f"👇 <b>Download Below</b> 👇"
-        )
-    else:
-        caption = (
-            f"🔥 <b>{unicode_title}</b>\n"
-            f" ├ ✨ Genre: {safe_genre}\n"
-            f" ├ 🔊 Language: {safe_lang}\n"
-            f" └ 💿 Quality: V2 HQ-HDTC {safe_res}\n"
-            f"━ ━ ━ ━ ━ ━ ━ ━ ━ ━ ━\n"
-            f"<b>Update Channel:</b> <a href='https://t.me/FlimfyBoxBackUp'>Join BackUp</a>\n"
-            f"👇 <b>Download Below</b> 👇"
-        )
+    caption = build_cinema_channel_caption(
+        title=movie_title or 'Unknown',
+        year=year,
+        genre=genre or 'Romance, Drama',
+        language=language or 'Hindi',
+        resolutions=sorted_res or dynamic_res,
+        rating=rating,
+        icon="🔞",
+    )
 
     secure_url = f"https://flimfybox-bot-yht0.onrender.com/watch/{movie_id}"
     post_keyboard = InlineKeyboardMarkup([

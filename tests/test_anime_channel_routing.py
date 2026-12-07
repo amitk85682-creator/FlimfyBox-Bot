@@ -21,12 +21,14 @@ TARGET_FUNCS = {
     "is_movie_posted_recently",
     "post_to_topic_command",
     "handle_admin_poster",
+    "build_cinema_channel_caption",
 }
 
 TARGET_ASSIGNS = {
     "DEFAULT_ANIME_CHANNEL_ID",
     "ANIME_CHANNEL_ID",
     "_TMDB_GENRE_ID_MAP",
+    "UPDATE_CHANNEL_URL",
 }
 
 
@@ -334,8 +336,8 @@ class AnimeChannelRoutingTests(unittest.TestCase):
 
         self.assertEqual(len(sent_calls), 1)
         self.assertEqual(sent_calls[0]["chat_id"], -1003523910286)
-        self.assertIn("Demon Slayer", sent_calls[0]["caption"])
-        self.assertIn("Animation, Action", sent_calls[0]["caption"])
+        self.assertIn("DEMON SLAYER", sent_calls[0]["caption"])
+        self.assertIn("Animation • Action", sent_calls[0]["caption"])
         self.assertEqual(saved_posts[0][0][9], "anime")
         self.assertTrue(any("Anime Channel" in e for e in edits))
         self.assertNotIn("waiting_for_poster", context.user_data)
