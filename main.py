@@ -16463,10 +16463,14 @@ async def _batch18_public_evidence(title: str, year: str) -> dict:
     """Search promotional ecosystems and return evidence, not fabricated metadata."""
     sources, candidates, snippets, posters, ocr_text = [], [], [], [], []
     queries = [
+        ('XPrimeHub', f'site:xprimehub.rest "{title}" {year}'),
+        ('OTTGiri', f'site:ottgiri.com "{title}" {year}'),
+        ('TrendDigit', f'site:trenddigit.com "{title}" {year}'),
         ('YouTube', f'site:youtube.com "{title}" {year} official trailer'),
         ('Ullu social', f'site:facebook.com/Ulluappnow "{title}"'),
         ('Atrangii social', f'site:youtube.com "{title}" "Atrangii Originals"'),
-        ('OTT social', f'("{title}" OR "{title.replace(" ", "-")}") {year} (Ullu OR WOOW OR Atrangii OR Kooku OR PrimeShots) trailer'),
+        ('OTT social', f'("{title}" OR "{title.replace(" ", "-")}") {year} (Ullu OR WOOW OR Atrangii OR KooKu OR "Rabbit Movies" OR MoodX OR PrimeShots) trailer'),
+        ('KooKu / Rabbit / MoodX', f'"{title}" {year} ("KooKu" OR "Rabbit Movies" OR "MoodX") web series'),
         ('Instagram promo', f'site:instagram.com "{title}" {year}'),
         ('Archive trace', f'site:web.archive.org "{title}"'),
         ('News promo', f'"{title}" {year} cast release trailer web series'),
@@ -16547,8 +16551,208 @@ async def _batch18_source_pipeline(title: str, year: str) -> dict:
     return evidence
 
 
+async def _batch18_fetch_priority_web_sources(
+    query_variants: list,
+    movie_name: str,
+    movie_year: str = "",
+    platform_hint: str = "",
+    content_type_hint: str = "",
+) -> dict:
+    """
+    Priority #1 direct web catalog lookup for /batch18.
+    Checks in strict order:
+      1. https://xprimehub.rest/  (FIRST — outside card featured poster + structured details)
+      2. https://ottgiri.com/     (featured poster + detail page OTT/cast/plot)
+      3. https://www.trenddigit.com/ (web-series / movie / tvshow endpoints + detail metadata)
+    """
+    from services.batch18_metadata import (
+        PRIORITY_WEB_SOURCES,
+        parse_ottgiri_html,
+        parse_trenddigit_html,
+        parse_xprimehub_post,
+        score_wp_catalog_candidate,
+    )
+
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+        ),
+        "Accept": "application/json, text/html;q=0.9,*/*;q=0.8",
+    }
+
+    merged = {
+        "matched": False,
+        "primary_source": "",
+        "sources": [],
+        "title": "",
+        "year": 0,
+        "poster_url": None,
+        "genre": "",
+        "language": "",
+        "cast": "",
+        "plot": "",
+        "platform": "",
+        "content_type": "",
+    }
+
+    search_terms = [q for q in (query_variants or [movie_name]) if q and str(q).strip()][:2]
+    if movie_name and movie_name not in search_terms:
+        search_terms.insert(0, movie_name)
+    is_movie_hint = "movie" in str(content_type_hint or "").lower()
+
+    for src in PRIORITY_WEB_SOURCES:
+        # Short-circuit once every key field is already populated (preserving XPrimeHub priority)
+        if (
+            merged["poster_url"]
+            and merged["plot"]
+            and len(merged["plot"]) >= 30
+            and merged["cast"]
+            and merged["year"] > 0
+            and merged["genre"]
+        ):
+            break
+
+        src_key = src["key"]
+        src_label = src["label"]
+        base_url = src["base_url"].rstrip("/")
+        endpoints = list(src["endpoints"])
+        if src_key == "trenddigit" and is_movie_hint:
+            endpoints = [
+                "/wp-json/wp/v2/movie",
+                "/wp-json/wp/v2/web-series",
+                "/wp-json/wp/v2/tvshow",
+            ]
+
+        best_post = None
+        best_score = -100
+        best_endpoint = ""
+
+        for q_term in search_terms:
+            for ep in endpoints:
+                api_url = f"{base_url}{ep}"
+                try:
+                    resp = await run_async(
+                        requests.get,
+                        api_url,
+                        params={"search": q_term, "_embed": "1", "per_page": 8},
+                        headers=headers,
+                        timeout=7,
+                    )
+                    if resp.status_code != 200:
+                        continue
+                    posts = resp.json()
+                    if not isinstance(posts, list) or not posts:
+                        continue
+                    for post in posts:
+                        sc = score_wp_catalog_candidate(
+                            post,
+                            movie_name,
+                            query_year=movie_year,
+                            platform_hint=platform_hint,
+                            source_key=src_key,
+                        )
+                        if sc > best_score:
+                            best_score = sc
+                            best_post = post
+                            best_endpoint = ep
+                except Exception as exc:
+                    logger.info("Batch18 priority source %s (%s) skipped: %s", src_label, ep, type(exc).__name__)
+                if best_score >= 120:
+                    break
+            if best_score >= 110:
+                break
+
+        if not best_post or best_score < 75:
+            continue
+
+        parsed = {}
+        try:
+            if src_key == "xprimehub":
+                parsed = parse_xprimehub_post(best_post, fallback_title=movie_name)
+                # If WP _embedded lacked featuredmedia, fetch detail page for og:image fallback
+                if not parsed.get("poster_url") and best_post.get("link"):
+                    try:
+                        page_resp = await run_async(requests.get, best_post["link"], headers=headers, timeout=7)
+                        if page_resp.status_code == 200:
+                            from services.batch18_metadata import extract_wp_featured_image
+                            parsed["poster_url"] = extract_wp_featured_image(best_post, html_fallback=page_resp.text)
+                    except Exception:
+                        pass
+            elif src_key == "ottgiri":
+                page_html = ""
+                if best_post.get("link"):
+                    try:
+                        page_resp = await run_async(requests.get, best_post["link"], headers=headers, timeout=7)
+                        if page_resp.status_code == 200:
+                            page_html = page_resp.text
+                    except Exception:
+                        page_html = ""
+                parsed = parse_ottgiri_html(page_html, post=best_post, fallback_title=movie_name)
+            elif src_key == "trenddigit":
+                page_html = ""
+                if best_post.get("link"):
+                    try:
+                        page_resp = await run_async(requests.get, best_post["link"], headers=headers, timeout=7)
+                        if page_resp.status_code == 200:
+                            page_html = page_resp.text
+                    except Exception:
+                        page_html = ""
+                post_type_slug = best_endpoint.rstrip("/").split("/")[-1]
+                parsed = parse_trenddigit_html(
+                    page_html,
+                    post=best_post,
+                    fallback_title=movie_name,
+                    post_type=post_type_slug,
+                )
+        except Exception as parse_exc:
+            logger.warning("Batch18 priority source %s parse error: %s", src_label, parse_exc)
+            continue
+
+        if not parsed:
+            continue
+
+        merged["matched"] = True
+        if not merged["primary_source"]:
+            merged["primary_source"] = src_label
+        if src_label not in merged["sources"]:
+            merged["sources"].append(src_label)
+
+        # Priority-first fill: XPrimeHub wins when present; OTTGiri / TrendDigit fill gaps
+        if parsed.get("title") and not merged["title"]:
+            merged["title"] = parsed["title"]
+        if parsed.get("year") and int(parsed["year"]) > 0 and not merged["year"]:
+            merged["year"] = int(parsed["year"])
+        if parsed.get("poster_url") and not merged["poster_url"]:
+            merged["poster_url"] = parsed["poster_url"]
+        if parsed.get("genre") and not merged["genre"]:
+            merged["genre"] = parsed["genre"]
+        if parsed.get("language") and not merged["language"]:
+            merged["language"] = parsed["language"]
+        if parsed.get("cast") and not merged["cast"]:
+            merged["cast"] = parsed["cast"]
+        if parsed.get("plot") and (not merged["plot"] or len(merged["plot"]) < 30):
+            merged["plot"] = parsed["plot"]
+        if parsed.get("platform") and not merged["platform"]:
+            merged["platform"] = parsed["platform"]
+        if parsed.get("content_type") and not merged["content_type"]:
+            merged["content_type"] = parsed["content_type"]
+
+        logger.info(
+            "✅ Batch18 Priority Source [%s] matched '%s' (score=%s, poster=%s, cast=%s, plot=%s)",
+            src_label,
+            parsed.get("title") or movie_name,
+            best_score,
+            "✅" if parsed.get("poster_url") else "❌",
+            "✅" if parsed.get("cast") else "❌",
+            "✅" if parsed.get("plot") else "❌",
+        )
+
+    return merged
+
+
 # ============================================================================
-# 🔞 ADULT METADATA COMBO ENGINE - 5 Sources Pipeline
+# 🔞 ADULT METADATA COMBO ENGINE - Multi-Source Pipeline
 # ============================================================================
 async def fetch_adult_metadata_combo(
     movie_name: str,
@@ -16563,17 +16767,21 @@ async def fetch_adult_metadata_combo(
     """
     Universal Multi-Source Adult / 18+ Metadata Engine:
     Works across Indian OTT web series (Ullu, ALTBalaji, Atrangii, PrimeShots,
-    Kooku, Voovi, MoodX, Hunters, Rabbit, etc.), Indian adult films, Hollywood,
-    Korean, European, Filipino (Vivamax), and Japanese adult releases.
+    KooKu, Voovi, MoodX, Hunters, Rabbit Movies, RioPlus, Mirchi OTT, etc.),
+    Indian adult films, Hollywood, Korean, European, Filipino (Vivamax), and Japanese releases.
 
-    Pipeline:
+    Pipeline (Strict Priority):
+      0. Priority Direct Web Catalogs:
+         0A. https://xprimehub.rest/  (CHECKED FIRST — outside card poster + full details)
+         0B. https://ottgiri.com/
+         0C. https://www.trenddigit.com/
       1. TMDB Deep Adult Search (BOTH movie + tv + query variants + full credits/genres/videos)
       1A. IMDb Suggestion API (multi-variant fuzzy match + instant TMDB cross-lookup by IMDb ID)
       1B. OMDb API (exact IMDb ID first, then title variants + year)
       1C. TVMaze API (for web series)
       2. Wikipedia EN + HI (covers BOTH films & web series)
       3. DuckDuckGo Instant Answer (fast fallback when still missing poster/plot)
-      4. Google CSE (when configured)
+      4. Google CSE (when configured — incl. KooKu, Rabbit Movies, MoodX, XPrimeHub, OTTGiri, TrendDigit)
       5. Universal AI Enrichment (Gemini key rotation + instant Groq llama-3.3-70b fallback)
     """
     from services.batch18_metadata import (
@@ -16649,6 +16857,46 @@ async def fetch_adult_metadata_combo(
         result["poster_url"] = evidence["posters"][0]
     _batch18_merge_source(result["evidence_sources"], "Filename/Caption")
 
+    # ─────────────────────────────────────────────
+    # SOURCE 0 (PRIORITY #1): XPrimeHub → OTTGiri → TrendDigit
+    # Always checked FIRST before TMDB/IMDb/OMDb/Wiki/AI.
+    # ─────────────────────────────────────────────
+    priority_web_verified = False
+    try:
+        pw_data = await _batch18_fetch_priority_web_sources(
+            query_variants=query_variants,
+            movie_name=movie_name,
+            movie_year=movie_year,
+            platform_hint=resolved_platform,
+            content_type_hint=resolved_content_type,
+        )
+        if pw_data.get("matched"):
+            priority_web_verified = True
+            if pw_data.get("title"):
+                result["title"] = pw_data["title"]
+            if pw_data.get("year") and int(pw_data["year"]) > 0:
+                result["year"] = int(pw_data["year"])
+            if pw_data.get("poster_url"):
+                result["poster_url"] = pw_data["poster_url"]
+            if pw_data.get("genre"):
+                result["genre"] = pw_data["genre"]
+            if pw_data.get("language"):
+                result["language"] = pw_data["language"]
+            if pw_data.get("cast"):
+                result["cast"] = pw_data["cast"]
+            if pw_data.get("plot") and len(pw_data["plot"]) > 15:
+                result["plot"] = pw_data["plot"]
+            if pw_data.get("platform") and not result["platform"]:
+                result["platform"] = pw_data["platform"]
+            if pw_data.get("content_type") and not content_type_hint:
+                result["content_type"] = pw_data["content_type"]
+            for s_name in pw_data.get("sources") or []:
+                _batch18_merge_source(result["evidence_sources"], s_name)
+            result["source"] = "+".join(pw_data.get("sources") or [pw_data.get("primary_source") or "XPrimeHub"])
+            result["identity_status"] = f"{pw_data.get('primary_source') or 'XPrimeHub'} verified"
+    except Exception as pw_exc:
+        logger.warning(f"⚠️ Batch18 priority web sources failed: {pw_exc}")
+
     # Helper to enrich from TMDB once we have an IMDb ID
     async def _enrich_tmdb_by_imdb(imdb_code: str) -> None:
         if not imdb_code or not TMDB_API_KEY:
@@ -16721,31 +16969,36 @@ async def fetch_adult_metadata_combo(
                     )
 
             if year_ok:
-                if t_title:
+                if t_title and not priority_web_verified:
                     result["title"] = t_title
-                if t_year and t_year > 0:
+                if t_year and t_year > 0 and (not priority_web_verified or result["year"] == 0):
                     result["year"] = t_year
-                if t_poster:
+                if t_poster and not result["poster_url"]:
                     result["poster_url"] = t_poster
-                if t_genre and t_genre not in ("Romance, Drama", ""):
+                if t_genre and t_genre not in ("Romance, Drama", "") and (
+                    not priority_web_verified or result["genre"] in ("Adult, Romance, Drama", "Romance, Drama", "Adult", "")
+                ):
                     result["genre"] = t_genre
-                if t_imdb:
+                if t_imdb and not result["imdb_id"]:
                     result["imdb_id"] = t_imdb
-                if t_rating and t_rating != "N/A":
+                if t_rating and t_rating != "N/A" and result["rating"] == "18+":
                     result["rating"] = t_rating
-                if t_plot and len(t_plot) > 20:
+                if t_plot and len(t_plot) > 20 and (not result["plot"] or len(result["plot"]) < 30):
                     result["plot"] = t_plot
-                if t_extra.get("tmdb_id"):
+                if t_extra.get("tmdb_id") and not result["tmdb_id"]:
                     result["tmdb_id"] = t_extra["tmdb_id"]
                 if t_extra.get("cast") and not result["cast"]:
                     result["cast"] = t_extra["cast"]
                 if t_extra.get("trailer_key") and not result["trailer_key"]:
                     result["trailer_key"] = t_extra["trailer_key"]
-                if t_extra.get("content_type"):
+                if t_extra.get("content_type") and not priority_web_verified:
                     result["content_type"] = t_extra["content_type"]
                 _batch18_merge_source(result["evidence_sources"], "TMDB")
-                result["source"] = "TMDB"
-                result["identity_status"] = "TMDB verified"
+                if not priority_web_verified:
+                    result["source"] = "TMDB"
+                    result["identity_status"] = "TMDB verified"
+                elif "TMDB" not in result["source"]:
+                    result["source"] = f"{result['source']}+TMDB"
                 logger.info(
                     f"✅ Batch18 TMDB accepted: {result['title']} ({result['year']}) "
                     f"[{result['content_type']}] poster={'✅' if result['poster_url'] else '❌'}"

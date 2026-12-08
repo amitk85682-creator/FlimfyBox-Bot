@@ -27,11 +27,11 @@ INDIAN_OTT_PLATFORMS: Tuple[Tuple[str, str], ...] = (
     (r"\balt\s*balaji\b|\baltt\b", "ALTBalaji"),
     (r"\batrangii\s*originals?\b|\batrangii\b", "Atrangii"),
     (r"\bprime\s*shots?\b|\bprimeshots\b", "PrimeShots"),
-    (r"\bkooku\s*originals?\b|\bkooku\b", "Kooku"),
+    (r"\bkooku\s*originals?\b|\bkooku\b", "KooKu"),
     (r"\bvoovi\b", "Voovi"),
     (r"\bmoodx\b|\bmood\s*x\b", "MoodX"),
     (r"\bhunters?\s*originals?\b|\bhunters\b", "Hunters"),
-    (r"\brabbit\s*movies?\b|\brabbit\b", "Rabbit"),
+    (r"\brabbit\s*movies?\b|\brabbitmovies\b|\brabbit\b", "Rabbit Movies"),
     (r"\bbesharams?\b", "Besharams"),
     (r"\bhit\s*prime\b|\bhitprime\b", "HitPrime"),
     (r"\bhot\s*hit\b|\bhothit\b", "HotHit"),
@@ -46,6 +46,8 @@ INDIAN_OTT_PLATFORMS: Tuple[Tuple[str, str], ...] = (
     (r"\bcheeku\s*flix\b|\bcheekuflix\b", "CheekuFlix"),
     (r"\bboom\s*movies?\b|\bboommovies\b", "BoomMovies"),
     (r"\bdigimovieplex\b", "DigiMoviePlex"),
+    (r"\brio\s*plus\b|\brioplus\b", "RioPlus"),
+    (r"\bmirchi\s*ott\b|\bmirchiott\b", "Mirchi OTT"),
     (r"\bmx\s*originals?\b|\bmx\s*player\b", "MX Player"),
     (r"\bhoichoi\b", "Hoichoi"),
     (r"\bshemaroo\s*me\b|\bshemaroo\b", "ShemarooMe"),
@@ -99,6 +101,11 @@ GENERIC_CHANNEL_TITLES = frozenset({
     "altbalaji",
     "atrangii",
     "kooku",
+    "kooku originals",
+    "rabbit",
+    "rabbit movies",
+    "moodx",
+    "moodx originals",
     "voovi",
     "web series",
     "hindi web series",
@@ -187,7 +194,7 @@ TECH_SPLIT_RE = re.compile(
     r"\b(?:UNRATED|UNCUT|UNCENSORED|EXTENDED|DIRECTOR'?S?\s*CUT|REMASTERED|THEATRICAL|COMBINED|COMPLETE|FULL\s*(?:MOVIE|SERIES|SEASON|EPISODE)|ALL\s*EPISODES)\b|"
     r"\b(?:WEB[\s._-]*SERIES|WEB[\s._-]*SE\b|ADULT\s*MOVIE|ADULT\s*FILM|SHORT\s*FILM|HOT\s*MOVIE|18\+|XXX|EROTIC|SOFTCORE|HARDCORE)\b|"
     r"\b(?:HINDI|ENGLISH|TAMIL|TELUGU|MALAYALAM|KANNADA|BENGALI|MARATHI|PUNJABI|KOREAN|JAPANESE|FRENCH|SPANISH|ITALIAN|RUSSIAN|THAI|FILIPINO|TAGALOG|DUAL[\s._-]*AUDIO|MULTI[\s._-]*AUDIO)\b|"
-    r"\b(?:ULLU|ALTBALAJI|ALTT|ATRANGII|PRIMESHOTS|PRIME\s*SHOTS|KOOKU|VOOVI|MOODX|HUNTERS|RABBIT|BESHARAMS|HITPRIME|HOTHIT|FLIZ|NUEFLIKS|BIGMOVIEZOO|WOOW|NEONX|HOTX|AKKUOTT|CINEPRIME|CHEEKUFLIX|BOOMMOVIES|DIGIMOVIEPLEX|VIVAMAX|MX\s*ORIGINALS?|HOICHOI|ORIGINALS?)\b"
+    r"\b(?:ULLU|ALTBALAJI|ALTT|ATRANGII|PRIMESHOTS|PRIME\s*SHOTS|KOOKU|VOOVI|MOODX|MOOD\s*X|HUNTERS|RABBIT(?:\s*MOVIES?)?|RABBITMOVIES|BESHARAMS|HITPRIME|HOTHIT|FLIZ|NUEFLIKS|BIGMOVIEZOO|WOOW|NEONX|HOTX|AKKUOTT|CINEPRIME|CHEEKUFLIX|BOOMMOVIES|DIGIMOVIEPLEX|RIOPLUS|RIO\s*PLUS|MIRCHI\s*OTT|VIVAMAX|MX\s*ORIGINALS?|HOICHOI|ORIGINALS?)\b"
     r")",
     re.I,
 )
@@ -206,9 +213,9 @@ TRAILING_JUNK_WORDS = frozenset({
     "brrip", "bdrip", "dvdrip", "hdtv", "hevc", "x264", "x265", "h264", "h265",
     "aac", "ac3", "ddp", "dd5", "dd2", "dts", "atmos", "mkv", "mp4", "avi",
     "ullu", "altbalaji", "altt", "atrangii", "primeshots", "kooku", "voovi",
-    "moodx", "hunters", "rabbit", "besharams", "hitprime", "hothit", "fliz",
+    "moodx", "hunters", "rabbit", "rabbitmovies", "besharams", "hitprime", "hothit", "fliz",
     "nuefliks", "bigmoviezoo", "woow", "neonx", "hotx", "akkuott", "cineprime",
-    "cheekuflix", "boommovies", "digimovieplex", "vivamax", "hoichoi", "mx",
+    "cheekuflix", "boommovies", "digimovieplex", "rioplus", "mirchi", "vivamax", "hoichoi", "mx",
     "nf", "amzn", "zee5", "sonyliv", "hotstar", "jio", "download", "watch",
     "online", "free", "new", "latest", "official", "release", "rip", "dl",
     "raw", "proper", "repack", "internal", "cut", "edition", "directors", "join",
@@ -923,3 +930,475 @@ def build_universal_adult_ai_prompt(
         f"  \"content_type\": \"{media_label}\"\n"
         f"}}"
     )
+
+
+# ---------------------------------------------------------------------------
+# Priority Direct Web Catalog Sources for /batch18
+# Order is strict: XPrimeHub FIRST, then OTTGiri, then TrendDigit.
+# ---------------------------------------------------------------------------
+
+PRIORITY_WEB_SOURCES: Tuple[Dict[str, Any], ...] = (
+    {
+        "key": "xprimehub",
+        "label": "XPrimeHub",
+        "base_url": "https://xprimehub.rest",
+        "endpoints": ("/wp-json/wp/v2/posts",),
+    },
+    {
+        "key": "ottgiri",
+        "label": "OTTGiri",
+        "base_url": "https://ottgiri.com",
+        "endpoints": ("/wp-json/wp/v2/posts",),
+    },
+    {
+        "key": "trenddigit",
+        "label": "TrendDigit",
+        "base_url": "https://www.trenddigit.com",
+        "endpoints": (
+            "/wp-json/wp/v2/web-series",
+            "/wp-json/wp/v2/movie",
+            "/wp-json/wp/v2/tvshow",
+        ),
+    },
+)
+
+_INVALID_CAST_VALUES = frozenset({
+    "", "n/a", "na", "none", "null", "unknown", "various", "various artist",
+    "various artists", "to be updated", "tba", "tbd", "updating soon", "not available",
+})
+
+_REJECTED_POSTER_FRAGMENTS = (
+    "ottgiri-cover",
+    "default-poster",
+    "placeholder",
+    "no-image",
+    "logo",
+    "favicon",
+    "freeimage",
+    "404",
+)
+
+
+def _html_to_clean_lines(html_text: str) -> List[str]:
+    """Strip HTML tags/scripts/styles and unescape entities into clean non-empty lines."""
+    if not html_text:
+        return []
+    from html import unescape as html_unescape
+
+    cleaned = re.sub(r"<(?:script|style|noscript)[^>]*>.*?</(?:script|style|noscript)>", " ", str(html_text), flags=re.S | re.I)
+    cleaned = re.sub(r"<(?:br|/p|/div|/li|/tr|/h[1-6]|/td|/th)[^>]*>", "\n", cleaned, flags=re.I)
+    cleaned = re.sub(r"<[^>]+>", " ", cleaned)
+    cleaned = html_unescape(cleaned)
+    lines: List[str] = []
+    for raw in cleaned.splitlines():
+        line = re.sub(r"\s+", " ", raw).strip()
+        if line:
+            lines.append(line)
+    return lines
+
+
+def _extract_meta_content(html_text: str, attr_name: str, attr_value: str) -> str:
+    """Extract meta tag content attribute (supports property/name in either attribute order)."""
+    if not html_text:
+        return ""
+    from html import unescape as html_unescape
+
+    p1 = re.search(
+        rf'<meta[^>]+{attr_name}=["\']{re.escape(attr_value)}["\'][^>]+content=["\']([^"\']+)["\']',
+        html_text,
+        re.I,
+    )
+    if p1:
+        return html_unescape(p1.group(1)).strip()
+    p2 = re.search(
+        rf'<meta[^>]+content=["\']([^"\']+)["\'][^>]+{attr_name}=["\']{re.escape(attr_value)}["\']',
+        html_text,
+        re.I,
+    )
+    return html_unescape(p2.group(1)).strip() if p2 else ""
+
+
+def _is_usable_poster_url(url: str) -> bool:
+    if not url:
+        return False
+    low = str(url).strip().lower()
+    if not (low.startswith("http://") or low.startswith("https://")):
+        return False
+    if any(bad in low for bad in _REJECTED_POSTER_FRAGMENTS):
+        return False
+    if low.endswith(".css") or low.endswith(".js") or low.endswith(".svg"):
+        return False
+    return True
+
+
+def extract_wp_featured_image(post: Dict[str, Any], html_fallback: str = "") -> Optional[str]:
+    """
+    Extract the clean outside card poster from a WordPress REST post (_embedded wp:featuredmedia)
+    or og:image fallback, skipping broken 404 body screenshots and site-wide default covers.
+    """
+    if isinstance(post, dict):
+        embedded = post.get("_embedded") or {}
+        media_list = embedded.get("wp:featuredmedia") or []
+        for media in media_list:
+            if not isinstance(media, dict):
+                continue
+            candidates = [media.get("source_url")]
+            sizes = ((media.get("media_details") or {}).get("sizes") or {})
+            for size_key in ("full", "large", "medium_large", "medium"):
+                size_info = sizes.get(size_key)
+                if isinstance(size_info, dict):
+                    candidates.append(size_info.get("source_url"))
+            for cand in candidates:
+                if cand and _is_usable_poster_url(cand):
+                    return str(cand).strip()
+
+    if html_fallback:
+        for attr_name, attr_val in (("property", "og:image"), ("name", "twitter:image")):
+            meta_img = _extract_meta_content(html_fallback, attr_name, attr_val)
+            if meta_img and _is_usable_poster_url(meta_img):
+                return meta_img
+    return None
+
+
+def _clean_cast_value(raw_cast: str) -> str:
+    text = re.sub(r"\s+", " ", str(raw_cast or "")).strip(" :–—-|,")
+    if text.lower() in _INVALID_CAST_VALUES:
+        return ""
+    return text[:220]
+
+
+def _extract_clean_title_from_wp_rendered(raw_title: str) -> str:
+    from html import unescape as html_unescape
+
+    plain = html_unescape(re.sub(r"<[^>]+>", " ", str(raw_title or ""))).strip()
+    plain = re.sub(r"^download\s+", "", plain, flags=re.I)
+    plain = re.sub(r"^\[\s*18\+?\s*\]\s*", "", plain, flags=re.I)
+    parsed = parse_batch18_text(plain)
+    return parsed.get("clean_title") or plain
+
+
+def score_wp_catalog_candidate(
+    post: Dict[str, Any],
+    query_title: str,
+    query_year: str = "",
+    platform_hint: str = "",
+    source_key: str = "",
+) -> int:
+    """
+    Score a WordPress catalog post against the target /batch18 title & year.
+    Strictly rejects unrelated titles or large year mismatches (> 3 years).
+    """
+    if not isinstance(post, dict):
+        return -100
+    from html import unescape as html_unescape
+
+    raw_title = html_unescape(str((post.get("title") or {}).get("rendered") or "")).strip()
+    slug_text = str(post.get("slug") or "").replace("-", " ")
+    content_raw = str((post.get("content") or {}).get("rendered") or "")
+    clean_candidate = _extract_clean_title_from_wp_rendered(raw_title)
+
+    q_norm = normalize_title_tokens(query_title)
+    c_norm = normalize_title_tokens(clean_candidate)
+    raw_norm = normalize_title_tokens(raw_title)
+    slug_norm = normalize_title_tokens(slug_text)
+    if not q_norm or not raw_norm:
+        return -100
+
+    # Also check XPrimeHub "Full Name:" inside content when present
+    full_name_norm = ""
+    if content_raw:
+        fn_match = re.search(r"Full\s*Name\s*:\s*</[^>]+>\s*([^<\n]+)|Full\s*Name\s*:\s*([^<\n]+)", content_raw, re.I)
+        if fn_match:
+            fn_val = (fn_match.group(1) or fn_match.group(2) or "").strip()
+            full_name_norm = normalize_title_tokens(fn_val)
+
+    q_tokens = [t for t in q_norm.split() if len(t) > 1]
+    cand_tokens = set(c_norm.split()) | set(raw_norm.split()) | set(slug_norm.split()) | set(full_name_norm.split())
+
+    score = 0
+    if q_norm == c_norm or (full_name_norm and q_norm == full_name_norm):
+        score += 110
+    elif re.search(rf"\b{re.escape(q_norm)}\b", raw_norm) or re.search(rf"\b{re.escape(q_norm)}\b", slug_norm):
+        score += 85
+    else:
+        overlap = sum(1 for t in q_tokens if t in cand_tokens)
+        if not q_tokens or overlap == 0:
+            return -100
+        ratio = overlap / len(q_tokens)
+        if ratio < 0.75:
+            return -100
+        score += int(ratio * 70)
+
+    # Extract year from title/slug/content
+    cand_years = re.findall(r"\b((?:19|20)\d{2})\b", f"{raw_title} {slug_text}")
+    if query_year and str(query_year).strip().isdigit() and cand_years:
+        q_yr = int(str(query_year).strip())
+        best_diff = min(abs(q_yr - int(y)) for y in cand_years)
+        if best_diff == 0:
+            score += 30
+        elif best_diff == 1:
+            score += 18
+        elif best_diff <= 3:
+            score += 6
+        else:
+            return -80
+
+    if platform_hint:
+        p_norm = normalize_title_tokens(platform_hint)
+        blob_norm = normalize_title_tokens(f"{raw_title} {slug_text} {content_raw[:800]}")
+        if p_norm and p_norm in blob_norm:
+            score += 15
+
+    if extract_wp_featured_image(post):
+        score += 15
+
+    if source_key == "xprimehub":
+        score += 5
+
+    return score
+
+
+def parse_xprimehub_post(post: Dict[str, Any], fallback_title: str = "") -> Dict[str, Any]:
+    """
+    Parse an XPrimeHub WordPress post JSON into normalized /batch18 metadata.
+    Uses wp:featuredmedia (outside card poster) — never broken 404 screenshot hosts.
+    """
+    from html import unescape as html_unescape
+
+    raw_title = html_unescape(str((post.get("title") or {}).get("rendered") or "")).strip()
+    content_html = str((post.get("content") or {}).get("rendered") or "")
+    lines = _html_to_clean_lines(content_html)
+
+    fields: Dict[str, str] = {}
+    plot_lines: List[str] = []
+    capture_plot = False
+
+    key_map = {
+        "full name": "title",
+        "series name": "title",
+        "movie name": "title",
+        "name": "title",
+        "cast": "cast",
+        "star cast": "cast",
+        "actors": "cast",
+        "language": "language",
+        "audio": "language",
+        "released year": "year",
+        "release year": "year",
+        "year": "year",
+        "genre": "genre",
+        "genres": "genre",
+        "quality": "quality",
+    }
+
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        low = line.lower().strip(" :–—-")
+        if "storyline" in low or low in ("plot", "synopsis", "story"):
+            capture_plot = True
+            inline_plot = re.sub(r"^.*?(?:storyline\s*/?\s*plot|storyline|plot|synopsis)\s*[:\-–—]*\s*", "", line, flags=re.I).strip()
+            if inline_plot and len(inline_plot) > 25:
+                plot_lines.append(inline_plot)
+            i += 1
+            continue
+        if capture_plot:
+            if any(stop in low for stop in ("screenshot", "download link", "winding up", "join our telegram", "leave a comment", "episode 1")):
+                capture_plot = False
+            elif len(line) > 20 and not line.lower().startswith("download [18+]"):
+                plot_lines.append(line)
+            elif len(line) > 25 and not plot_lines:
+                # Keep cleaned fallback summary if XPrimeHub only puts a "Download [18+] ..." summary line
+                cleaned_p = re.sub(r"^download\s+(?:\[18\+\]\s*)?", "", line, flags=re.I).strip()
+                if cleaned_p:
+                    plot_lines.append(cleaned_p)
+            i += 1
+            continue
+
+        # Handle "Key: Value" on same line OR "Key:" followed by value on next line
+        colon_match = re.match(r"^([A-Za-z][A-Za-z\s]{1,22})\s*:\s*(.*)$", line)
+        if colon_match:
+            k_raw = colon_match.group(1).strip().lower()
+            v_raw = colon_match.group(2).strip()
+            mapped = key_map.get(k_raw)
+            if mapped:
+                if not v_raw and i + 1 < len(lines):
+                    next_line = lines[i + 1]
+                    if not re.match(r"^[A-Za-z][A-Za-z\s]{1,22}\s*:", next_line):
+                        v_raw = next_line
+                        i += 1
+                if v_raw and mapped not in fields:
+                    fields[mapped] = v_raw
+        i += 1
+
+    title_val = fields.get("title") or _extract_clean_title_from_wp_rendered(raw_title) or fallback_title
+    year_match = re.search(r"\b((?:19|20)\d{2})\b", fields.get("year") or raw_title)
+    year_val = int(year_match.group(1)) if year_match else 0
+
+    genre_val = re.sub(r"\s+", " ", fields.get("genre") or "").strip(" ,|")
+    lang_val = re.sub(r"\s+", " ", fields.get("language") or "").strip(" ,|")
+    cast_val = _clean_cast_value(fields.get("cast") or "")
+    plot_val = " ".join(plot_lines).strip()[:450] if plot_lines else ""
+
+    combined_signal = f"{raw_title} {post.get('link', '')} {' '.join(lines[:20])}"
+    platform_val = detect_ott_platform(combined_signal)
+    content_type_val = (
+        "Web Series"
+        if re.search(r"\b(?:web[\s._-]*series|season|s0?\d{1,2}|episode|ep\s*\d+)\b", combined_signal, re.I)
+        else "Movie"
+    )
+    poster_val = extract_wp_featured_image(post)
+
+    return {
+        "title": title_val,
+        "year": year_val,
+        "poster_url": poster_val,
+        "genre": genre_val,
+        "language": lang_val,
+        "cast": cast_val,
+        "plot": plot_val,
+        "platform": platform_val,
+        "content_type": content_type_val,
+        "link": post.get("link") or "",
+        "source": "XPrimeHub",
+    }
+
+
+def parse_ottgiri_html(html_text: str, post: Optional[Dict[str, Any]] = None, fallback_title: str = "") -> Dict[str, Any]:
+    """Parse OTTGiri post JSON + detail page HTML into normalized /batch18 metadata."""
+    from html import unescape as html_unescape
+
+    raw_title = html_unescape(str(((post or {}).get("title") or {}).get("rendered") or "")).strip()
+    title_val = _extract_clean_title_from_wp_rendered(raw_title) or fallback_title
+    poster_val = extract_wp_featured_image(post or {}, html_fallback=html_text)
+    lines = _html_to_clean_lines(html_text)
+
+    platform_val = ""
+    cast_list: List[str] = []
+    plot_val = ""
+    year_val = 0
+    lang_val = ""
+
+    for idx, line in enumerate(lines):
+        low = line.lower()
+        if low == "ott" and idx + 1 < len(lines) and not platform_val:
+            cand = lines[idx + 1].strip()
+            if cand and len(cand) < 40 and not cand.isdigit():
+                platform_val = detect_ott_platform(cand) or cand
+        elif low in ("casts", "cast") and idx + 1 < len(lines) and not cast_list:
+            # Collect subsequent actor names until next section heading
+            for nxt in lines[idx + 1 : idx + 8]:
+                nxt_low = nxt.lower()
+                if any(stop in nxt_low for stop in ("about ottgiri", "related", "episodes", "more ", "share", "copyright", "privacy")):
+                    break
+                if 2 <= len(nxt) <= 45 and not re.search(r"\d{4}|http|ottgiri", nxt_low):
+                    cast_list.append(nxt)
+        elif not plot_val and len(line) >= 35 and re.search(r"\b(?:is a|web series|starring|released)\b", low):
+            if "ottgiri is a web series discovery" not in low:
+                plot_val = line[:450]
+
+    signal_text = f"{raw_title} {plot_val} {' '.join(lines[:30])}"
+    y_match = re.search(r"\b((?:19|20)\d{2})\b", signal_text)
+    if y_match:
+        year_val = int(y_match.group(1))
+    for pattern, label in LANGUAGE_PATTERNS:
+        if re.search(pattern, signal_text, re.I):
+            lang_val = label
+            break
+    if not platform_val:
+        platform_val = detect_ott_platform(signal_text)
+
+    cast_val = _clean_cast_value(", ".join(dict.fromkeys(cast_list)))
+    content_type_val = "Web Series" if re.search(r"\b(?:web\s*series|episodes?|season)\b", signal_text, re.I) else "Movie"
+
+    return {
+        "title": title_val,
+        "year": year_val,
+        "poster_url": poster_val,
+        "genre": "",
+        "language": lang_val,
+        "cast": cast_val,
+        "plot": plot_val,
+        "platform": platform_val,
+        "content_type": content_type_val,
+        "link": (post or {}).get("link") or "",
+        "source": "OTTGiri",
+    }
+
+
+def parse_trenddigit_html(
+    html_text: str,
+    post: Optional[Dict[str, Any]] = None,
+    fallback_title: str = "",
+    post_type: str = "",
+) -> Dict[str, Any]:
+    """Parse TrendDigit WP REST post + detail page HTML into normalized /batch18 metadata."""
+    from html import unescape as html_unescape
+
+    raw_title = html_unescape(str(((post or {}).get("title") or {}).get("rendered") or "")).strip()
+    title_val = _extract_clean_title_from_wp_rendered(raw_title) or fallback_title
+    poster_val = extract_wp_featured_image(post or {}, html_fallback=html_text)
+
+    content_html = str(((post or {}).get("content") or {}).get("rendered") or "")
+    body_lines = _html_to_clean_lines(content_html)
+    page_lines = _html_to_clean_lines(html_text)
+
+    plot_val = (
+        " ".join(body_lines)[:450]
+        if body_lines and len(" ".join(body_lines)) >= 30
+        else (_extract_meta_content(html_text, "property", "og:description")
+              or _extract_meta_content(html_text, "name", "description"))[:450]
+    )
+
+    platform_val = ""
+    cast_val = ""
+    genre_val = ""
+    lang_val = ""
+    year_val = 0
+
+    for idx, line in enumerate(page_lines):
+        low = line.lower().strip(" :")
+        nxt = page_lines[idx + 1].strip() if idx + 1 < len(page_lines) else ""
+        if low in ("ott app", "ott platform", "platform") and nxt and not platform_val:
+            platform_val = detect_ott_platform(nxt) or nxt
+        elif low in ("cast", "star cast", "actors") and nxt and not cast_val:
+            cast_val = _clean_cast_value(nxt)
+        elif low in ("genres", "genre") and nxt and not genre_val:
+            cleaned_g = nxt.strip(" ,|")
+            if cleaned_g and cleaned_g.lower() not in ("to be updated", "n/a"):
+                genre_val = cleaned_g
+        elif low == "language" and nxt and not lang_val:
+            lang_val = nxt.strip(" ,|")
+        elif low in ("released date", "release date", "release year", "year") and nxt and not year_val:
+            ym = re.search(r"\b((?:19|20)\d{2})\b", nxt)
+            if ym:
+                year_val = int(ym.group(1))
+
+    if not year_val:
+        ym = re.search(r"\b((?:19|20)\d{2})\b", f"{raw_title} {plot_val}")
+        if ym:
+            year_val = int(ym.group(1))
+    if not platform_val:
+        platform_val = detect_ott_platform(f"{raw_title} {plot_val}")
+
+    if post_type == "movie":
+        content_type_val = "Movie"
+    elif post_type in ("web-series", "tvshow"):
+        content_type_val = "Web Series"
+    else:
+        content_type_val = "Web Series" if re.search(r"\b(?:web\s*series|season|episode)\b", f"{raw_title} {plot_val}", re.I) else "Movie"
+
+    return {
+        "title": title_val,
+        "year": year_val,
+        "poster_url": poster_val,
+        "genre": genre_val,
+        "language": lang_val,
+        "cast": cast_val,
+        "plot": plot_val,
+        "platform": platform_val,
+        "content_type": content_type_val,
+        "link": (post or {}).get("link") or "",
+        "source": "TrendDigit",
+    }
+
