@@ -311,6 +311,13 @@ async def post_to_topic_command(update: Update, context: ContextTypes.DEFAULT_TY
         return
 
     movie_data = cursor.fetchone()
+    qrows = []
+    if movie_data and hasattr(cursor, "fetchall"):
+        try:
+            cursor.execute("SELECT quality FROM movie_files WHERE movie_id = %s", (movie_data[0],))
+            qrows = cursor.fetchall()
+        except Exception:
+            qrows = []
     cursor.close()
     close_db_connection(conn)
 
@@ -354,19 +361,25 @@ async def post_to_topic_command(update: Update, context: ContextTypes.DEFAULT_TY
         if poster_url and poster_url != 'N/A'
         else DEFAULT_POSTER
     )
-    short_desc = (
-        (description[:150] + "...")
-        if description
-        else "Plot details unavailable."
+    res_list = sorted(
+        list(set(
+            re.search(r'(\d{3,4}p)', r[0]).group(1)
+            for r in qrows
+            if r and r[0] and re.search(r'(\d{3,4}p)', r[0])
+        )),
+        key=lambda x: int(x.replace('p', '')),
+        reverse=True,
     )
 
-    # --- 5. CAPTION ---
-    caption = (
-        f"🎬 **{title} ({year})**\n\n"
-        f"⭐️ **Rating:** {rating}/10\n"
-        f"🎭 **Genre:** {genre}\n"
-        f"📝 **Plot:** {short_desc}\n\n"
-        f"👇 **Download via the buttons below:** 👇"
+    # --- 5. CAPTION (Option 1: Cinema Minimal) ---
+    caption = build_cinema_channel_caption(
+        title=title,
+        year=year,
+        genre=genre,
+        language=movie_language or "Hindi",
+        resolutions=res_list or ["1080p", "720p", "480p"],
+        rating=rating,
+        icon="🔞" if "adult" in cat_lower else "🎬",
     )
 
     # --- 6. KEYBOARD BUTTONS ---
@@ -420,7 +433,7 @@ async def post_to_topic_command(update: Update, context: ContextTypes.DEFAULT_TY
                     chat_id            = chat_id,
                     photo              = photo_to_send,
                     caption            = caption,
-                    parse_mode         = 'Markdown',
+                    parse_mode         = 'HTML',
                     reply_markup       = keyboard
                 )
                 if sent:
@@ -617,6 +630,8 @@ def build_cinema_channel_caption(
     quality_tag="V2 HQ-HDTC",
     icon="🎬",
     backup_url=None,
+    note=None,
+    extra_html=None,
 ):
     """Build Option 1 (Cinema Minimal) Telegram HTML channel post caption."""
     raw_title = str(title or "Unknown Title").strip()
@@ -664,15 +679,20 @@ def build_cinema_channel_caption(
 
     safe_icon = html_escape(str(icon or "🎬"))
     target_backup = html_escape(str(backup_url or UPDATE_CHANNEL_URL), quote=True)
+    note_str = str(note or "").strip()
+    note_line = f"✨ <i>{html_escape(note_str)}</i>\n" if note_str else ""
+    extra_block = f"{extra_html}\n" if extra_html else ""
 
     return (
         f"<blockquote>"
         f"{safe_icon} <b>{safe_title}</b>{year_part}\n\n"
+        f"{note_line}"
         f"✦ <b>Genre:</b> {genre_display}\n"
         f"✦ <b>Audio:</b> {lang_display}\n"
         f"✦ <b>Quality:</b> {quality_line}\n"
         f"✦ <b>IMDb:</b> {rating_display}\n\n"
         f"━━━━━━━━━━━━━━━\n"
+        f"{extra_block}"
         f"🔔 <b>Backup:</b> <a href='{target_backup}'>Join FlimfyBox Backup</a>\n"
         f"<b>⬇ Tap below to download</b>"
         f"</blockquote>"
@@ -3431,6 +3451,7 @@ def _update_movie_poster(movie_id, public_url):
 
 BATCH_PROCESS_ID = str(uuid.uuid4())
 _RECOVERED_BATCH_IDS = set()
+_ACTIVE_BATCH_RETRY_TASKS = {}
 
 
 def _batch_job_create(batch_id, admin_id, kind, start_update_id=None, bot_id=None):
@@ -3775,7 +3796,7 @@ def _batch_item_claim(item_id):
                 WHERE id = %s
                   AND (
                       state = 'pending'
-                      OR (state = 'processing' AND lease_until < CURRENT_TIMESTAMP)
+                      OR (state = 'processing' AND (lease_until IS NULL OR lease_until < CURRENT_TIMESTAMP))
                   )
                 RETURNING id
                 """,
@@ -3867,26 +3888,51 @@ def _batch_item_retry_failed(batch_id, admin_id):
         raise RuntimeError("Database unavailable while retrying batch files")
     try:
         with conn.cursor() as cur:
+            # Manual /batchretry explicitly overrides automatic backoff (retry_after_at)
+            # and also releases any stale-lease processing items or already-pending items
+            # left stranded by an earlier interrupted retry.
             cur.execute(
                 """
                 UPDATE ingestion_batch_items AS i
-                SET state = 'pending', error_class = NULL, error_detail = NULL,
+                SET state = 'pending',
+                    attempts = 0,
+                    error_class = NULL,
+                    error_detail = NULL,
                     retry_after_at = NULL,
-                    lease_owner = NULL, lease_until = NULL,
+                    lease_owner = NULL,
+                    lease_until = NULL,
                     updated_at = CURRENT_TIMESTAMP
                 FROM ingestion_batches AS b
                 WHERE i.batch_id = b.id AND i.batch_id = %s AND b.admin_id = %s
-                  AND i.state = 'failed'
-                  AND i.stage IN (
-                      'accepted', 'identity_reconciliation', 'metadata_lookup',
-                        'movie_db_committed', 'storage_copying', 'storage_copied',
-                        'file_db_committed'
+                  AND (
+                      (
+                          i.state = 'failed'
+                          AND i.stage IN (
+                              'accepted', 'identity_reconciliation', 'metadata_lookup',
+                              'movie_db_committed', 'storage_copying', 'storage_copied',
+                              'file_db_committed'
+                          )
+                      )
+                      OR (
+                          i.state = 'processing'
+                          AND (i.lease_until IS NULL OR i.lease_until < CURRENT_TIMESTAMP)
+                      )
                   )
-                  AND (i.retry_after_at IS NULL OR i.retry_after_at <= CURRENT_TIMESTAMP)
                 """,
                 (batch_id, admin_id),
             )
-            retried = cur.rowcount
+            cur.execute(
+                """
+                SELECT COUNT(i.id)
+                FROM ingestion_batch_items AS i
+                JOIN ingestion_batches AS b ON b.id = i.batch_id
+                WHERE i.batch_id = %s AND b.admin_id = %s
+                  AND i.state = 'pending'
+                """,
+                (batch_id, admin_id),
+            )
+            row = cur.fetchone()
+            retried = int(row[0] or 0) if row else 0
             if retried:
                 cur.execute(
                     """
@@ -3897,7 +3943,7 @@ def _batch_item_retry_failed(batch_id, admin_id):
                     WHERE id = %s AND admin_id = %s
                       AND status IN (
                           'collecting', 'processing', 'failed',
-                          'completed_with_errors'
+                          'completed_with_errors', 'completed'
                       )
                     """,
                     (batch_id, admin_id),
@@ -3960,14 +4006,46 @@ def _batch_retry_after(attempts):
     return datetime.now(timezone.utc) + timedelta(seconds=delay_seconds)
 
 
-def _batch_recovery_jobs_fetch(limit=20):
+def _batch_recovery_job_fetch_by_id(batch_id):
+    conn = get_db_connection()
+    if not conn:
+        raise RuntimeError("Database unavailable while loading batch for retry")
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT b.id, b.admin_id, b.bot_id, b.kind, b.status,
+                       b.start_update_id, b.closing_update_id,
+                       b.movie_id, b.movie_metadata
+                FROM ingestion_batches AS b
+                WHERE b.id = %s
+                """,
+                (batch_id,),
+            )
+            return cur.fetchone()
+    finally:
+        close_db_connection(conn)
+
+
+def _batch_recovery_jobs_fetch(limit=20, bot_id=None):
     conn = get_db_connection()
     if not conn:
         raise RuntimeError("Database unavailable while finding interrupted batches")
     try:
         with conn.cursor() as cur:
+            bot_filter = "AND (b.bot_id IS NULL OR b.bot_id = %s)" if bot_id is not None else ""
+            params = []
+            if bot_id is not None:
+                params.append(bot_id)
+            params.extend([
+                AUTO_BATCH_MAX_ATTEMPTS,
+                AUTO_BATCH_AMBIGUOUS_MAX_ATTEMPTS,
+                AUTO_BATCH_MAX_ATTEMPTS,
+                AUTO_BATCH_AMBIGUOUS_MAX_ATTEMPTS,
+                max(1, min(int(limit), 100)),
+            ])
             cur.execute(
-                """
+                f"""
                 SELECT b.id, b.admin_id, b.bot_id, b.kind, b.status,
                      b.start_update_id, b.closing_update_id,
                      b.movie_id, b.movie_metadata
@@ -3975,6 +4053,7 @@ def _batch_recovery_jobs_fetch(limit=20):
                 WHERE b.status IN (
                     'collecting', 'processing', 'failed', 'completed_with_errors'
                 )
+                {bot_filter}
                 AND (b.lease_until IS NULL OR b.lease_until < CURRENT_TIMESTAMP)
                 AND (
                     EXISTS (
@@ -4036,12 +4115,10 @@ def _batch_recovery_jobs_fetch(limit=20):
                         )
                     )
                 )
-                ORDER BY b.updated_at
+                ORDER BY CASE WHEN b.status = 'processing' THEN 0 ELSE 1 END, b.updated_at DESC
                 LIMIT %s
                 """,
-                (AUTO_BATCH_MAX_ATTEMPTS, AUTO_BATCH_AMBIGUOUS_MAX_ATTEMPTS,
-                 AUTO_BATCH_MAX_ATTEMPTS, AUTO_BATCH_AMBIGUOUS_MAX_ATTEMPTS,
-                 max(1, min(int(limit), 100))),
+                tuple(params),
             )
             return cur.fetchall()
     finally:
@@ -9960,6 +10037,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             language=m_lang,
             resolutions=res_list or dynamic_res,
             rating=m_rating,
+            icon="🔞" if "adult" in str(m_category or "").lower() else "🎬",
         )
 
         # --- 4. SECURE LINK & BUTTONS ---
@@ -10039,7 +10117,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # --- 6. SUCCESS MESSAGE ---
         target_label = "Anime Channel" if is_anime_target else f"{sent_count} channels"
         if sent_count > 0:
-            result_msg = f"✅ <b>Auto-Posted (VIP Square Poster) to {target_label}!</b>"
+            result_msg = f"✅ <b>Auto-Posted (Cinema Minimal) to {target_label}!</b>"
         else:
             result_msg = f"❌ <b>Auto-Post failed for {target_label}!</b>"
         if sent_count == 0 and last_error: 
@@ -13520,7 +13598,7 @@ async def _resume_batch_item(bot, job, row):
                     movie_metadata=metadata,
                 )
 
-        BATCH_SESSION.update({
+        local_batch_state = {
             "active": True,
             "movie_id": movie_id,
             "movie_title": title,
@@ -13532,7 +13610,7 @@ async def _resume_batch_item(bot, job, row):
             "category": category or "",
             "language": language or "",
             "extracted_thumb": record.get("thumb_id"),
-        })
+        }
         await run_async(
             _batch_item_update,
             item_id,
@@ -13541,7 +13619,10 @@ async def _resume_batch_item(bot, job, row):
             movie_id=movie_id,
         )
         saved_label = await _pm_save_file(
-            message, type("RecoveredContext", (), {"bot": bot})(), item_id
+            message,
+            type("RecoveredContext", (), {"bot": bot})(),
+            item_id,
+            batch_state=local_batch_state,
         )
         if not saved_label:
             current = await run_async(_batch_item_fetch, item_id)
@@ -13569,7 +13650,7 @@ async def _resume_batch_item(bot, job, row):
                 state="failed",
                 stage=row[13] or "identity_reconciliation",
                 error_class=type(exc).__name__,
-                error_detail=str(exc)[:500] if type(exc).__name__ == "AmbiguousMovieIdentity" else "Persisted batch item could not be resumed",
+                error_detail=str(exc)[:500] if type(exc).__name__ == "AmbiguousMovieIdentity" else f"{type(exc).__name__}: {str(exc)[:240]}",
                 retry_after_at=retry_after,
             )
         except Exception as checkpoint_exc:
@@ -13579,25 +13660,25 @@ async def _resume_batch_item(bot, job, row):
                 batch_id, item_id, type(checkpoint_exc).__name__,
             )
         return False
-    finally:
-        BATCH_SESSION.update({
-            "active": False, "movie_id": None, "movie_title": None,
-            "file_count": 0, "admin_id": None, "batch_id": None,
-            "identity_reviewed_movie_id": None,
-            "year": "", "category": "", "language": "",
-        })
 
 
-async def _recover_interrupted_batches(application):
+async def _recover_interrupted_batches(application, target_batch_id=None):
     try:
         await run_async(_batch_active_heartbeat)
-        jobs = await run_async(_batch_recovery_jobs_fetch)
+        if target_batch_id:
+            single_job = await run_async(_batch_recovery_job_fetch_by_id, target_batch_id)
+            jobs = [single_job] if single_job else []
+        else:
+            bot_id = getattr(getattr(application, "bot", None), "id", None)
+            jobs = await run_async(_batch_recovery_jobs_fetch, 20, bot_id)
     except Exception as exc:
         logger.error("Batch recovery scan failed (%s)", type(exc).__name__)
         return
 
     for job in jobs:
         batch_id, admin_id, kind = job[0], job[1], job[3]
+        if batch_id in _ACTIVE_BATCH_RETRY_TASKS and not _ACTIVE_BATCH_RETRY_TASKS[batch_id].done():
+            continue
         if job[2] is not None and job[2] != application.bot.id:
             continue
         if batch_id in _RECOVERED_BATCH_IDS:
@@ -13911,6 +13992,146 @@ async def batch_resolve_command(update: Update, context: ContextTypes.DEFAULT_TY
         await _safe_batch_reply(update.effective_message, str(exc))
 
 
+async def _run_manual_batch_retry(application, batch_id, admin_id, status_msg=None, total_target=0):
+    """Execute a targeted manual /batchretry run with live progress and a final report."""
+    processed = 0
+    saved_now = 0
+    skipped_now = 0
+    failed_now = 0
+    last_edit_ts = 0.0
+
+    async def _publish_status(text):
+        if status_msg is not None:
+            edited = await _safe_batch_status_edit(status_msg, text)
+            if edited:
+                return
+        try:
+            await application.bot.send_message(chat_id=admin_id, text=text)
+        except Exception as send_exc:
+            logger.warning("Manual batch retry status delivery failed (%s)", type(send_exc).__name__)
+
+    try:
+        job = await run_async(_batch_recovery_job_fetch_by_id, batch_id)
+        if not job:
+            await _publish_status(f"❌ Batch {batch_id} database me nahi mila.")
+            return
+
+        claimed = await run_async(_batch_job_claim, batch_id)
+        if not claimed:
+            await _publish_status(
+                f"⚠️ Batch {batch_id} abhi kisi aur worker ke lease me hai. Thodi der baad dobara /batchretry chalayein."
+            )
+            return
+
+        rows = await run_async(_batch_items_fetch, batch_id, True)
+        total_run = len(rows) or total_target
+        if not rows:
+            snapshot = await run_async(_batch_job_finish, batch_id, admin_id)
+            await _publish_status(
+                f"✅ Batch {batch_id} me koi pending file bachi nahi hai.\n"
+                f"Saved: {snapshot[6]} | Skipped: {snapshot[7]} | Failed: {snapshot[8]}"
+            )
+            return
+
+        for idx, row in enumerate(rows, start=1):
+            if idx % 5 == 1:
+                try:
+                    await run_async(
+                        _batch_job_update,
+                        batch_id,
+                        status="processing",
+                        lease_owner=BATCH_PROCESS_ID,
+                    )
+                except Exception:
+                    pass
+            try:
+                await asyncio.wait_for(
+                    _resume_batch_item(application.bot, job, row),
+                    timeout=BATCH_RECOVERY_ITEM_TIMEOUT_SECONDS,
+                )
+            except asyncio.TimeoutError as exc:
+                logger.error(
+                    "Manual batch retry item timed out (batch_id=%s, item_id=%s)",
+                    batch_id, row[0],
+                )
+                await _mark_superbatch_item_failed(row[0], exc)
+            except Exception as exc:
+                logger.error(
+                    "Manual batch retry item failed (batch_id=%s, item_id=%s, error_class=%s)",
+                    batch_id, row[0], type(exc).__name__,
+                )
+                await _mark_superbatch_item_failed(row[0], exc)
+
+            processed += 1
+            latest = await run_async(_batch_item_fetch, row[0])
+            latest_state = latest[12] if latest else "failed"
+            if latest_state == "succeeded":
+                saved_now += 1
+            elif latest_state == "skipped":
+                skipped_now += 1
+            else:
+                failed_now += 1
+
+            now_ts = time.monotonic()
+            if status_msg is not None and (
+                processed == total_run or processed % 5 == 0 or (now_ts - last_edit_ts) >= 4.0
+            ):
+                last_edit_ts = now_ts
+                await _safe_batch_status_edit(
+                    status_msg,
+                    f"⏳ Retrying batch {batch_id}...\n"
+                    f"Progress: {processed}/{total_run}\n"
+                    f"Saved: {saved_now} | Skipped: {skipped_now} | Failed: {failed_now}",
+                )
+
+        snapshot = await run_async(_batch_job_finish, batch_id, admin_id)
+        all_rows = await run_async(_batch_items_fetch, batch_id, False)
+        failure_reasons = []
+        seen_reasons = set()
+        for item in all_rows:
+            if item[12] in ("failed", "unrecoverable"):
+                reason_class = item[20] or "Error"
+                reason_detail = str(item[21] or "").strip()
+                reason_text = f"{reason_class}: {reason_detail}" if reason_detail else reason_class
+                if reason_text not in seen_reasons:
+                    seen_reasons.add(reason_text)
+                    failure_reasons.append(reason_text[:180])
+                if len(failure_reasons) >= 3:
+                    break
+
+        remaining_failed = (snapshot[8] or 0) + (snapshot[9] or 0)
+        header = (
+            f"✅ Batch retry complete: {batch_id}"
+            if remaining_failed == 0
+            else f"⚠️ Batch retry finished with {remaining_failed} failed file(s): {batch_id}"
+        )
+        summary = (
+            f"{header}\n"
+            f"Retried Now: {processed} (Saved: {saved_now} | Skipped: {skipped_now} | Failed: {failed_now})\n"
+            f"Batch Total — Items: {snapshot[5]} | Saved: {snapshot[6]} | "
+            f"Skipped: {snapshot[7]} | Failed: {snapshot[8]} | Unrecoverable: {snapshot[9]}"
+        )
+        if failure_reasons:
+            summary += "\n\nTop failure reason(s):\n• " + "\n• ".join(failure_reasons)
+            summary += f"\n\nInspect details: /batchstatus {batch_id}"
+        await _publish_status(summary)
+    except Exception as exc:
+        logger.error(
+            "Manual batch retry crashed (batch_id=%s, error_class=%s)",
+            batch_id, type(exc).__name__,
+        )
+        try:
+            await run_async(_batch_job_update, batch_id, status="failed", lease_owner=None)
+        except Exception:
+            pass
+        await _publish_status(
+            f"❌ Batch retry error ({type(exc).__name__}) for {batch_id}. "
+            f"Processed: {processed} (Saved: {saved_now}, Failed: {failed_now})."
+        )
+    finally:
+        _ACTIVE_BATCH_RETRY_TASKS.pop(batch_id, None)
+
+
 async def batch_retry_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not update.effective_user or not is_admin(update.effective_user.id):
         return
@@ -13920,32 +14141,69 @@ async def batch_retry_command(update: Update, context: ContextTypes.DEFAULT_TYPE
             "Usage: /batchretry <batch_id>",
         )
         return
+    admin_id = update.effective_user.id
     batch_id = context.args[0].strip()
-    try:
-        snapshot = await run_async(
-            _batch_job_snapshot, batch_id, update.effective_user.id
-        )
-        if not snapshot:
-            await _safe_batch_reply(
-        update.effective_message, "❌ Batch not found for this admin."
-            )
-            return
-        retried = await run_async(
-            _batch_item_retry_failed, batch_id, update.effective_user.id
-        )
-        if not retried:
-            await _safe_batch_reply(
-        update.effective_message,
-        "No failed files are currently eligible for retry. "
-        "Use /batchstatus to inspect the batch.",
-            )
-            return
-        _RECOVERED_BATCH_IDS.discard(batch_id)
-        await _recover_interrupted_batches(context.application)
+    existing_task = _ACTIVE_BATCH_RETRY_TASKS.get(batch_id)
+    if existing_task and not existing_task.done():
         await _safe_batch_reply(
             update.effective_message,
-            f"✅ Retry started for {retried} failed file(s) in batch {batch_id}.",
+            f"⏳ Batch {batch_id} ka retry pehle se chal raha hai. Complete hone ka wait karein.",
         )
+        return
+    try:
+        snapshot = await run_async(_batch_job_snapshot, batch_id, admin_id)
+        if not snapshot:
+            await _safe_batch_reply(
+                update.effective_message, "❌ Batch not found for this admin."
+            )
+            return
+
+        job = await run_async(_batch_recovery_job_fetch_by_id, batch_id)
+        current_bot_id = getattr(getattr(context, "bot", None), "id", None)
+        if job and job[2] is not None and current_bot_id is not None and job[2] != current_bot_id:
+            await _safe_batch_reply(
+                update.effective_message,
+                f"⚠️ Ye batch doosre bot (ID: {job[2]}) par upload hua tha. "
+                "Telegram file IDs bot-specific hoti hain, isliye /batchretry usi bot par chalayein.",
+            )
+            return
+
+        active_session = batch_upload_coordinator._sessions.get(admin_id)
+        if (
+            (active_session and active_session.get("batch_id") != batch_id)
+            or (BATCH_SESSION.get("active") and BATCH_SESSION.get("batch_id") != batch_id)
+            or (SUPER_BATCH_SESSION.get("active") and SUPER_BATCH_SESSION.get("batch_id") != batch_id)
+        ):
+            await _safe_batch_reply(
+                update.effective_message,
+                "⚠️ Abhi ek aur batch session active hai. Pehle use /done ya /cancel karein, phir /batchretry chalayein.",
+            )
+            return
+
+        retried = await run_async(_batch_item_retry_failed, batch_id, admin_id)
+        if not retried:
+            await _safe_batch_reply(
+                update.effective_message,
+                "No failed or pending files are currently eligible for retry. "
+                "Use /batchstatus to inspect the batch.",
+            )
+            return
+
+        _RECOVERED_BATCH_IDS.discard(batch_id)
+        status_msg = await _safe_batch_reply(
+            update.effective_message,
+            f"⏳ Retrying {retried} file(s) in batch {batch_id}...\nProgress: 0/{retried}",
+        )
+        task = asyncio.create_task(
+            _run_manual_batch_retry(
+                context.application,
+                batch_id,
+                admin_id,
+                status_msg=status_msg,
+                total_target=retried,
+            )
+        )
+        _ACTIVE_BATCH_RETRY_TASKS[batch_id] = task
     except Exception as exc:
         logger.error("Batch retry failed (%s)", type(exc).__name__)
         await _safe_batch_reply(
@@ -14892,17 +15150,21 @@ async def process_post_query_album(mg_id: str, update: Update, context: ContextT
 
     # Find Movie in DB
     movie_id = None
+    movie_title_db = query_text
     movie_category = ""
     movie_genre = ""
     movie_lang = ""
     movie_content_type = ""
+    movie_year = None
+    movie_rating = None
+    res_list = []
     conn = get_db_connection()
 
     if conn:
         try:
             cur = conn.cursor()
             cur.execute(
-                "SELECT id, category, genre, language, content_type FROM movies WHERE title ILIKE %s LIMIT 1",
+                "SELECT id, category, genre, language, content_type, title, year, rating FROM movies WHERE title ILIKE %s LIMIT 1",
                 (f"%{query_text}%",)
             )
             row = cur.fetchone()
@@ -14912,6 +15174,22 @@ async def process_post_query_album(mg_id: str, update: Update, context: ContextT
                 movie_genre = row[2] or ""
                 movie_lang = row[3] or ""
                 movie_content_type = row[4] or ""
+                if len(row) > 5 and row[5]:
+                    movie_title_db = row[5]
+                movie_year = row[6] if len(row) > 6 else None
+                movie_rating = row[7] if len(row) > 7 else None
+                if hasattr(cur, "fetchall"):
+                    cur.execute("SELECT quality FROM movie_files WHERE movie_id = %s", (movie_id,))
+                    qrows = cur.fetchall()
+                    res_list = sorted(
+                        list(set(
+                            re.search(r'(\d{3,4}p)', r[0]).group(1)
+                            for r in qrows
+                            if r and r[0] and re.search(r'(\d{3,4}p)', r[0])
+                        )),
+                        key=lambda x: int(x.replace('p', '')),
+                        reverse=True,
+                    )
             cur.close()
         except Exception as e:
             logger.error(f"DB Error: {e}")
@@ -14943,18 +15221,15 @@ async def process_post_query_album(mg_id: str, update: Update, context: ContextT
         [InlineKeyboardButton("Join Channel", url=FILMFYBOX_CHANNEL_URL)]
     ])
 
-    # Build Caption
-    channel_caption = f"🎬 <b>{query_text}</b>\n"
-    if custom_msg:
-        channel_caption += f"✨ <b>{custom_msg}</b>\n\n"
-    else:
-        channel_caption += "\n"
-    
-    channel_caption += (
-        "➖➖➖➖➖➖➖\n"
-        f"<b>Support:</b> <a href='https://t.me/+dxaCr_cMmGpkYTFl'>Join Chat</a>\n"
-        "➖➖➖➖➖➖➖\n"
-        "<b>👇 Download Below</b>"
+    # Build Caption (Option 1: Cinema Minimal)
+    channel_caption = build_cinema_channel_caption(
+        title=movie_title_db,
+        year=movie_year,
+        genre=movie_genre,
+        language=movie_lang or "Hindi",
+        resolutions=res_list or ["1080p", "720p", "480p"],
+        rating=movie_rating,
+        note=custom_msg,
     )
 
     # Send to Channels
@@ -15110,17 +15385,21 @@ async def admin_post_query(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         # 4. Find Movie in DB
         movie_id = None
+        movie_title_db = query_text
         movie_category = ""
         movie_genre = ""
         movie_lang = ""
         movie_content_type = ""
+        movie_year = None
+        movie_rating = None
+        res_list = []
         conn = get_db_connection()
 
         if conn:
             try:
                 cur = conn.cursor()
                 cur.execute(
-                    "SELECT id, category, genre, language, content_type FROM movies WHERE title ILIKE %s LIMIT 1",
+                    "SELECT id, category, genre, language, content_type, title, year, rating FROM movies WHERE title ILIKE %s LIMIT 1",
                     (f"%{query_text}%",)
                 )
                 row = cur.fetchone()
@@ -15130,6 +15409,22 @@ async def admin_post_query(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     movie_genre = row[2] or ""
                     movie_lang = row[3] or ""
                     movie_content_type = row[4] or ""
+                    if len(row) > 5 and row[5]:
+                        movie_title_db = row[5]
+                    movie_year = row[6] if len(row) > 6 else None
+                    movie_rating = row[7] if len(row) > 7 else None
+                    if hasattr(cur, "fetchall"):
+                        cur.execute("SELECT quality FROM movie_files WHERE movie_id = %s", (movie_id,))
+                        qrows = cur.fetchall()
+                        res_list = sorted(
+                            list(set(
+                                re.search(r'(\d{3,4}p)', r[0]).group(1)
+                                for r in qrows
+                                if r and r[0] and re.search(r'(\d{3,4}p)', r[0])
+                            )),
+                            key=lambda x: int(x.replace('p', '')),
+                            reverse=True,
+                        )
                 cur.close()
             except Exception as e:
                 logger.error(f"DB Error: {e}")
@@ -15171,18 +15466,15 @@ async def admin_post_query(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 [InlineKeyboardButton("📤 Click Here To Download 📤", url=link1)],
                 [InlineKeyboardButton("Join Channel", url=FILMFYBOX_CHANNEL_URL)]
             ])
-        # 7. Build Caption
-        channel_caption = f"🎬 <b>{query_text}</b>\n"
-        if custom_msg:
-            channel_caption += f"✨ <b>{custom_msg}</b>\n\n"
-        else:
-            channel_caption += "\n"
-        
-        channel_caption += (
-            "➖➖➖➖➖➖➖\n"
-            f"<b>Support:</b> <a href='https://t.me/+dxaCr_cMmGpkYTFl'>Join Chat</a>\n"
-            "➖➖➖➖➖➖➖\n"
-            "<b>👇 Download Below</b>"
+        # 7. Build Caption (Option 1: Cinema Minimal)
+        channel_caption = build_cinema_channel_caption(
+            title=movie_title_db,
+            year=movie_year,
+            genre=movie_genre,
+            language=movie_lang or "Hindi",
+            resolutions=res_list or ["1080p", "720p", "480p"],
+            rating=movie_rating,
+            note=custom_msg,
         )
 
         # 8. Send to Channels (Anime → Anime Channel, Baaki → BROADCAST_CHANNELS)
@@ -18155,38 +18447,34 @@ async def admin_post_18(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         metadata = await run_async(fetch_movie_metadata, query_text)
 
-        display_title = f"<b>{get_safe_font(query_text)}</b>"
+        raw_title = query_text
         year_str, rating_str, genre_str = "", "", "Romance, Drama"
-        plot_str = custom_msg or "Exclusive Full HD Episode."
         imdb_poster = None
 
         if metadata:
             m_title, m_year, m_poster, m_genre, m_imdb, m_rating, m_plot, m_cat = metadata
-            if m_title and m_title != "N/A": display_title = f"<b>{get_safe_font(m_title)}</b>"
+            if m_title and m_title != "N/A": raw_title = m_title
             if m_year and str(m_year) != "0": year_str = str(m_year)
             if m_genre and m_genre != "N/A": genre_str = m_genre
-            if not custom_msg and m_plot and m_plot != "N/A": plot_str = m_plot[:220] + "..."
+            if m_rating and str(m_rating) != "N/A": rating_str = str(m_rating)
             if m_poster and m_poster != "N/A": imdb_poster = m_poster
 
-        link_section = ""
+        extra_watch_html = None
         if embed_link:
             short_link = await shorten_link(embed_link) # Naya GPLink integration
-            link_section = (
-                f"\n┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄\n\n"
-                f'📺 <b>Watch Online & Download:</b>\n👉 {short_link}'
-            )
+            extra_watch_html = f"📺 <b>Watch Online:</b> <a href='{html_escape(str(short_link), quote=True)}'>Click Here</a>"
 
-        year_display = f" ({year_str})" if year_str else ""
-        channel_caption = (
-            f"╔═══════════════════════╗\n"
-            f"      🔥 {display_title} 🔥\n"
-            f"      ━━━{year_display}━━━\n"
-            f"╚═══════════════════════╝\n"
-            f"\n"
-            f"🔞 18+  |  💎 <b>Premium Quality</b>\n"
-            f"🚨 <i>Only For Adults (18+)</i>"
-            f"{link_section}\n\n"
-            f"🔞 <b>Join BackUp:</b> https://t.me/FlimfyBoxBackUp" 
+        channel_caption = build_cinema_channel_caption(
+            title=raw_title,
+            year=year_str,
+            genre=genre_str,
+            language="Hindi",
+            resolutions=["1080p", "720p"],
+            rating=rating_str,
+            quality_tag="18+ Premium",
+            icon="🔞",
+            note=custom_msg,
+            extra_html=extra_watch_html,
         )
 
         target_channel = os.environ.get('ADULT_CHANNEL_ID')
@@ -19963,18 +20251,24 @@ async def restore_posts_command(update: Update, context: ContextTypes.DEFAULT_TY
                 except Exception as kb_err:
                     logger.warning(f"Keyboard error post {post_id}: {kb_err}")
 
-            # 2. Post Bhejo
+            # 2. Post Bhejo (auto-detect HTML vs legacy Markdown captions)
             sent = None
             extra = {}
             if topic_id and topic_id != 100:
                 extra['message_thread_id'] = topic_id
+            caption_str = caption or ""
+            restore_parse_mode = (
+                'HTML'
+                if any(tag in caption_str for tag in ('<blockquote>', '<b>', '<i>', '<code>', '<a '))
+                else 'Markdown'
+            )
 
             if media_type == "photo" and media_file_id:
                 sent = await safe_send(lambda: context.bot.send_photo(
                     chat_id      = new_channel_id,
                     photo        = media_file_id,
-                    caption      = caption or "",
-                    parse_mode   = 'Markdown',
+                    caption      = caption_str,
+                    parse_mode   = restore_parse_mode,
                     reply_markup = new_keyboard,
                     **extra
                 ))
@@ -19982,16 +20276,16 @@ async def restore_posts_command(update: Update, context: ContextTypes.DEFAULT_TY
                 sent = await safe_send(lambda: context.bot.send_video(
                     chat_id      = new_channel_id,
                     video        = media_file_id,
-                    caption      = caption or "",
-                    parse_mode   = 'Markdown',
+                    caption      = caption_str,
+                    parse_mode   = restore_parse_mode,
                     reply_markup = new_keyboard,
                     **extra
                 ))
-            elif caption:
+            elif caption_str:
                 sent = await safe_send(lambda: context.bot.send_message(
                     chat_id      = new_channel_id,
-                    text         = caption,
-                    parse_mode   = 'Markdown',
+                    text         = caption_str,
+                    parse_mode   = restore_parse_mode,
                     reply_markup = new_keyboard,
                     **extra
                 ))
