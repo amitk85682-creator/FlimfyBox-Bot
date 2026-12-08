@@ -549,25 +549,95 @@ _db_pool_gate = TieredConnectionGate(
 
 # 👇👇👇 START COPY HERE 👇👇👇
 db_pool = None
+_db_pool_init_lock = threading.Lock()
+_db_pool_last_init_attempt = 0.0
+_db_pool_last_init_error = ""
+_DB_POOL_RETRY_COOLDOWN_SECONDS = 3.0
+_db_checkout_tls = threading.local()
 _startup_complete = threading.Event()
 _shutdown_requested = threading.Event()
-try:
-    # Pool create kar rahe hain taki baar baar connection na banana pade
+
+
+def _sanitize_db_error(err) -> str:
+    """Return a concise, credential-free DB error label for logs and admin replies."""
+    if err is None:
+        return ""
+    if isinstance(err, str):
+        raw = err
+        prefix = ""
+    else:
+        raw = str(err or "")
+        prefix = type(err).__name__
+    first_line = (raw.splitlines()[0] if raw else "").strip()
+    first_line = re.sub(r'postgres(?:ql)?://\S+', '[redacted-dsn]', first_line, flags=re.IGNORECASE)
+    first_line = re.sub(r'(password|passwd|pwd)\s*=\s*\S+', r'\1=[redacted]', first_line, flags=re.IGNORECASE)
+    if len(first_line) > 120:
+        first_line = first_line[:117] + "..."
+    if prefix and first_line and not first_line.startswith(prefix):
+        return f"{prefix}: {first_line}"
+    return first_line or prefix
+
+
+def _ensure_db_pool(force: bool = False):
+    """Lazily initialize or self-heal the shared psycopg2 ThreadedConnectionPool."""
+    global db_pool, _db_pool_last_init_attempt, _db_pool_last_init_error
+    if db_pool is not None:
+        return db_pool
+    if _shutdown_requested.is_set():
+        return None
     pool_url = DATABASE_URL
-    if pool_url:
-        db_pool = psycopg2.pool.ThreadedConnectionPool(
-            4, DB_POOL_MAX_CONNECTIONS,
-            dsn=pool_url, connect_timeout=10
-        )
-        logger.info(
-            "✅ Database Connection Pool Created (max=%s; web_reserved=%s; bg_cap=%s; interactive_bot=%s)",
-            DB_POOL_MAX_CONNECTIONS,
-            DB_POOL_WEB_RESERVED_CONNECTIONS,
-            DB_POOL_BG_MAX_CONNECTIONS,
-            _db_pool_gate.bot_max,
-        )
-except Exception as e:
-    logger.error(f"❌ Error creating pool: {e}")
+    if not pool_url:
+        _db_pool_last_init_error = "DATABASE_URL not configured"
+        return None
+    with _db_pool_init_lock:
+        if db_pool is not None:
+            return db_pool
+        if _shutdown_requested.is_set():
+            return None
+        now = time.monotonic()
+        if (
+            not force
+            and _db_pool_last_init_attempt
+            and (now - _db_pool_last_init_attempt) < _DB_POOL_RETRY_COOLDOWN_SECONDS
+        ):
+            return None
+        _db_pool_last_init_attempt = now
+        try:
+            # Start with minconn=1 so idle/test instances do not hold multiple
+            # dead sockets open, and enable TCP keepalives to detect dropped peers.
+            try:
+                pool_obj = psycopg2.pool.ThreadedConnectionPool(
+                    1, DB_POOL_MAX_CONNECTIONS,
+                    dsn=pool_url,
+                    connect_timeout=10,
+                    keepalives=1,
+                    keepalives_idle=30,
+                    keepalives_interval=10,
+                    keepalives_count=5,
+                )
+            except TypeError:
+                pool_obj = psycopg2.pool.ThreadedConnectionPool(
+                    1, DB_POOL_MAX_CONNECTIONS,
+                    dsn=pool_url,
+                    connect_timeout=10,
+                )
+            db_pool = pool_obj
+            _db_pool_last_init_error = ""
+            logger.info(
+                "✅ Database Connection Pool Created (max=%s; web_reserved=%s; bg_cap=%s; interactive_bot=%s)",
+                DB_POOL_MAX_CONNECTIONS,
+                DB_POOL_WEB_RESERVED_CONNECTIONS,
+                DB_POOL_BG_MAX_CONNECTIONS,
+                _db_pool_gate.bot_max,
+            )
+            return db_pool
+        except Exception as e:
+            _db_pool_last_init_error = _sanitize_db_error(e)
+            logger.error("❌ Error creating pool: %s", _db_pool_last_init_error)
+            return None
+
+
+_ensure_db_pool(force=True)
 # 👆👆👆 END COPY HERE 👆👆👆
 BLOGGER_API_KEY = os.environ.get('BLOGGER_API_KEY')
 BLOG_ID = os.environ.get('BLOG_ID')
@@ -3245,10 +3315,18 @@ def is_movie_posted_recently(movie_id, days=7, channel_ids=None):
 
 # 👇👇👇 START COPY HERE (New Function) 👇👇👇
 def _checkout_db_connection(*, web_request=False, role=None):
-    """Wait briefly for a tiered DB slot and discard stale pooled connections."""
+    """Wait briefly for a tiered DB slot, self-heal the pool, and discard stale sockets."""
     request_id = current_request_id()
-    if not db_pool:
-        logger.error("Database pool is not ready request_id=%s", request_id)
+    _db_checkout_tls.last_error = ""
+    pool_ref = db_pool if db_pool is not None else _ensure_db_pool()
+    if not pool_ref:
+        reason = (
+            f"db_pool_not_ready ({_db_pool_last_init_error})"
+            if _db_pool_last_init_error
+            else "db_pool_not_ready"
+        )
+        _db_checkout_tls.last_error = reason
+        logger.error("Database pool is not ready request_id=%s reason=%s", request_id, reason)
         return None
 
     effective_role = role if role in ('web', 'bot', 'background') else ('web' if web_request else 'bot')
@@ -3260,6 +3338,9 @@ def _checkout_db_connection(*, web_request=False, role=None):
     started = time.monotonic()
     if not _db_pool_gate.acquire(effective_role, timeout=acquire_timeout):
         active = _db_pool_gate.active_count()
+        _db_checkout_tls.last_error = (
+            f"db_pool_timeout(role={effective_role}, active={active}/{DB_POOL_MAX_CONNECTIONS})"
+        )
         logger.warning(
             "db_pool_checkout_timeout request_id=%s role=%s wait_ms=%s active=%s max=%s",
             request_id,
@@ -3272,15 +3353,36 @@ def _checkout_db_connection(*, web_request=False, role=None):
 
     connection = None
     lease_registered = False
+    max_attempts = max(4, min(DB_POOL_MAX_CONNECTIONS, 8))
+    last_attempt_error = ""
     try:
         # psycopg2's pool does not queue callers when all connections are in
         # use; the tiered gate above provides bounded waiting before getconn().
-        # A pooled socket can also have been closed while idle, so test it
-        # before handing it to a route or bot handler.
-        for attempt in range(2):
-            connection = db_pool.getconn()
-            if connection.closed:
-                db_pool.putconn(connection, close=True)
+        # Multiple idle pooled sockets may have been closed by Supabase/PgBouncer,
+        # so evict stale sockets across enough attempts to open a fresh healthy socket.
+        for attempt in range(max_attempts):
+            try:
+                connection = pool_ref.getconn()
+            except Exception as get_error:
+                last_attempt_error = _sanitize_db_error(get_error)
+                connection = None
+                if attempt == 0:
+                    logger.warning(
+                        "Retrying DB pool getconn after %s request_id=%s role=%s",
+                        last_attempt_error,
+                        request_id,
+                        effective_role,
+                    )
+                    time.sleep(0.15)
+                    continue
+                break
+
+            if getattr(connection, 'closed', 0):
+                last_attempt_error = "closed_pooled_socket"
+                try:
+                    pool_ref.putconn(connection, close=True)
+                except Exception:
+                    pass
                 connection = None
                 continue
             try:
@@ -3288,16 +3390,21 @@ def _checkout_db_connection(*, web_request=False, role=None):
                 # discard the dead connection and let the pool replace it.
                 connection.rollback()
             except Exception as error:
+                last_attempt_error = _sanitize_db_error(error)
                 logger.warning(
                     "Discarding unhealthy pooled DB connection (%s)",
                     type(error).__name__,
                 )
-                db_pool.putconn(connection, close=True)
+                try:
+                    pool_ref.putconn(connection, close=True)
+                except Exception:
+                    pass
                 connection = None
                 continue
 
             active_connections = _db_pool_gate.register_lease(id(connection), effective_role)
             lease_registered = True
+            _db_checkout_tls.last_error = ""
             waited_ms = int((time.monotonic() - started) * 1000)
             if waited_ms >= 100:
                 logger.info(
@@ -3310,13 +3417,17 @@ def _checkout_db_connection(*, web_request=False, role=None):
                 )
             return connection
 
+        _db_checkout_tls.last_error = last_attempt_error or f"unhealthy_pooled_connections(attempts={max_attempts})"
         logger.error(
-            "db_pool_checkout_unhealthy request_id=%s role=%s attempts=2",
+            "db_pool_checkout_unhealthy request_id=%s role=%s attempts=%s reason=%s",
             request_id,
             effective_role,
+            max_attempts,
+            _db_checkout_tls.last_error,
         )
         return None
     except Exception as e:
+        _db_checkout_tls.last_error = _sanitize_db_error(e)
         logger.error(
             "Error getting DB connection request_id=%s role=%s type=%s",
             request_id,
@@ -3328,7 +3439,7 @@ def _checkout_db_connection(*, web_request=False, role=None):
         if not lease_registered:
             if connection is not None:
                 try:
-                    db_pool.putconn(connection, close=True)
+                    pool_ref.putconn(connection, close=True)
                 except Exception:
                     pass
             _db_pool_gate.release_unregistered(effective_role)
@@ -15847,14 +15958,40 @@ def _reset_batch18_session():
     })
 
 
-def _batch18_ensure_tables_sync():
+_batch18_last_checkpoint_error = ""
+
+
+def _is_batch18_undefined_table_error(exc) -> bool:
+    """Detect PostgreSQL UndefinedTable (42P01) for Batch18 checkpoint tables."""
+    if getattr(exc, 'pgcode', None) == '42P01':
+        return True
+    msg = str(exc or '').lower()
+    return 'does not exist' in msg and ('batch18_jobs' in msg or 'batch18_job_items' in msg)
+
+
+def _open_batch18_direct_connection():
+    """Open a single short-lived direct psycopg2 connection when the pool is unavailable."""
+    if not DATABASE_URL:
+        return None
+    return psycopg2.connect(DATABASE_URL, connect_timeout=10)
+
+
+def _batch18_ensure_tables_sync(force: bool = False):
     """Idempotently ensure dedicated batch18_jobs & batch18_job_items tables exist."""
     global _BATCH18_TABLES_ENSURED
-    if _BATCH18_TABLES_ENSURED:
-        return
+    if _BATCH18_TABLES_ENSURED and not force:
+        return True
     conn = get_db_connection()
+    is_direct = False
     if not conn:
-        return
+        try:
+            conn = _open_batch18_direct_connection()
+            is_direct = conn is not None
+        except Exception as exc:
+            logger.warning("Batch18 table ensure direct connect failed: %s", _sanitize_db_error(exc))
+            return False
+    if not conn:
+        return False
     try:
         with conn.cursor() as cur:
             cur.execute("""
@@ -15916,42 +16053,116 @@ def _batch18_ensure_tables_sync():
             """)
         conn.commit()
         _BATCH18_TABLES_ENSURED = True
+        return True
     except Exception as exc:
         try:
             conn.rollback()
         except Exception:
             pass
-        logger.warning("Batch18 table ensure skipped: %s", exc)
+        logger.warning("Batch18 table ensure skipped: %s", _sanitize_db_error(exc))
+        return False
     finally:
-        close_db_connection(conn)
+        if is_direct:
+            try:
+                conn.close()
+            except Exception:
+                pass
+        else:
+            close_db_connection(conn)
 
 
 def _batch18_db_create_job(batch_id: str, admin_id: int, max_files: int = BATCH18_MAX_FILES):
-    _batch18_ensure_tables_sync()
-    conn = get_db_connection()
-    if not conn:
-        return None
-    try:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                INSERT INTO batch18_jobs (id, admin_id, status, max_files)
-                VALUES (%s, %s, 'collecting', %s)
-                ON CONFLICT (id) DO NOTHING
-                """,
-                (batch_id, admin_id, max_files),
+    """Create the durable Batch18 parent checkpoint row with self-healing retry & direct fallback."""
+    global _batch18_last_checkpoint_error
+    _batch18_last_checkpoint_error = ""
+    ensured_tables_after_missing = False
+
+    for attempt in range(2):
+        conn = get_db_connection()
+        is_direct = False
+        if not conn:
+            # Force a pool recovery check on retry, and fall back to a short-lived direct
+            # connection if the pool is still unavailable or exhausted.
+            if attempt == 0:
+                _ensure_db_pool(force=True)
+                conn = get_db_connection()
+            if not conn:
+                try:
+                    conn = _open_batch18_direct_connection()
+                    is_direct = conn is not None
+                except Exception as direct_exc:
+                    _batch18_last_checkpoint_error = _sanitize_db_error(direct_exc)
+                    logger.warning(
+                        "Batch18 create job direct DB fallback failed (attempt=%s): %s",
+                        attempt + 1,
+                        _batch18_last_checkpoint_error,
+                    )
+                    if attempt == 0:
+                        time.sleep(0.25)
+                        continue
+                    return None
+        if not conn:
+            _batch18_last_checkpoint_error = (
+                getattr(_db_checkout_tls, 'last_error', '')
+                or _db_pool_last_init_error
+                or "db_connection_unavailable"
             )
-        conn.commit()
-        return batch_id
-    except Exception as exc:
+            logger.warning(
+                "Batch18 create job could not acquire DB connection (attempt=%s): %s",
+                attempt + 1,
+                _batch18_last_checkpoint_error,
+            )
+            if attempt == 0:
+                time.sleep(0.25)
+                continue
+            return None
+
+        missing_table = False
         try:
-            conn.rollback()
-        except Exception:
-            pass
-        logger.warning("Batch18 create job checkpoint failed: %s", exc)
-        return None
-    finally:
-        close_db_connection(conn)
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO batch18_jobs (id, admin_id, status, max_files)
+                    VALUES (%s, %s, 'collecting', %s)
+                    ON CONFLICT (id) DO NOTHING
+                    """,
+                    (batch_id, admin_id, max_files),
+                )
+            conn.commit()
+            _batch18_last_checkpoint_error = ""
+            return batch_id
+        except Exception as exc:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            if _is_batch18_undefined_table_error(exc) and not ensured_tables_after_missing:
+                missing_table = True
+                ensured_tables_after_missing = True
+                _batch18_last_checkpoint_error = _sanitize_db_error(exc)
+            else:
+                _batch18_last_checkpoint_error = _sanitize_db_error(exc)
+                logger.warning(
+                    "Batch18 create job checkpoint failed (attempt=%s): %s",
+                    attempt + 1,
+                    _batch18_last_checkpoint_error,
+                )
+        finally:
+            if is_direct:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            else:
+                close_db_connection(conn)
+
+        if missing_table:
+            _batch18_ensure_tables_sync(force=True)
+            continue
+        if attempt == 0:
+            time.sleep(0.25)
+
+    return None
 
 
 def _batch18_db_update_job(batch_id: str, **fields):
@@ -15998,58 +16209,69 @@ def _batch18_db_update_job(batch_id: str, **fields):
 
 
 def _batch18_db_add_item(batch_id: str, record: dict):
+    global _BATCH18_TABLES_ENSURED
     if not batch_id:
         return None
-    _batch18_ensure_tables_sync()
-    conn = get_db_connection()
-    if not conn:
-        return None
-    try:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                INSERT INTO batch18_job_items
-                    (batch_id, item_index, update_id, source_chat_id, source_message_id,
-                     media_type, file_id, file_unique_id, file_name, file_size,
-                     caption, forward_title, detected_title, detected_year)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                ON CONFLICT (batch_id, item_index) DO UPDATE
-                    SET updated_at = CURRENT_TIMESTAMP
-                RETURNING id
-                """,
-                (
-                    batch_id,
-                    int(record.get("index", 0)),
-                    record.get("update_id"),
-                    record.get("source_chat_id"),
-                    record.get("source_message_id"),
-                    record.get("media_type") or "document",
-                    record.get("file_id"),
-                    record.get("file_unique_id"),
-                    record.get("file_name") or "",
-                    int(record.get("file_size") or 0),
-                    record.get("caption") or "",
-                    record.get("forward_title") or "",
-                    record.get("detected_title") or "",
-                    record.get("detected_year") or "",
-                ),
-            )
-            row = cur.fetchone()
-            cur.execute(
-                "UPDATE batch18_jobs SET collected_count = collected_count + 1, updated_at = CURRENT_TIMESTAMP WHERE id = %s",
-                (batch_id,),
-            )
-        conn.commit()
-        return row[0] if row else None
-    except Exception as exc:
+    ensured_after_missing = False
+    for attempt in range(2):
+        conn = get_db_connection()
+        if not conn:
+            return None
+        missing_table = False
         try:
-            conn.rollback()
-        except Exception:
-            pass
-        logger.warning("Batch18 add item checkpoint failed: %s", exc)
-        return None
-    finally:
-        close_db_connection(conn)
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO batch18_job_items
+                        (batch_id, item_index, update_id, source_chat_id, source_message_id,
+                         media_type, file_id, file_unique_id, file_name, file_size,
+                         caption, forward_title, detected_title, detected_year)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (batch_id, item_index) DO UPDATE
+                        SET updated_at = CURRENT_TIMESTAMP
+                    RETURNING id
+                    """,
+                    (
+                        batch_id,
+                        int(record.get("index", 0)),
+                        record.get("update_id"),
+                        record.get("source_chat_id"),
+                        record.get("source_message_id"),
+                        record.get("media_type") or "document",
+                        record.get("file_id"),
+                        record.get("file_unique_id"),
+                        record.get("file_name") or "",
+                        int(record.get("file_size") or 0),
+                        record.get("caption") or "",
+                        record.get("forward_title") or "",
+                        record.get("detected_title") or "",
+                        record.get("detected_year") or "",
+                    ),
+                )
+                row = cur.fetchone()
+                cur.execute(
+                    "UPDATE batch18_jobs SET collected_count = collected_count + 1, updated_at = CURRENT_TIMESTAMP WHERE id = %s",
+                    (batch_id,),
+                )
+            conn.commit()
+            _BATCH18_TABLES_ENSURED = True
+            return row[0] if row else None
+        except Exception as exc:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            if _is_batch18_undefined_table_error(exc) and not ensured_after_missing:
+                missing_table = True
+                ensured_after_missing = True
+            else:
+                logger.warning("Batch18 add item checkpoint failed: %s", exc)
+                return None
+        finally:
+            close_db_connection(conn)
+        if missing_table:
+            _batch18_ensure_tables_sync(force=True)
+    return None
 
 
 def _batch18_db_update_item(item_id, **fields):
@@ -16256,16 +16478,18 @@ async def batch18_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             'progress': {'current_title_index': 0, 'total_titles': 0, 'current_title': ''},
         })
 
+        start_error = ""
         try:
-            created_batch_id = await run_async(
+            created_batch_id = await run_interactive(
                 _batch18_db_create_job,
                 batch_id,
                 user_id,
                 MAX_BATCH18_FILES,
             )
-        except Exception:
+        except Exception as exc:
             logger.exception("Batch18 parent checkpoint initialization raised batch_id=%s", batch_id)
             created_batch_id = None
+            start_error = _sanitize_db_error(exc)
 
         if created_batch_id == batch_id:
             BATCH_18_SESSION['status'] = 'collecting'
@@ -16274,9 +16498,12 @@ async def batch18_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             _reset_batch18_session()
 
     if not job_created:
+        reason = (start_error or _batch18_last_checkpoint_error or "").strip()
+        reason_line = f"\n\n<i>Reason:</i> <code>{html_escape(reason)}</code>" if reason else ""
         await update.message.reply_text(
             "❌ Batch18 could not start because its database checkpoint was unavailable. "
-            "No files were accepted; please try <code>/batch18</code> again in a moment.",
+            "No files were accepted; please try <code>/batch18</code> again in a moment."
+            f"{reason_line}",
             parse_mode='HTML',
         )
         return
