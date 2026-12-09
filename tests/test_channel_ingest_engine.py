@@ -757,6 +757,225 @@ class TestChannelIngestRuntimeFencing(unittest.TestCase):
         self.assertEqual(c3["terminal"], [(21, "completed")])
         self.assertEqual(c3["release_post"], 1)
 
+    def test_main_db_unavailable_falls_back_to_backup_db_and_checkpoints_copy(self):
+        import asyncio
+        import json
+
+        main_db = -1001111111111
+        backup_db = -1002222222222
+        copy_attempts = []
+        checkpoints = []
+        committed_args = []
+        terminals = []
+
+        class _BotFallback:
+            async def copy_message(self, chat_id, from_chat_id, message_id):
+                copy_attempts.append(chat_id)
+                if chat_id == main_db:
+                    raise RuntimeError("Bad Request: chat not found")
+                return types.SimpleNamespace(message_id=707)
+
+        class _Repo:
+            def renew_lease(self, *a, **kw):
+                return True
+
+            def checkpoint_item(self, item_id, token, **fields):
+                checkpoints.append((item_id, dict(fields)))
+                return True
+
+            def acquire_post_lock(self, *a, **kw):
+                return "post_tok"
+
+            def release_post_lock(self, *a, **kw):
+                pass
+
+            def mark_item_retry_or_dlq(self, *a, **kw):
+                raise AssertionError(f"Should fallback to Backup DB instead of retrying: {kw}")
+
+            def mark_item_terminal(self, item_id, token, state, **kw):
+                terminals.append((item_id, state, kw.get("storage_map")))
+                return True
+
+            def release_group_lease(self, *a, **kw):
+                pass
+
+        def _commit_spy(*args):
+            committed_args.append(args)
+            return (9001, 0)
+
+        ns = self._load_main_ingest_runtime({
+            "get_storage_channels": lambda: [main_db, backup_db],
+            "_commit_batch_file": _commit_spy,
+        })
+        app = types.SimpleNamespace(bot=_BotFallback())
+        claimed = {
+            "mode": "normal",
+            "group_key": "pushpa2::2024",
+            "lock_key": "group:normal:pushpa2::2024",
+            "lease_token": "tok_fb",
+            "items": [{
+                "id": 31,
+                "mode": "normal",
+                "inbox_chat_id": -1009999999999,
+                "inbox_message_id": 44,
+                "media_type": "document",
+                "file_unique_id": "uid_31",
+                "file_id": "fid_31",
+                "file_name": "Pushpa.2.2024.1080p.mkv",
+                "file_size": 1000000,
+                "caption": "",
+                "forward_title": "",
+                "detected_title": "Pushpa 2",
+                "detected_year": "2024",
+                "stage": "metadata_resolved",
+                "attempts": 1,
+                "max_attempts": 6,
+                "movie_id": 88,
+                "movie_file_id": None,
+                "storage_map": {},
+            }],
+        }
+
+        processed, failed = asyncio.run(
+            ns["_process_channel_ingest_group"](app, _Repo(), "worker_fb", claimed, lease_seconds=180)
+        )
+        self.assertEqual((processed, failed), (1, 0))
+        self.assertEqual(copy_attempts, [main_db, backup_db])
+        # Successful Backup DB copy must be checkpointed immediately
+        storage_cps = [f["storage_map"] for _, f in checkpoints if "storage_map" in f]
+        self.assertIn({str(backup_db): 707}, storage_cps)
+        # Committed main_url must point to the healthy Backup DB channel, NOT the failed Main DB
+        self.assertEqual(len(committed_args), 1)
+        self.assertEqual(committed_args[0][3], "https://t.me/c/2222222222/707")
+        self.assertEqual(json.loads(committed_args[0][4]), {str(backup_db): 707})
+        self.assertEqual(terminals[0][1], "completed")
+
+    def test_backup_temporarily_unavailable_checkpoints_main_and_never_repeats_main_copy(self):
+        import asyncio
+        import json
+
+        main_db = -1001111111111
+        backup_db = -1002222222222
+        persisted_storage_map = {}
+        committed_args = []
+        retries = []
+        terminals = []
+
+        ns = self._load_main_ingest_runtime({
+            "get_storage_channels": lambda: [main_db, backup_db],
+            "_commit_batch_file": lambda *args: (committed_args.append(args), (9002, 0))[1],
+        })
+        RetryAfterCls = ns["RetryAfter"]
+
+        class _StatefulRepo:
+            def renew_lease(self, *a, **kw):
+                return True
+
+            def checkpoint_item(self, item_id, token, **fields):
+                if "storage_map" in fields and fields["storage_map"] is not None:
+                    persisted_storage_map.clear()
+                    persisted_storage_map.update(fields["storage_map"])
+                return True
+
+            def acquire_post_lock(self, *a, **kw):
+                return "post_tok"
+
+            def release_post_lock(self, *a, **kw):
+                pass
+
+            def mark_item_retry_or_dlq(self, item_id, token, **kw):
+                retries.append(kw)
+                return "retry_wait"
+
+            def mark_item_terminal(self, item_id, token, state, **kw):
+                terminals.append((item_id, state))
+                return True
+
+            def release_group_lease(self, *a, **kw):
+                pass
+
+        # Attempt 1: Main DB succeeds (505), Backup DB temporarily fails (RetryAfter)
+        pass1_copies = []
+
+        class _BotPass1:
+            async def copy_message(self, chat_id, from_chat_id, message_id):
+                pass1_copies.append(chat_id)
+                if chat_id == main_db:
+                    return types.SimpleNamespace(message_id=505)
+                raise RetryAfterCls(25)
+
+        def _make_claimed(attempts):
+            return {
+                "mode": "normal",
+                "group_key": "pushpa2::2024",
+                "lock_key": "group:normal:pushpa2::2024",
+                "lease_token": f"tok_{attempts}",
+                "items": [{
+                    "id": 32,
+                    "mode": "normal",
+                    "inbox_chat_id": -1009999999999,
+                    "inbox_message_id": 45,
+                    "media_type": "document",
+                    "file_unique_id": "uid_32",
+                    "file_id": "fid_32",
+                    "file_name": "Pushpa.2.2024.1080p.mkv",
+                    "file_size": 1000000,
+                    "caption": "",
+                    "forward_title": "",
+                    "detected_title": "Pushpa 2",
+                    "detected_year": "2024",
+                    "stage": "storage_copying",
+                    "attempts": attempts,
+                    "max_attempts": 6,
+                    "movie_id": 88,
+                    "movie_file_id": None,
+                    "storage_map": dict(persisted_storage_map),
+                }],
+            }
+
+        p1, f1 = asyncio.run(
+            ns["_process_channel_ingest_group"](
+                types.SimpleNamespace(bot=_BotPass1()), _StatefulRepo(), "w1", _make_claimed(1), lease_seconds=180
+            )
+        )
+        self.assertEqual((p1, f1), (0, 1))
+        self.assertEqual(pass1_copies, [main_db, backup_db])
+        self.assertEqual(persisted_storage_map, {str(main_db): 505})
+        self.assertEqual(len(retries), 1)
+        self.assertEqual(retries[0]["stage"], "storage_copying")
+        self.assertEqual(committed_args, [])
+
+        # Attempt 2: Backup DB recovers -> ONLY Backup DB is copied; Main DB copy is NEVER repeated!
+        pass2_copies = []
+
+        class _BotPass2:
+            async def copy_message(self, chat_id, from_chat_id, message_id):
+                pass2_copies.append(chat_id)
+                if chat_id == main_db:
+                    raise AssertionError("Main DB copy MUST NOT be repeated after checkpoint!")
+                return types.SimpleNamespace(message_id=606)
+
+        p2, f2 = asyncio.run(
+            ns["_process_channel_ingest_group"](
+                types.SimpleNamespace(bot=_BotPass2()), _StatefulRepo(), "w2", _make_claimed(2), lease_seconds=180
+            )
+        )
+        self.assertEqual((p2, f2), (1, 0))
+        self.assertEqual(pass2_copies, [backup_db])
+        self.assertEqual(persisted_storage_map, {str(main_db): 505, str(backup_db): 606})
+        self.assertEqual(committed_args[0][3], "https://t.me/c/1111111111/505")
+        self.assertEqual(json.loads(committed_args[0][4]), {str(main_db): 505, str(backup_db): 606})
+        self.assertEqual(terminals, [(32, "completed")])
+
+    def test_migration_25_adds_storage_map_to_batch18_job_items(self):
+        versions = [v for v, _ in db_migrations.MIGRATIONS]
+        self.assertIn(25, versions)
+        cur = _ScriptedCursor(responses=[("batch18_job_items",)])
+        conn = _ScriptedConn(cur)
+        db_migrations._migration_25(conn)
+        sql_blob = "\n".join(sql for sql, _ in cur.queries)
+        self.assertIn("ADD COLUMN IF NOT EXISTS storage_map JSONB", sql_blob)
+
 
 if __name__ == "__main__":
     unittest.main()

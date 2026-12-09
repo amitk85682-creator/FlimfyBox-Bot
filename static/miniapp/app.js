@@ -61,7 +61,7 @@ const tg = window.Telegram?.WebApp || {
         let activeMovie = null;
         let activeDetailsMovieId = null;
         const movieDetailsCache = new Map();
-        const movieDetailsCacheTtlMs = 5000;
+        const movieDetailsCacheTtlMs = 30000;
         let savedMovieIds = new Set();
         let myListToggleInFlight = false;
         let myListRequestId = 0;
@@ -3394,7 +3394,7 @@ document.addEventListener('keydown', (e) => {
                             fetchWithTimeout(
                                 `/api/tmdb/${mediaType}/${encodeURIComponent(rawTmdbId)}/details`,
                                 { signal: detailsController.signal },
-                                7000,
+                                12000,
                             )
                                 .then(res => res.json().then(data => ({ ok: res.ok, data })))
                                 .then(({ ok, data }) => {
@@ -3420,10 +3420,9 @@ document.addEventListener('keydown', (e) => {
                 ? cachedDetailsEntry.movie
                 : null;
             if (!cachedDetails && cachedDetailsEntry) movieDetailsCache.delete(String(id));
-            const detailsRequest = cachedDetails
-                ? Promise.resolve({ status: 'success', movie: cachedDetails })
-                : fetchWithTimeout(`/api/movie/${id}`, { signal: detailsController.signal }, 7000)
-                .then(async res => {
+            const fetchLocalMovieDetails = async (attempt = 0) => {
+                try {
+                    const res = await fetchWithTimeout(`/api/movie/${id}`, { signal: detailsController.signal }, 14000);
                     let data;
                     try {
                         data = await res.json();
@@ -3431,10 +3430,24 @@ document.addEventListener('keydown', (e) => {
                         throw new Error('Details are temporarily unavailable.');
                     }
                     if (!res.ok || data.status !== 'success') {
-                        throw new Error(data.message || 'Details are temporarily unavailable.');
+                        const err = new Error(data.message || 'Details are temporarily unavailable.');
+                        err.retryable = res.status >= 500;
+                        throw err;
                     }
                     return data;
-                });
+                } catch (err) {
+                    if (attempt === 0 && !isAbortError(err) && !detailsController.signal.aborted) {
+                        const isTimeoutOrServer = err?.retryable || /taking too long|failed to fetch|network/i.test(String(err?.message || ''));
+                        if (isTimeoutOrServer) {
+                            return fetchLocalMovieDetails(1);
+                        }
+                    }
+                    throw err;
+                }
+            };
+            const detailsRequest = cachedDetails
+                ? Promise.resolve({ status: 'success', movie: cachedDetails })
+                : fetchLocalMovieDetails();
 
             let detailEnhancementsStarted = false;
             const startDetailEnhancements = () => {
@@ -3541,7 +3554,7 @@ document.addEventListener('keydown', (e) => {
                 .catch(error => {
                     if (requestId !== detailsRequestId || String(activeMovie?.id) !== String(id)) return;
                     if (isAbortError(error)) return;
-                    console.error('Details load failed:', error);
+                    console.warn('Details load failed:', error);
                     startDetailEnhancements();
                     const knownDescription = String(movie.description || '').trim();
                     detailsDescription.innerText = knownDescription && knownDescription !== 'No description available.'

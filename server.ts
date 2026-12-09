@@ -964,6 +964,8 @@ app.get('/api/movies', async (req: Request, res: Response, next: NextFunction) =
   }
 });
 
+const movieDetailInFlight = new Map<number, Promise<CatalogMovie | null>>();
+
 app.get('/api/movie/:movieId', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const movieId = Number(req.params.movieId);
@@ -972,9 +974,24 @@ app.get('/api/movie/:movieId', async (req: Request, res: Response, next: NextFun
       return;
     }
     if (isDatabaseActive()) {
-      const dbMovie = await fetchCatalogMovieFromDb(movieId);
+      const cacheKey = `db-movie-detail:v1:${movieId}`;
+      const cachedDetail = getCached<Record<string, unknown>>(cacheKey);
+      if (cachedDetail) {
+        sendApiSuccess(res, { movie: cachedDetail, data_mode: 'production' });
+        return;
+      }
+      let pending = movieDetailInFlight.get(movieId);
+      if (!pending) {
+        pending = fetchCatalogMovieFromDb(movieId).finally(() => {
+          movieDetailInFlight.delete(movieId);
+        });
+        movieDetailInFlight.set(movieId, pending);
+      }
+      const dbMovie = await pending;
       if (dbMovie) {
-        sendApiSuccess(res, { movie: serializeMovieDetail(dbMovie), data_mode: 'production' });
+        const serialized = serializeMovieDetail(dbMovie);
+        setCached(cacheKey, serialized, 15_000);
+        sendApiSuccess(res, { movie: serialized, data_mode: 'production' });
         return;
       }
     }

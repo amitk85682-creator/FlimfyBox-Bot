@@ -952,6 +952,18 @@ def _migration_24(conn):
             cur.execute(statement)
 
 
+def _migration_25(conn):
+    """Add durable storage_map JSONB checkpoint column to batch18_job_items."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT to_regclass('public.batch18_job_items')")
+        row = cur.fetchone()
+        if row and row[0] is not None:
+            cur.execute("""
+                ALTER TABLE batch18_job_items
+                ADD COLUMN IF NOT EXISTS storage_map JSONB NOT NULL DEFAULT '{}'::jsonb
+            """)
+
+
 MIGRATIONS: Tuple[Migration, ...] = (
     (1, _migration_1),
     (2, _migration_2),
@@ -977,6 +989,7 @@ MIGRATIONS: Tuple[Migration, ...] = (
     (22, _migration_22),
     (23, _migration_23),
     (24, _migration_24),
+    (25, _migration_25),
 )
 
 

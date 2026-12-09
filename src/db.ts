@@ -37,16 +37,17 @@ export function initDatabasePool(): Pool | null {
 
   pool = new Pool({
     connectionString,
-    max: Number(process.env.NODE_DB_POOL_MAX || '5'),
-    idleTimeoutMillis: 20_000,
-    connectionTimeoutMillis: 6_000,
+    max: Number(process.env.NODE_DB_POOL_MAX || '10'),
+    idleTimeoutMillis: 60_000,
+    connectionTimeoutMillis: 8_000,
+    query_timeout: 8_000,
+    keepAlive: true,
     ssl: requiresSsl ? { rejectUnauthorized: false } : undefined,
   });
 
   pool.on('error', (err) => {
-    dbConnected = false;
     lastDbError = err.message;
-    logEvent('error', 'db_pool_error', { error: err });
+    logEvent('warn', 'db_pool_idle_client_error', { error: err });
   });
 
   return pool;
@@ -208,29 +209,58 @@ function mapMovieRowToCatalogMovie(
 
 export async function fetchCatalogMovieFromDb(movieId: number): Promise<CatalogMovie | null> {
   if (!isDatabaseActive() || !pool) return null;
-  const res = await pool.query(
-    `SELECT id, tmdb_id, imdb_id, title, year, poster_url, backdrop_poster_url,
-            rating, genre, category, language, content_type, description,
-            "cast" AS cast_list, trailer_key, seasons_data, created_at,
-            is_unreleased
-     FROM movies WHERE id = $1 LIMIT 1`,
-    [movieId],
-  );
-  if (res.rowCount === 0) return null;
-  const row = res.rows[0] as Record<string, unknown>;
-  const filesRes = await pool.query(
-    `SELECT id, quality, file_size, extra_info
-     FROM movie_files WHERE movie_id = $1 ORDER BY id ASC`,
-    [movieId],
-  );
-  const files: MovieFile[] = filesRes.rows.map((f: Record<string, unknown>) => ({
-    id: Number(f.id),
-    quality: String(f.quality || 'HD'),
-    size: String(f.file_size || ''),
-    extra_info: String(f.extra_info || ''),
-  }));
+  const sql = `
+    SELECT m.id, m.tmdb_id, m.imdb_id, m.title, m.year, m.poster_url, m.backdrop_poster_url,
+           m.rating, m.genre, m.category, m.language, m.content_type, m.description,
+           m."cast" AS cast_list, m.trailer_key, m.seasons_data, m.created_at,
+           m.is_unreleased,
+           (COALESCE(NULLIF(m.url, ''), NULLIF(m.file_id, '')) IS NOT NULL) AS has_root_file,
+           COALESCE(
+             (
+               SELECT json_agg(
+                 json_build_object(
+                   'id', mf.id,
+                   'quality', COALESCE(mf.quality, 'HD'),
+                   'file_size', COALESCE(mf.file_size, ''),
+                   'extra_info', COALESCE(mf.extra_info, '')
+                 )
+                 ORDER BY mf.id ASC
+               )
+               FROM movie_files mf
+               WHERE mf.movie_id = m.id
+                 AND (NULLIF(mf.url, '') IS NOT NULL OR NULLIF(mf.file_id, '') IS NOT NULL)
+             ),
+             '[]'::json
+           ) AS files_json
+    FROM movies m
+    WHERE m.id = $1
+    LIMIT 1
+  `;
 
-  return mapMovieRowToCatalogMovie(row, files, files.length > 0);
+  let lastErr: unknown = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const res = await pool.query(sql, [movieId]);
+      if (res.rowCount === 0) return null;
+      const row = res.rows[0] as Record<string, unknown>;
+      const rawFiles = Array.isArray(row.files_json) ? (row.files_json as Array<Record<string, unknown>>) : [];
+      const files: MovieFile[] = rawFiles.map((f) => ({
+        id: Number(f.id),
+        quality: String(f.quality || 'HD'),
+        size: String(f.file_size || ''),
+        extra_info: String(f.extra_info || ''),
+      }));
+      const isAvailable = Boolean(row.has_root_file) || files.length > 0;
+      return mapMovieRowToCatalogMovie(row, files, isAvailable);
+    } catch (err) {
+      lastErr = err;
+      if (attempt === 0) {
+        logEvent('warn', 'db_movie_detail_retry', { movie_id: movieId, error: err });
+        continue;
+      }
+    }
+  }
+  throw lastErr;
 }
 
 export async function fetchCatalogPageFromDb(options: {

@@ -427,6 +427,172 @@ class TestBatchRetryExecution(unittest.TestCase):
 
         asyncio.run(_run())
 
+    def test_pm_save_file_main_db_timeout_falls_back_to_backup_and_never_repeats_main_copy(self):
+        import json
+        from datetime import datetime, timedelta, timezone
+
+        source = MAIN_PY.read_text(encoding="utf-8")
+        tree = ast.parse(source, filename=str(MAIN_PY))
+        pm_nodes = [
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name in {"_pm_save_file", "_pm_save_file_locked"}
+        ]
+        self.assertEqual(len(pm_nodes), 2)
+
+        class _TimedOut(Exception):
+            pass
+
+        _TimedOut.__name__ = "TimedOut"
+
+        class _RetryAfter(Exception):
+            def __init__(self, retry_after=30):
+                super().__init__(f"FloodWait {retry_after}")
+                self.retry_after = retry_after
+
+        main_db = -1001111111111
+        backup_db = -1002222222222
+        saved_checkpoints = []
+        persisted_storage_map = {}
+        committed = []
+
+        async def _run_async(fn, *args, **kwargs):
+            return fn(*args, **kwargs)
+
+        async def _fallback_extract(_text):
+            return {"language": "Hindi", "extra_info": ""}
+
+        def _update_item(item_id, **fields):
+            saved_checkpoints.append((item_id, dict(fields)))
+            if "storage_map" in fields and fields["storage_map"] is not None:
+                persisted_storage_map.clear()
+                persisted_storage_map.update(fields["storage_map"])
+
+        def _fetch_item(item_id):
+            row = list(_make_item_row(item_id, movie_id=42))
+            row[11] = {"reviewed_movie_id": 42}
+            row[17] = dict(persisted_storage_map)
+            return tuple(row)
+
+        def _commit_spy(*args):
+            committed.append(args)
+            return (777, 0)
+
+        ns = {
+            "asyncio": asyncio,
+            "json": json,
+            "logger": logging.getLogger("test_pm_save_file"),
+            "datetime": datetime,
+            "timedelta": timedelta,
+            "timezone": timezone,
+            "RetryAfter": _RetryAfter,
+            "_FILE_SAVE_LOCKS": {},
+            "_FILE_SAVE_LOCKS_GUARD": asyncio.Lock(),
+            "BATCH_SESSION": {"active": False, "movie_id": 42, "movie_title": "Test", "language": "Hindi"},
+            "get_db_connection": lambda: None,
+            "close_db_connection": lambda c: None,
+            "run_async": _run_async,
+            "_batch_item_update": _update_item,
+            "_batch_item_fetch": _fetch_item,
+            "get_readable_file_size": lambda sz: "1.0 GB",
+            "fallback_extraction": _fallback_extract,
+            "strip_caption_junk": lambda s: s,
+            "generate_quality_label": lambda text, sz, lang: "1080p WEB-DL",
+            "_merge_quality_labels": lambda a, b: a or b or "1080p",
+            "_merge_csv_values": lambda a, b: a or b or "Hindi",
+            "_merge_extra_info": lambda a, b: a or b or "",
+            "_precheck_batch_file": lambda *a, **kw: (None, False, None),
+            "get_storage_channels": lambda: [main_db, backup_db],
+            "_commit_batch_file": _commit_spy,
+        }
+        exec(compile(ast.Module(body=pm_nodes, type_ignores=[]), str(MAIN_PY), "exec"), ns)
+
+        def _make_message(copy_fn):
+            doc = types.SimpleNamespace(
+                file_name="Test.2026.1080p.mkv",
+                file_size=1024 * 1024,
+                file_id="fid_1",
+                file_unique_id="uid_1",
+                thumbnail=None,
+                thumb=None,
+            )
+
+            class _Msg:
+                document = doc
+                video = None
+                caption = ""
+                text = None
+
+                async def copy(self, chat_id):
+                    return await copy_fn(chat_id)
+
+            return _Msg()
+
+        async def _run():
+            # Scenario 1: Main DB TimedOut -> automatically falls back to Backup DB & checkpoints
+            calls_1 = []
+
+            async def _copy_main_timeout(chat_id):
+                calls_1.append(chat_id)
+                if chat_id == main_db:
+                    raise _TimedOut("main db unreachable")
+                return types.SimpleNamespace(message_id=808)
+
+            label = await ns["_pm_save_file"](
+                _make_message(_copy_main_timeout),
+                types.SimpleNamespace(),
+                batch_item_id=101,
+                batch_state={"movie_id": 42, "movie_title": "Test", "language": "Hindi", "file_count": 0},
+            )
+            self.assertEqual(label, "1080p WEB-DL")
+            self.assertEqual(calls_1, [main_db, backup_db])
+            self.assertEqual(persisted_storage_map, {str(backup_db): 808})
+            self.assertEqual(committed[0][3], "https://t.me/c/2222222222/808")
+
+            # Scenario 2: Main DB succeeds (505), Backup DB hits RetryAfter -> deferred with Main DB checkpointed;
+            # on retry, Main DB is NEVER copied again and ONLY Backup DB is copied!
+            persisted_storage_map.clear()
+            committed.clear()
+            calls_2a = []
+
+            async def _copy_backup_flood(chat_id):
+                calls_2a.append(chat_id)
+                if chat_id == main_db:
+                    return types.SimpleNamespace(message_id=505)
+                raise _RetryAfter(30)
+
+            res_a = await ns["_pm_save_file"](
+                _make_message(_copy_backup_flood),
+                types.SimpleNamespace(),
+                batch_item_id=102,
+                batch_state={"movie_id": 42, "movie_title": "Test", "language": "Hindi", "file_count": 0},
+            )
+            self.assertIsNone(res_a)
+            self.assertEqual(calls_2a, [main_db, backup_db])
+            self.assertEqual(persisted_storage_map, {str(main_db): 505})
+            self.assertEqual(committed, [])
+
+            calls_2b = []
+
+            async def _copy_retry_backup_only(chat_id):
+                calls_2b.append(chat_id)
+                if chat_id == main_db:
+                    raise AssertionError("Main DB copy MUST NOT repeat on retry!")
+                return types.SimpleNamespace(message_id=606)
+
+            res_b = await ns["_pm_save_file"](
+                _make_message(_copy_retry_backup_only),
+                types.SimpleNamespace(),
+                batch_item_id=102,
+                batch_state={"movie_id": 42, "movie_title": "Test", "language": "Hindi", "file_count": 0},
+            )
+            self.assertEqual(res_b, "1080p WEB-DL")
+            self.assertEqual(calls_2b, [backup_db])
+            self.assertEqual(persisted_storage_map, {str(main_db): 505, str(backup_db): 606})
+            self.assertEqual(committed[0][3], "https://t.me/c/1111111111/505")
+
+        asyncio.run(_run())
+
 
 if __name__ == "__main__":
     unittest.main()
