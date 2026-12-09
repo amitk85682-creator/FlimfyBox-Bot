@@ -13371,10 +13371,54 @@ async def _pm_save_file_locked(
         )
         return None
 
+    def _is_perm_storage_err(exc_obj) -> bool:
+        cls_name = type(exc_obj).__name__
+        if cls_name in ("Forbidden", "ChatNotFound", "ChatMigrated", "Unauthorized"):
+            return True
+        msg = str(exc_obj or "").lower()
+        return any(
+            tok in msg
+            for tok in (
+                "chat not found",
+                "not enough rights",
+                "have no rights",
+                "chat_write_forbidden",
+                "channel_private",
+                "bot was kicked",
+                "bot is not a member",
+                "forbidden",
+                "peer_id_invalid",
+                "chat_admin_required",
+                "invalid chat",
+            )
+        )
+
+    def _is_ambiguous_storage_err(exc_obj) -> bool:
+        return (
+            isinstance(exc_obj, (TimeoutError, asyncio.TimeoutError))
+            or type(exc_obj).__name__ in ("TimedOut", "NetworkError", "TimeoutError")
+        )
+
+    def _is_known_transient_storage_err(exc_obj) -> bool:
+        return (
+            isinstance(exc_obj, ConnectionError)
+            or type(exc_obj).__name__ in (
+                "RetryAfter",
+                "ConnectionError",
+                "ConnectionResetError",
+                "ConnectionRefusedError",
+                "ConnectionAbortedError",
+                "BrokenPipeError",
+            )
+        )
+
     backup_map = dict(storage_map)
     uncertain_chat = None
     retry_after_secs = None
     backup_retry_after_secs = None
+    backup_known_transient_exc = None
+    backup_permanent_errors = []
+    primary_failure_exc = None
     primary_channel = channels[0] if channels else None
     for chat_id in channels:
         if str(chat_id) in backup_map:
@@ -13384,17 +13428,12 @@ async def _pm_save_file_locked(
             storage_pending_chat=chat_id,
             error_class=None, error_detail=None,
         )
+        sent = None
         try:
             sent = await asyncio.wait_for(
                 message.copy(chat_id=chat_id),
                 timeout=35,
             )
-            backup_map[str(chat_id)] = sent.message_id
-            await checkpoint(
-                stage="storage_copying", storage_map=backup_map,
-                storage_pending_chat=None, retry_after_at=None,
-            )
-            await asyncio.sleep(0.3)
         except RetryAfter as exc:
             delay_value = exc.retry_after
             if isinstance(delay_value, timedelta):
@@ -13407,23 +13446,21 @@ async def _pm_save_file_locked(
                         message.copy(chat_id=chat_id),
                         timeout=35,
                     )
-                    backup_map[str(chat_id)] = sent.message_id
-                    await checkpoint(
-                        stage="storage_copying", storage_map=backup_map,
-                        storage_pending_chat=None, retry_after_at=None,
-                    )
-                    continue
                 except RetryAfter as retry_exc:
                     retry_delay = retry_exc.retry_after
                     if isinstance(retry_delay, timedelta):
                         retry_delay = retry_delay.total_seconds()
                     delay_f = max(0.0, float(retry_delay))
                     retry_after_secs = delay_f if retry_after_secs is None else min(retry_after_secs, delay_f)
-                    if chat_id != primary_channel:
+                    if chat_id == primary_channel:
+                        primary_failure_exc = retry_exc
+                    else:
                         backup_retry_after_secs = delay_f if backup_retry_after_secs is None else min(backup_retry_after_secs, delay_f)
+                        if backup_known_transient_exc is None:
+                            backup_known_transient_exc = retry_exc
                     await checkpoint(
                         stage="storage_copying", storage_map=backup_map,
-                        storage_pending_chat=None,
+                        storage_pending_chat=uncertain_chat,
                         error_class="RetryAfter",
                         error_detail=f"Telegram requested a delayed storage retry for {chat_id}",
                     )
@@ -13434,11 +13471,17 @@ async def _pm_save_file_locked(
                         chat_id,
                         type(retry_exc).__name__,
                     )
-                    if type(retry_exc).__name__ in (
-                        "TimedOut", "NetworkError", "TimeoutError"
-                    ):
-                        if uncertain_chat is None:
+                    if _is_ambiguous_storage_err(retry_exc):
+                        if uncertain_chat is None or chat_id != primary_channel:
                             uncertain_chat = chat_id
+                    elif chat_id != primary_channel:
+                        if _is_perm_storage_err(retry_exc):
+                            backup_permanent_errors.append((chat_id, retry_exc))
+                        elif _is_known_transient_storage_err(retry_exc):
+                            if backup_known_transient_exc is None:
+                                backup_known_transient_exc = retry_exc
+                    if chat_id == primary_channel:
+                        primary_failure_exc = retry_exc
                     await checkpoint(
                         stage="storage_copying",
                         storage_map=backup_map, storage_pending_chat=uncertain_chat,
@@ -13446,38 +13489,60 @@ async def _pm_save_file_locked(
                         error_detail=f"Telegram storage copy failed for {chat_id} after retry",
                     )
                     continue
-            retry_after_secs = retry_after if retry_after_secs is None else min(retry_after_secs, retry_after)
-            if chat_id != primary_channel:
-                backup_retry_after_secs = retry_after if backup_retry_after_secs is None else min(backup_retry_after_secs, retry_after)
-            await checkpoint(
-                stage="storage_copying", storage_map=backup_map,
-                storage_pending_chat=None,
-                error_class="RetryAfter",
-                error_detail=f"Telegram requested a delayed storage retry for {chat_id}",
-            )
-            continue
+            else:
+                retry_after_secs = retry_after if retry_after_secs is None else min(retry_after_secs, retry_after)
+                if chat_id == primary_channel:
+                    primary_failure_exc = exc
+                else:
+                    backup_retry_after_secs = retry_after if backup_retry_after_secs is None else min(backup_retry_after_secs, retry_after)
+                    if backup_known_transient_exc is None:
+                        backup_known_transient_exc = exc
+                await checkpoint(
+                    stage="storage_copying", storage_map=backup_map,
+                    storage_pending_chat=uncertain_chat,
+                    error_class="RetryAfter",
+                    error_detail=f"Telegram requested a delayed storage retry for {chat_id}",
+                )
+                continue
         except Exception as exc:
             logger.error(
                 "_pm_save_file upload failed for chat=%s (%s); continuing fallback channels",
                 chat_id,
                 type(exc).__name__,
             )
-            if type(exc).__name__ in (
-                "TimedOut", "NetworkError", "TimeoutError"
-            ):
-                if uncertain_chat is None:
+            if _is_ambiguous_storage_err(exc):
+                if uncertain_chat is None or chat_id != primary_channel:
                     uncertain_chat = chat_id
+            elif chat_id != primary_channel:
+                if _is_perm_storage_err(exc):
+                    backup_permanent_errors.append((chat_id, exc))
+                elif _is_known_transient_storage_err(exc):
+                    if backup_known_transient_exc is None:
+                        backup_known_transient_exc = exc
+            if chat_id == primary_channel:
+                primary_failure_exc = exc
             await checkpoint(
                 stage="storage_copying",
                 storage_map=backup_map, storage_pending_chat=uncertain_chat,
                 error_class=type(exc).__name__,
                 error_detail=f"Telegram storage copy failed for {chat_id}",
             )
+            continue
+
+        if sent is not None:
+            backup_map[str(chat_id)] = sent.message_id
+            # Checkpoint OUTSIDE Telegram copy try/except so any DB checkpoint
+            # failure propagates immediately and stops/defers safely.
+            await checkpoint(
+                stage="storage_copying", storage_map=backup_map,
+                storage_pending_chat=uncertain_chat, retry_after_at=None,
+            )
+            await asyncio.sleep(0.3)
 
     if not backup_map:
         logger.error("_pm_save_file: All uploads failed")
         if batch_item_id:
-            if retry_after_secs is not None:
+            if retry_after_secs is not None and uncertain_chat is None:
                 await checkpoint(
                     state="failed", stage="storage_copying",
                     storage_map=backup_map, storage_pending_chat=None,
@@ -13505,30 +13570,84 @@ async def _pm_save_file_locked(
                 )
         return None
 
-    # If primary succeeded and a backup channel hit RetryAfter, defer retry while preserving
-    # the checkpointed primary copy in storage_map so Main DB is never repeated on retry.
+    # After confirmed Main DB success:
+    # 1) Ambiguous Backup DB outcome (TimedOut/NetworkError): preserve duplicate protection
+    #    via storage_pending_chat and require an explicit recoverable/manual-review status
+    #    instead of silently marking full two-channel replication as succeeded.
     if (
         batch_item_id
         and primary_channel is not None
         and str(primary_channel) in backup_map
-        and backup_retry_after_secs is not None
+        and uncertain_chat is not None
+        and uncertain_chat != primary_channel
     ):
         await checkpoint(
-            state="failed", stage="storage_copying",
-            storage_map=backup_map, storage_pending_chat=None,
-            error_class="RetryAfter",
-            error_detail="Main DB copy checkpointed; waiting to retry Backup DB copy",
-            retry_after_at=datetime.now(timezone.utc)
-            + timedelta(seconds=backup_retry_after_secs),
+            state="unrecoverable",
+            stage="storage_copying",
+            storage_map=backup_map,
+            storage_pending_chat=uncertain_chat,
+            retry_after_at=None,
+            error_class="PartialStorageCopyOutcomeUnknown",
+            error_detail=(
+                f"Main DB copy checkpointed; Backup DB ({uncertain_chat}) copy outcome "
+                "is unknown (ambiguous timeout/network error) — verify before retrying backup"
+            ),
         )
         return None
 
+    # 2) Known non-delivery transient Backup DB error (RetryAfter / ConnectionError):
+    #    defer retry while preserving checkpointed Main DB copy so Main DB is NEVER repeated.
+    if (
+        batch_item_id
+        and primary_channel is not None
+        and str(primary_channel) in backup_map
+        and (backup_retry_after_secs is not None or backup_known_transient_exc is not None)
+    ):
+        transient_cls = (
+            type(backup_known_transient_exc).__name__
+            if backup_known_transient_exc is not None
+            else "RetryAfter"
+        )
+        retry_at = (
+            datetime.now(timezone.utc) + timedelta(seconds=backup_retry_after_secs)
+            if backup_retry_after_secs is not None
+            else None
+        )
+        await checkpoint(
+            state="failed", stage="storage_copying",
+            storage_map=backup_map, storage_pending_chat=None,
+            error_class=transient_cls,
+            error_detail=f"Main DB copy checkpointed; waiting to retry Backup DB copy ({transient_cls})",
+            retry_after_at=retry_at,
+        )
+        return None
+
+    final_error_class = None
+    final_error_detail = None
     if uncertain_chat is not None:
+        final_error_class = "PartialStorageCopyOutcomeUnknown"
+        final_error_detail = (
+            f"Saved via fallback storage, but channel {uncertain_chat} response was uncertain"
+        )
         await checkpoint(
             stage="storage_copying", storage_map=backup_map,
             storage_pending_chat=uncertain_chat,
-            error_class="PartialStorageCopyOutcomeUnknown",
-            error_detail="A storage channel copy timed out after another copy succeeded",
+            error_class=final_error_class,
+            error_detail=final_error_detail,
+        )
+    elif backup_permanent_errors:
+        perm_chat, perm_exc = backup_permanent_errors[0]
+        final_error_class = "BackupChannelPermanentError"
+        final_error_detail = (
+            f"Saved on Main DB only; permanent backup failure on {perm_chat} "
+            f"({type(perm_exc).__name__}): {str(perm_exc)[:180]}"
+        )
+        logger.error("_pm_save_file permanent backup failure: %s", final_error_detail)
+    elif primary_channel is not None and str(primary_channel) not in backup_map:
+        p_cls = type(primary_failure_exc).__name__ if primary_failure_exc is not None else "Unavailable"
+        final_error_class = "PrimaryStorageUnavailable"
+        final_error_detail = (
+            f"Saved on Backup DB because Main DB ({primary_channel}) failed ({p_cls})"
         )
 
     main_channel_id = next((cid for cid in channels if str(cid) in backup_map), None)
@@ -13544,43 +13663,6 @@ async def _pm_save_file_locked(
             _commit_batch_file, movie_id, label, file_size_str, main_url,
             json.dumps(backup_map), f_lang, f_extra, file_unique_id, file_id,
         )
-        session_state['file_count'] = session_state.get('file_count', 0) + 1
-        await checkpoint(
-            state="processing", stage="file_db_committed",
-            movie_id=movie_id, movie_file_id=movie_file_id,
-            storage_map=backup_map, storage_pending_chat=uncertain_chat,
-            error_class=(
-                "PartialStorageCopyOutcomeUnknown"
-                if uncertain_chat is not None else None
-            ),
-            error_detail=(
-                "At least one storage copy succeeded; another channel outcome is unknown"
-                if uncertain_chat is not None else None
-            ),
-        )
-        logger.info(
-            "_pm_save_file saved: %s — %s [%s]",
-            session_state.get('movie_title'), label, file_size_str,
-        )
-
-        if deleted:
-            session_state['file_count'] = max(0, session_state.get('file_count', 0) - deleted)
-
-        await checkpoint(
-            state="succeeded", stage="completed",
-            movie_id=movie_id, movie_file_id=movie_file_id,
-            storage_map=backup_map, storage_pending_chat=uncertain_chat,
-            retry_after_at=None,
-            error_class=(
-                "PartialStorageCopyOutcomeUnknown"
-                if uncertain_chat is not None else None
-            ),
-            error_detail=(
-                "The file was saved, but one storage channel response was uncertain"
-                if uncertain_chat is not None else None
-            ),
-        )
-        return label
     except Exception as exc:
         logger.error("_pm_save_file DB error (%s)", type(exc).__name__)
         await checkpoint(
@@ -13594,6 +13676,32 @@ async def _pm_save_file_locked(
             ),
         )
         return None
+
+    session_state['file_count'] = session_state.get('file_count', 0) + 1
+    await checkpoint(
+        state="processing", stage="file_db_committed",
+        movie_id=movie_id, movie_file_id=movie_file_id,
+        storage_map=backup_map, storage_pending_chat=uncertain_chat,
+        error_class=final_error_class,
+        error_detail=final_error_detail,
+    )
+    logger.info(
+        "_pm_save_file saved: %s — %s [%s]",
+        session_state.get('movie_title'), label, file_size_str,
+    )
+
+    if deleted:
+        session_state['file_count'] = max(0, session_state.get('file_count', 0) - deleted)
+
+    await checkpoint(
+        state="succeeded", stage="completed",
+        movie_id=movie_id, movie_file_id=movie_file_id,
+        storage_map=backup_map, storage_pending_chat=uncertain_chat,
+        retry_after_at=None,
+        error_class=final_error_class,
+        error_detail=final_error_detail,
+    )
+    return label
 
 
 class _RecoveredTelegramMessage:
@@ -16347,16 +16455,48 @@ def _batch18_db_add_item(batch_id: str, record: dict):
     return None
 
 
-def _batch18_db_update_item(item_id, **fields):
+class _Batch18CheckpointError(RuntimeError):
+    """Raised when durable Batch18 item checkpoint persistence fails."""
+
+
+def _is_permanent_storage_channel_error(exc: Exception) -> bool:
+    """Detect permanent Telegram channel permission/configuration failures."""
+    cls_name = type(exc).__name__
+    if cls_name in ("Forbidden", "ChatNotFound", "ChatMigrated", "Unauthorized"):
+        return True
+    msg = str(exc or "").lower()
+    return any(
+        tok in msg
+        for tok in (
+            "chat not found",
+            "not enough rights",
+            "have no rights",
+            "chat_write_forbidden",
+            "channel_private",
+            "bot was kicked",
+            "bot is not a member",
+            "forbidden",
+            "peer_id_invalid",
+            "chat_admin_required",
+            "invalid chat",
+        )
+    )
+
+
+def _batch18_db_update_item(item_id, **fields) -> bool:
+    """
+    Persist a Batch18 item checkpoint and return actual success/failure.
+    Returns True ONLY when the target row exists (rowcount == 1) and commit succeeds.
+    """
     if not item_id:
-        return
+        return False
     allowed = {
         "group_key", "state", "stage", "attempts", "movie_id",
         "storage_map", "error_class", "error_detail",
     }
     updates = {k: v for k, v in fields.items() if k in allowed}
     if not updates:
-        return
+        return False
     assignments = []
     values = []
     for k, v in updates.items():
@@ -16370,20 +16510,35 @@ def _batch18_db_update_item(item_id, **fields):
     values.append(item_id)
     conn = get_db_connection()
     if not conn:
-        return
+        logger.warning("Batch18 update item checkpoint failed (%s): DB connection unavailable", item_id)
+        return False
     try:
         with conn.cursor() as cur:
             cur.execute(
                 "UPDATE batch18_job_items SET " + ", ".join(assignments) + " WHERE id = %s",
                 values,
             )
+            rowcount = getattr(cur, "rowcount", 0)
+        if rowcount != 1:
+            try:
+                conn.rollback()
+            except Exception as rb_exc:
+                logger.warning("Batch18 checkpoint rollback failed (%s): %s", item_id, rb_exc)
+            logger.warning(
+                "Batch18 update item checkpoint failed (%s): expected rowcount=1, got %s",
+                item_id,
+                rowcount,
+            )
+            return False
         conn.commit()
+        return True
     except Exception as exc:
         try:
             conn.rollback()
-        except Exception:
-            pass
+        except Exception as rb_exc:
+            logger.warning("Batch18 checkpoint rollback failed (%s): %s", item_id, rb_exc)
         logger.warning("Batch18 update item checkpoint failed (%s): %s", item_id, exc)
+        return False
     finally:
         close_db_connection(conn)
 
@@ -18140,9 +18295,17 @@ async def _batch18_upload_and_save_file(
     file_unique_id = record.get("file_unique_id")
     file_id = record.get("file_id")
 
-    await run_async(
-        _batch18_db_update_item,
-        item_id,
+    async def _b18_checkpoint(**fields):
+        if not item_id:
+            return
+        ok = await run_async(_batch18_db_update_item, item_id, **fields)
+        if not ok:
+            raise _Batch18CheckpointError(
+                f"Batch18 checkpoint persistence failed for item_id={item_id} "
+                f"(fields={','.join(sorted(fields.keys()))})"
+            )
+
+    await _b18_checkpoint(
         group_key=group_key,
         movie_id=movie_id,
         state="processing",
@@ -18152,9 +18315,7 @@ async def _batch18_upload_and_save_file(
     # Fast DB duplicate check BEFORE copying to storage channels
     already_in_db = await run_async(_batch18_db_file_exists, movie_id, file_unique_id)
     if already_in_db:
-        await run_async(
-            _batch18_db_update_item,
-            item_id,
+        await _b18_checkpoint(
             state="duplicate",
             stage="completed",
             movie_id=movie_id,
@@ -18189,9 +18350,7 @@ async def _batch18_upload_and_save_file(
     rejected, existing_better = await run_async(_check_downgrade_sync)
     if rejected:
         logger.info("🛡️ Batch18 Auto: REJECTED '%s' for '%s' — DB already has '%s'", label, movie_title, existing_better)
-        await run_async(
-            _batch18_db_update_item,
-            item_id,
+        await _b18_checkpoint(
             state="downgrade_blocked",
             stage="completed",
             movie_id=movie_id,
@@ -18199,7 +18358,7 @@ async def _batch18_upload_and_save_file(
         )
         return {"status": "downgrade_blocked", "upgraded_deleted": 0}
 
-    await run_async(_batch18_db_update_item, item_id, stage="storage_copying")
+    await _b18_checkpoint(stage="storage_copying")
 
     channels = get_storage_channels()
     raw_existing_map = record.get("storage_map") or {}
@@ -18216,6 +18375,8 @@ async def _batch18_upload_and_save_file(
     message_obj = record.get("message")
     source_chat_id = record.get("source_chat_id")
     source_message_id = record.get("source_message_id")
+    primary_channel = channels[0] if channels else None
+    failed_channels = []
 
     if channels:
         for chat_id in channels:
@@ -18238,26 +18399,86 @@ async def _batch18_upload_and_save_file(
                     return await context.bot.send_document(chat_id=target_chat, document=file_id, caption=raw_caption or None)
                 raise ValueError("Missing Telegram file reference for storage copy")
 
+            sent = None
             try:
                 sent = await _batch18_run_with_retry(
                     _copy_to_channel,
                     label=f"copy:{movie_title}:{chat_id}",
                     max_attempts=4,
                 )
-                backup_map[str(chat_id)] = int(sent.message_id)
-                record["storage_map"] = dict(backup_map)
-                await run_async(
-                    _batch18_db_update_item,
-                    item_id,
-                    stage="storage_copying",
-                    storage_map=backup_map,
-                )
-                await asyncio.sleep(0.15)
             except Exception as copy_exc:
+                failed_channels.append((chat_id, copy_exc))
                 logger.error("Batch18 storage copy failed for %s -> %s (continuing fallback): %s", movie_title, chat_id, copy_exc)
+                continue
+
+            # Persist each confirmed channel message_id independently OUTSIDE the copy
+            # try/except so a checkpoint failure immediately stops/defers safely.
+            backup_map[str(chat_id)] = int(sent.message_id)
+            record["storage_map"] = dict(backup_map)
+            await _b18_checkpoint(
+                stage="storage_copying",
+                storage_map=backup_map,
+            )
+            await asyncio.sleep(0.15)
 
         if not backup_map:
+            first_chat, first_exc = (
+                failed_channels[0]
+                if failed_channels
+                else (None, RuntimeError("Failed to copy file to any storage channel"))
+            )
+            await _b18_checkpoint(
+                state="failed",
+                stage="storage_copying",
+                movie_id=movie_id,
+                storage_map=backup_map,
+                error_class=type(first_exc).__name__,
+                error_detail=f"All storage channels failed (last={first_chat}): {str(first_exc)[:200]}",
+            )
             raise RuntimeError("Failed to copy file to any storage channel")
+
+    temp_backup_failures = [
+        (c, e)
+        for c, e in failed_channels
+        if c != primary_channel and not _is_permanent_storage_channel_error(e)
+    ]
+    permanent_backup_failures = [
+        (c, e)
+        for c, e in failed_channels
+        if c != primary_channel and _is_permanent_storage_channel_error(e)
+    ]
+    primary_failure = next(((c, e) for c, e in failed_channels if c == primary_channel), None)
+
+    # Main DB succeeded, but Backup DB temporarily failed:
+    # keep item retryable (state='failed', stage='storage_copying') with Main DB preserved in
+    # storage_map so retry copies ONLY missing Backup DB channels and never repeats Main DB.
+    if (
+        primary_channel is not None
+        and str(primary_channel) in backup_map
+        and temp_backup_failures
+    ):
+        b_chat, b_exc = temp_backup_failures[0]
+        err_cls = type(b_exc).__name__
+        err_detail = (
+            f"Main DB copy checkpointed; backup channel {b_chat} temporarily unavailable "
+            f"({err_cls}) — retry will copy only missing Backup DB"
+        )
+        await _b18_checkpoint(
+            state="failed",
+            stage="storage_copying",
+            movie_id=movie_id,
+            storage_map=backup_map,
+            error_class=err_cls,
+            error_detail=err_detail,
+        )
+        return {
+            "status": "retry_backup",
+            "upgraded_deleted": 0,
+            "storage_map": dict(backup_map),
+            "missing_backup_channels": [c for c, _ in temp_backup_failures],
+            "error_class": err_cls,
+            "error_detail": err_detail,
+        }
 
     main_url = ""
     if channels and backup_map:
@@ -18269,7 +18490,7 @@ async def _batch18_upload_and_save_file(
             main_channel_str, main_msg_id = next(iter(backup_map.items()))
         main_url = f"https://t.me/c/{main_channel_str.replace('-100', '')}/{main_msg_id}"
 
-    await run_async(_batch18_db_update_item, item_id, stage="file_db_committing", storage_map=backup_map)
+    await _b18_checkpoint(stage="file_db_committing", storage_map=backup_map)
 
     def _save_file_db():
         conn = get_db_connection()
@@ -18313,16 +18534,52 @@ async def _batch18_upload_and_save_file(
         max_attempts=3,
     )
 
-    await run_async(
-        _batch18_db_update_item,
-        item_id,
+    final_error_class = None
+    final_error_detail = None
+    partial_replication = False
+    backup_perm_info = None
+    if permanent_backup_failures:
+        perm_chat, perm_exc = permanent_backup_failures[0]
+        final_error_class = "BackupChannelPermanentError"
+        final_error_detail = (
+            f"Saved on Main DB only; permanent Backup DB failure on {perm_chat} "
+            f"({type(perm_exc).__name__}): {str(perm_exc)[:180]}"
+        )
+        partial_replication = True
+        backup_perm_info = {
+            "chat_id": perm_chat,
+            "error_class": type(perm_exc).__name__,
+            "error_detail": str(perm_exc)[:240],
+        }
+        logger.error("Batch18 permanent backup failure for '%s': %s", movie_title, final_error_detail)
+    elif primary_failure is not None:
+        p_chat, p_exc = primary_failure
+        final_error_class = "PrimaryStorageUnavailable"
+        final_error_detail = (
+            f"Saved on Backup DB because Main DB ({p_chat}) failed ({type(p_exc).__name__})"
+        )
+        partial_replication = True
+
+    await _b18_checkpoint(
         state="succeeded",
         stage="completed",
         movie_id=movie_id,
-        error_class=None,
-        error_detail=None,
+        storage_map=backup_map,
+        error_class=final_error_class,
+        error_detail=final_error_detail,
     )
-    return {"status": "saved", "upgraded_deleted": upgraded_deleted}
+    res_payload = {
+        "status": "saved",
+        "upgraded_deleted": upgraded_deleted,
+        "main_url": main_url,
+        "storage_map": dict(backup_map),
+        "partial_replication": partial_replication,
+    }
+    if backup_perm_info is not None:
+        res_payload["backup_permanent_error"] = backup_perm_info
+    if final_error_detail:
+        res_payload["replication_warning"] = final_error_detail
+    return res_payload
 
 
 def _resolve_adult_channel_target():
@@ -18636,6 +18893,17 @@ async def _batch18_execute_pipeline(
                     outcome.duplicates_skipped += 1
                 elif st == "downgrade_blocked":
                     outcome.downgrades_blocked += 1
+                elif st == "retry_backup":
+                    outcome.files_failed += 1
+                    failed_records.append(rec)
+            except _Batch18CheckpointError as ckpt_exc:
+                err_text = f"{type(ckpt_exc).__name__}: {str(ckpt_exc)[:120]}"
+                logger.error(
+                    "Batch18 file %d/%d checkpoint failed for '%s' (%s): %s",
+                    f_idx, len(g_files), resolved_title, rec.get("file_name"), err_text,
+                )
+                outcome.files_failed += 1
+                failed_records.append(rec)
             except Exception as file_exc:
                 err_text = f"{type(file_exc).__name__}: {str(file_exc)[:120]}"
                 logger.error(
@@ -22914,6 +23182,7 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                     if _shutdown_requested.is_set():
                         shutdown_interrupted = True
                         break
+                    sent = None
                     try:
                         sent = await asyncio.wait_for(
                             app.bot.copy_message(
@@ -22923,14 +23192,6 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                             ),
                             timeout=35,
                         )
-                        storage_map[str(target_chat)] = int(sent.message_id)
-                        it["storage_map"] = dict(storage_map)
-                        await _fenced_checkpoint(
-                            item_id,
-                            stage="storage_copying",
-                            storage_map=storage_map,
-                        )
-                        await asyncio.sleep(0.25)
                     except _ChannelIngestLeaseLostError:
                         raise
                     except RetryAfter as flood_exc:
@@ -22952,6 +23213,17 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                             type(copy_exc).__name__,
                         )
                         continue
+
+                    # Checkpoint OUTSIDE the Telegram copy try/except so DB checkpoint
+                    # failures abort cleanly instead of being treated as copy errors.
+                    storage_map[str(target_chat)] = int(sent.message_id)
+                    it["storage_map"] = dict(storage_map)
+                    await _fenced_checkpoint(
+                        item_id,
+                        stage="storage_copying",
+                        storage_map=storage_map,
+                    )
+                    await asyncio.sleep(0.25)
 
                 if shutdown_interrupted:
                     continue
@@ -23019,6 +23291,27 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                         failed_count += 1
                         continue
 
+                # Preserve explicit partial-replication metadata if Main DB failed or Backup DB had permanent error
+                perm_backup_failures = [
+                    (c, e)
+                    for c, e, _ in failed_channels
+                    if c != primary_channel and is_permanent_ingest_error(e)
+                ]
+                primary_fail = next(((c, e) for c, e, _ in failed_channels if c == primary_channel), None)
+                if perm_backup_failures:
+                    p_chat, p_exc = perm_backup_failures[0]
+                    it["replication_error_class"] = "BackupChannelPermanentError"
+                    it["replication_error_detail"] = (
+                        f"Saved on Main DB only; permanent Backup DB failure on {p_chat} "
+                        f"({type(p_exc).__name__}): {str(p_exc)[:180]}"
+                    )
+                elif primary_fail is not None:
+                    p_chat, p_exc = primary_fail
+                    it["replication_error_class"] = "PrimaryStorageUnavailable"
+                    it["replication_error_detail"] = (
+                        f"Saved on Backup DB because Main DB ({p_chat}) failed ({type(p_exc).__name__})"
+                    )
+
                 _assert_lease_alive()
                 main_channel = next((cid for cid in storage_channels if str(cid) in storage_map), it["inbox_chat_id"])
                 main_msg_id = storage_map.get(str(main_channel)) or it["inbox_message_id"]
@@ -23042,6 +23335,8 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                     movie_id=movie_id,
                     movie_file_id=movie_file_id,
                     storage_map=storage_map,
+                    error_class=it.get("replication_error_class"),
+                    error_detail=it.get("replication_error_detail"),
                 )
                 it["stage"] = "file_db_committed"
                 it["movie_file_id"] = movie_file_id
@@ -23170,6 +23465,8 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                     movie_file_id=it.get("movie_file_id"),
                     storage_map=it.get("storage_map"),
                     posted_channel_ids=posted_channel_ids,
+                    error_class=it.get("replication_error_class"),
+                    error_detail=it.get("replication_error_detail"),
                 )
                 if ok_done:
                     processed_count += 1
