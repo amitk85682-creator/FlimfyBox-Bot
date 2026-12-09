@@ -22431,19 +22431,20 @@ async def _ingest_publish_normal_post(
         language=movie_lang,
     )
     if not target_channels:
-        return []
+        logger.warning("⚠️ ChannelIngest post skipped for '%s': no target channel configured.", title)
+        return False, [], "NormalChannelNotConfigured", f"No target channel configured for category={category}"
 
     if await asyncio.wait_for(
         run_async(is_movie_posted_recently, movie_id, days=7, channel_ids=target_channels),
         timeout=15,
     ):
         logger.info("⏭️ ChannelIngest skipping post for '%s' (already posted within 7 days).", title)
-        return []
+        return True, [], None, None
 
     raw_photo = poster_url if (poster_url and poster_url != "N/A" and str(poster_url).startswith("http")) else None
     if not raw_photo:
         logger.warning("⚠️ ChannelIngest post skipped for '%s': no valid poster URL.", title)
-        return []
+        return False, [], "MissingPoster", f"No valid poster URL for '{title}'"
 
     photo_to_send = await asyncio.wait_for(make_landscape_poster(raw_photo), timeout=20)
     res_set = set()
@@ -22537,7 +22538,9 @@ async def _ingest_publish_normal_post(
             )
             await asyncio.sleep(1.2)
 
-    return posted_ids
+    if not posted_ids:
+        return False, [], "NormalPostEmpty", f"No target channel accepted the post for '{title}'"
+    return True, posted_ids, None, None
 
 
 class _ChannelIngestLeaseLostError(Exception):
@@ -22969,9 +22972,14 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                             else:
                                 post_failed_reason = ("AdultPostFailed", post_err or "Adult channel post failed")
                 else:
-                    posted_channel_ids = await _ingest_publish_normal_post(
+                    ok_post, posted_channel_ids, post_err_cls, post_err_msg = await _ingest_publish_normal_post(
                         app.bot, movie_info, saved_labels, committed_items
                     )
+                    if not ok_post:
+                        post_failed_reason = (
+                            post_err_cls or "NormalPostFailed",
+                            post_err_msg or "Normal channel post failed",
+                        )
             except _ChannelIngestLeaseLostError:
                 raise
             except Exception as post_exc:

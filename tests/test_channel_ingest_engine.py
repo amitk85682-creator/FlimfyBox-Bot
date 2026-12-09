@@ -364,6 +364,7 @@ class TestChannelIngestRuntimeFencing(unittest.TestCase):
         source = MAIN_PY.read_text(encoding="utf-8")
         tree = ast.parse(source, filename=str(MAIN_PY))
         target_names = {
+            "_ingest_publish_normal_post",
             "_ChannelIngestLeaseLostError",
             "_process_channel_ingest_group",
             "channel_inbox_listener",
@@ -428,15 +429,20 @@ class TestChannelIngestRuntimeFencing(unittest.TestCase):
             return {"language": "Hindi", "extra_info": ""}
 
         async def _fake_publish_normal(bot, movie_info, saved_labels, committed_items):
-            return [-1007777777777]
+            return True, [-1007777777777], None, None
 
         ns["fallback_extraction"] = _fake_fallback_extract
-        ns["_ingest_publish_normal_post"] = _fake_publish_normal
+        ns["_resolve_post_target_channels"] = lambda **kw: (["-1007777777777"], False)
+        ns["is_movie_posted_recently"] = lambda *a, **kw: False
+        ns["re"] = __import__("re")
         if extra_ns:
             ns.update(extra_ns)
 
         mod = ast.Module(body=nodes, type_ignores=[])
         exec(compile(mod, str(MAIN_PY), "exec"), ns)
+        if not extra_ns or "_ingest_publish_normal_post" not in extra_ns:
+            ns["_real_ingest_publish_normal_post"] = ns["_ingest_publish_normal_post"]
+            ns["_ingest_publish_normal_post"] = _fake_publish_normal
         return ns
 
     def test_post_lock_unavailable_defers_to_retry_wait_and_never_marks_completed(self):
@@ -647,6 +653,109 @@ class TestChannelIngestRuntimeFencing(unittest.TestCase):
         self.assertEqual(len(alerts), 1)
         self.assertEqual(alerts[0]["chat_id"], 999001)
         self.assertIn("ChannelIngest Enqueue Failed", alerts[0]["text"])
+
+    def test_normal_post_missing_poster_and_unconfigured_channel_defer_but_already_posted_completes(self):
+        import asyncio
+
+        def _make_claimed(item_id, movie_id):
+            return {
+                "mode": "normal",
+                "group_key": f"movie::{movie_id}",
+                "lock_key": f"group:normal:movie::{movie_id}",
+                "lease_token": f"tok_{item_id}",
+                "items": [{
+                    "id": item_id,
+                    "mode": "normal",
+                    "inbox_chat_id": -1003823464401,
+                    "inbox_message_id": 800 + item_id,
+                    "media_type": "document",
+                    "file_unique_id": f"uid_{item_id}",
+                    "file_id": f"fid_{item_id}",
+                    "file_name": "Pushpa.2.2024.1080p.mkv",
+                    "file_size": 1000000,
+                    "caption": "",
+                    "forward_title": "",
+                    "detected_title": "Pushpa 2",
+                    "detected_year": "2024",
+                    "stage": "file_db_committed",
+                    "attempts": 1,
+                    "max_attempts": 6,
+                    "movie_id": movie_id,
+                    "movie_file_id": 555,
+                    "storage_map": {"-1003823464401": 800 + item_id},
+                }],
+            }
+
+        def _run_case(*, poster_url, target_channels, already_posted):
+            calls = {"retry": [], "terminal": [], "release_post": 0}
+
+            class _Repo:
+                def renew_lease(self, *a, **kw):
+                    return True
+
+                def checkpoint_item(self, *a, **kw):
+                    return True
+
+                def acquire_post_lock(self, *a, **kw):
+                    return "post_tok_1"
+
+                def release_post_lock(self, *a, **kw):
+                    calls["release_post"] += 1
+
+                def mark_item_retry_or_dlq(self, item_id, token, **kw):
+                    calls["retry"].append((item_id, kw))
+                    return "retry_wait"
+
+                def mark_item_terminal(self, item_id, token, state, **kw):
+                    calls["terminal"].append((item_id, state))
+                    return True
+
+                def release_group_lease(self, *a, **kw):
+                    pass
+
+            ns = self._load_main_ingest_runtime({
+                "_resolve_post_target_channels": lambda **kw: (target_channels, False),
+                "is_movie_posted_recently": lambda *a, **kw: already_posted,
+                "_ingest_fetch_movie_record": lambda mid: {
+                    "movie_id": mid,
+                    "title": "Pushpa 2",
+                    "year": "2024",
+                    "genre": "Action",
+                    "rating": "8.0",
+                    "category": "Movies",
+                    "movie_lang": "Hindi",
+                    "poster_url": poster_url,
+                },
+            })
+            # Use the real _ingest_publish_normal_post extracted from main.py
+            ns["_ingest_publish_normal_post"] = ns["_real_ingest_publish_normal_post"]
+            app = types.SimpleNamespace(bot=types.SimpleNamespace())
+            processed, failed = asyncio.run(
+                ns["_process_channel_ingest_group"](app, _Repo(), "worker_1", _make_claimed(21, 901), lease_seconds=180)
+            )
+            return processed, failed, calls
+
+        # Case 1: Missing poster -> must defer to retry_wait with MissingPoster, NEVER completed
+        p1, f1, c1 = _run_case(poster_url="N/A", target_channels=["-1007777777777"], already_posted=False)
+        self.assertEqual((p1, f1), (0, 1))
+        self.assertEqual(c1["terminal"], [])
+        self.assertEqual(c1["retry"][0][1]["error_class"], "MissingPoster")
+        self.assertEqual(c1["retry"][0][1]["stage"], "file_db_committed")
+        self.assertEqual(c1["release_post"], 1)
+
+        # Case 2: No target channel configured -> must defer to retry_wait with NormalChannelNotConfigured
+        p2, f2, c2 = _run_case(poster_url="https://img.example/p.jpg", target_channels=[], already_posted=False)
+        self.assertEqual((p2, f2), (0, 1))
+        self.assertEqual(c2["terminal"], [])
+        self.assertEqual(c2["retry"][0][1]["error_class"], "NormalChannelNotConfigured")
+        self.assertEqual(c2["release_post"], 1)
+
+        # Case 3: Already posted within 7 days -> valid no-op, marks completed cleanly!
+        p3, f3, c3 = _run_case(poster_url="N/A", target_channels=["-1007777777777"], already_posted=True)
+        self.assertEqual((p3, f3), (1, 0))
+        self.assertEqual(c3["retry"], [])
+        self.assertEqual(c3["terminal"], [(21, "completed")])
+        self.assertEqual(c3["release_post"], 1)
 
 
 if __name__ == "__main__":
