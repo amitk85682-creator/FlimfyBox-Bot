@@ -15,6 +15,7 @@ import requests
 import signal
 import sys
 import math
+import types
 import inspect
 import concurrent.futures
 from html import escape as html_escape
@@ -22138,6 +22139,870 @@ async def payment_utr_handler(update: Update, context: ContextTypes.DEFAULT_TYPE
     return False
 
 
+# ==================== 🛰️ DISTRIBUTED INBOX/STORAGE CHANNEL + DB QUEUE ENGINE ====================
+
+def _get_normal_inbox_channels():
+    from services.channel_ingest import parse_channel_id_set
+    return parse_channel_id_set(
+        os.environ.get("NORMAL_INBOX_CHANNEL_ID"),
+        os.environ.get("NORMAL_INBOX_CHANNELS"),
+    )
+
+
+def _get_adult_inbox_channels():
+    from services.channel_ingest import parse_channel_id_set
+    return parse_channel_id_set(
+        os.environ.get("ADULT_INBOX_CHANNEL_ID"),
+        os.environ.get("ADULT_INBOX_CHANNELS"),
+    )
+
+
+def _is_ingest_worker_enabled() -> bool:
+    raw = str(os.environ.get("INGEST_WORKER_ENABLED", "true")).strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
+def _get_ingest_worker_modes():
+    from services.channel_ingest import parse_worker_modes
+    return parse_worker_modes(os.environ.get("INGEST_WORKER_MODES"))
+
+
+def _get_ingest_repo(*, background: bool = False):
+    from services.channel_ingest import ChannelIngestRepository
+    conn_fn = get_background_db_connection if background else get_db_connection
+    return ChannelIngestRepository(conn_fn, close_db_connection)
+
+
+async def channel_inbox_listener(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """
+    Passive zero-lock listener for Private Inbox / Storage Channels.
+    Any bot that is Admin in NORMAL_INBOX_CHANNEL_ID or ADULT_INBOX_CHANNEL_ID
+    idempotently records incoming videos/documents into PostgreSQL `channel_ingest_queue`.
+    """
+    msg = getattr(update, "channel_post", None)
+    if not msg or not getattr(msg, "chat", None):
+        return
+    media = getattr(msg, "document", None) or getattr(msg, "video", None)
+    if not media:
+        return
+
+    from services.channel_ingest import (
+        compute_ingest_group_identity,
+        is_ingest_junk_file,
+        resolve_inbox_mode,
+    )
+
+    normal_ids = _get_normal_inbox_channels()
+    adult_ids = _get_adult_inbox_channels()
+    if not normal_ids and not adult_ids:
+        return
+
+    mode = resolve_inbox_mode(msg.chat.id, normal_ids, adult_ids)
+    if not mode:
+        return
+
+    media_type = "video" if getattr(msg, "video", None) is not None and getattr(msg, "document", None) is None else "document"
+    file_name = getattr(media, "file_name", None) or f"{media_type}_{msg.message_id}"
+    file_size = int(getattr(media, "file_size", 0) or 0)
+    file_unique_id = getattr(media, "file_unique_id", None)
+    file_id = getattr(media, "file_id", None)
+    mime_type = getattr(media, "mime_type", None) or ""
+    caption = msg.caption or ""
+
+    forward_title = ""
+    forward_origin = getattr(msg, "forward_origin", None)
+    if forward_origin is not None:
+        origin_chat = getattr(forward_origin, "chat", None)
+        if origin_chat is not None:
+            forward_title = getattr(origin_chat, "title", "") or ""
+    elif getattr(msg, "forward_from_chat", None) is not None:
+        forward_title = getattr(msg.forward_from_chat, "title", "") or ""
+
+    bot_username = getattr(getattr(context, "bot", None), "username", "") or ""
+    is_junk = is_ingest_junk_file(mode, file_name, caption, mime_type)
+    ident = compute_ingest_group_identity(
+        mode,
+        file_name,
+        caption,
+        forward_title=forward_title,
+        fallback_id=f"{msg.chat.id}_{msg.message_id}",
+    )
+
+    repo = _get_ingest_repo(background=False)
+    inserted_id = await run_async(
+        repo.enqueue_channel_file,
+        mode=mode,
+        inbox_chat_id=msg.chat.id,
+        inbox_message_id=msg.message_id,
+        media_type=media_type,
+        file_unique_id=file_unique_id,
+        file_id=file_id,
+        file_name=file_name,
+        file_size=file_size,
+        caption=caption,
+        forward_title=forward_title,
+        group_key=ident["group_key"],
+        detected_title=ident["title"],
+        detected_year=ident["year"],
+        ingested_by_bot=bot_username,
+        initial_state="skipped_junk" if is_junk else "pending",
+        initial_stage="completed" if is_junk else "queued",
+        error_detail="Filtered song/audio/promo junk" if is_junk else None,
+    )
+    if inserted_id is not None:
+        logger.info(
+            "📥 ChannelIngest queued id=%s mode=%s chat=%s msg=%s group=%s junk=%s",
+            inserted_id,
+            mode,
+            msg.chat.id,
+            msg.message_id,
+            ident["group_key"],
+            is_junk,
+        )
+
+
+def _ingest_fetch_movie_record(movie_id: int):
+    conn = get_background_db_connection() or get_db_connection()
+    if not conn:
+        return None
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, title, year, genre, rating, description,
+                       category, language, poster_url, imdb_id
+                FROM movies
+                WHERE id = %s
+                """,
+                (int(movie_id),),
+            )
+            row = cur.fetchone()
+            if not row:
+                return None
+            return {
+                "movie_id": int(row[0]),
+                "title": row[1] or "Unknown",
+                "year": str(row[2] or ""),
+                "genre": row[3] or "",
+                "rating": row[4] or "N/A",
+                "plot": row[5] or "",
+                "category": row[6] or "Movies",
+                "movie_lang": row[7] or "Hindi",
+                "language": row[7] or "Hindi",
+                "poster_url": row[8] or "",
+                "imdb_id": row[9],
+            }
+    finally:
+        close_db_connection(conn)
+
+
+async def _ingest_publish_normal_post(
+    bot,
+    movie_info: dict,
+    saved_labels: list,
+    items: list,
+):
+    """Publish a Cinema Minimal Option 1 post to resolved Movies/Series/Anime target channels."""
+    movie_id = int(movie_info["movie_id"])
+    title = movie_info.get("title") or "Unknown"
+    year = movie_info.get("year") or ""
+    genre = movie_info.get("genre") or "Unknown"
+    rating = movie_info.get("rating") or "N/A"
+    category = movie_info.get("category") or "Movies"
+    movie_lang = movie_info.get("movie_lang") or movie_info.get("language") or "Hindi"
+    poster_url = movie_info.get("poster_url") or ""
+    imdb_id = movie_info.get("imdb_id")
+
+    target_channels, is_anime_target = _resolve_post_target_channels(
+        category=category,
+        genre=genre,
+        language=movie_lang,
+    )
+    if not target_channels:
+        return []
+
+    if await asyncio.wait_for(
+        run_async(is_movie_posted_recently, movie_id, days=7, channel_ids=target_channels),
+        timeout=15,
+    ):
+        logger.info("⏭️ ChannelIngest skipping post for '%s' (already posted within 7 days).", title)
+        return []
+
+    raw_photo = poster_url if (poster_url and poster_url != "N/A" and str(poster_url).startswith("http")) else None
+    if not raw_photo:
+        logger.warning("⚠️ ChannelIngest post skipped for '%s': no valid poster URL.", title)
+        return []
+
+    photo_to_send = await asyncio.wait_for(make_landscape_poster(raw_photo), timeout=20)
+    res_set = set()
+    for lbl in saved_labels:
+        match = re.search(r"(\d{3,4}p)", str(lbl or ""), re.IGNORECASE)
+        if match:
+            res_set.add(match.group(1).lower())
+    if not res_set:
+        for item in items:
+            match = re.search(r"(\d{3,4}p)", str(item.get("file_name") or ""), re.IGNORECASE)
+            if match:
+                res_set.add(match.group(1).lower())
+    res_list = sorted(res_set, key=lambda x: int(x.replace("p", "")), reverse=True)
+    dynamic_res = " | ".join(res_list) if res_list else "HD"
+
+    caption = build_cinema_channel_caption(
+        title=title,
+        year=year,
+        genre=genre,
+        language=movie_lang,
+        resolutions=res_list or dynamic_res,
+        rating=rating,
+    )
+    secure_url = f"https://flimfybox-bot-yht0.onrender.com/watch/{movie_id}"
+    post_keyboard = InlineKeyboardMarkup([
+        [InlineKeyboardButton("📤 Click Here To Download 📤", url=secure_url)],
+        [InlineKeyboardButton("Join Channel", url=FILMFYBOX_CHANNEL_URL)],
+    ])
+    post_content_type = (
+        "anime" if is_anime_target
+        else ("series" if "series" in str(category).lower() else "movies")
+    )
+
+    is_bytes = hasattr(photo_to_send, "read")
+    uploaded_file_id = None
+    posted_ids = []
+    bot_username = getattr(bot, "username", None) or "FlimfyBoxBot"
+
+    for chat_id_str in target_channels:
+        chat_id = int(chat_id_str)
+        sent_msg = None
+        if uploaded_file_id:
+            sent_msg = await asyncio.wait_for(
+                bot.send_photo(
+                    chat_id=chat_id,
+                    photo=uploaded_file_id,
+                    caption=caption,
+                    parse_mode="HTML",
+                    reply_markup=post_keyboard,
+                ),
+                timeout=35,
+            )
+        else:
+            if is_bytes:
+                photo_to_send.seek(0)
+            sent_msg = await asyncio.wait_for(
+                bot.send_photo(
+                    chat_id=chat_id,
+                    photo=photo_to_send,
+                    caption=caption,
+                    parse_mode="HTML",
+                    reply_markup=post_keyboard,
+                ),
+                timeout=35,
+            )
+            if sent_msg and sent_msg.photo:
+                uploaded_file_id = sent_msg.photo[-1].file_id
+
+        if sent_msg:
+            posted_ids.append(chat_id)
+            ch_name = sent_msg.chat.title if sent_msg.chat else "Unknown"
+            await asyncio.wait_for(
+                run_async(
+                    save_post_to_db,
+                    movie_id,
+                    chat_id,
+                    sent_msg.message_id,
+                    bot_username,
+                    caption,
+                    uploaded_file_id or poster_url,
+                    "photo",
+                    post_keyboard.to_dict(),
+                    None,
+                    post_content_type,
+                    movie_name=title,
+                    imdb_id=imdb_id,
+                    tmdb_id=None,
+                    channel_name=ch_name,
+                ),
+                timeout=20,
+            )
+            await asyncio.sleep(1.2)
+
+    return posted_ids
+
+
+async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict, *, lease_seconds: int = 180):
+    """
+    Crash-proof, stage-checkpointed processor for one claimed title group.
+    Preserves `movie_id` & partial `storage_map` across restarts/FloodWaits,
+    applies zero-hop storage optimization, and guards public channel posting
+    with a distributed lock across all bots.
+    """
+    from services.batch18_automation import build_batch18_title_groups
+    from services.batch18_metadata import reconcile_batch18_identity
+    from services.channel_ingest import (
+        is_permanent_ingest_error,
+        seed_zero_hop_storage_map,
+    )
+
+    mode = claimed["mode"]
+    group_key = claimed["group_key"]
+    lock_key = claimed["lock_key"]
+    lease_token = claimed["lease_token"]
+    items = claimed["items"]
+    item_ids = [item["id"] for item in items]
+
+    processed_count = 0
+    failed_count = 0
+    renew_interval = max(20, int(lease_seconds) // 3)
+    stop_renew = asyncio.Event()
+
+    async def _lease_renewer():
+        while not stop_renew.is_set() and not _shutdown_requested.is_set():
+            try:
+                await asyncio.wait_for(stop_renew.wait(), timeout=renew_interval)
+                break
+            except asyncio.TimeoutError:
+                await run_async(repo.renew_lease, item_ids, lock_key, lease_token, lease_seconds)
+
+    renew_task = asyncio.create_task(_lease_renewer())
+    try:
+        # ── STAGE 1: RESOLVE OR REUSE CHECKPOINTED MOVIE IDENTITY ────────────
+        movie_info = None
+        existing_movie_id = next((it.get("movie_id") for it in items if it.get("movie_id")), None)
+        if existing_movie_id:
+            movie_info = await run_async(_ingest_fetch_movie_record, int(existing_movie_id))
+
+        if not movie_info:
+            try:
+                if mode == "adult":
+                    pseudo_records = [
+                        {
+                            "index": idx,
+                            "file_name": it["file_name"],
+                            "file_size": it["file_size"],
+                            "caption": it["caption"],
+                            "forward_title": it["forward_title"],
+                            "file_unique_id": it["file_unique_id"],
+                            "file_id": it["file_id"],
+                            "media_type": it["media_type"],
+                            "source_chat_id": it["inbox_chat_id"],
+                            "source_message_id": it["inbox_message_id"],
+                        }
+                        for idx, it in enumerate(items, start=1)
+                    ]
+                    built_groups = build_batch18_title_groups(pseudo_records)
+                    if not built_groups:
+                        raise ValueError("Unable to construct Batch18 identity group")
+                    movie_info = await _batch18_prepare_title_session(built_groups[0])
+                else:
+                    rep_item = max(
+                        items,
+                        key=lambda x: (len(x.get("caption") or ""), len(x.get("file_name") or "")),
+                    )
+                    cap_ev = await fallback_extraction(rep_item.get("caption") or "") if rep_item.get("caption") else {}
+                    fn_ev = await fallback_extraction(rep_item.get("file_name") or "") if rep_item.get("file_name") else {}
+                    rep_packet = {
+                        "caption": rep_item.get("caption") or "",
+                        "file_name": rep_item.get("file_name") or "",
+                        "caption_evidence": cap_ev,
+                        "filename_evidence": fn_ev,
+                        "forward_source": {
+                            "title": rep_item.get("forward_title") or "",
+                            "available": bool(rep_item.get("forward_title")),
+                        },
+                    }
+                    display_name = rep_item.get("detected_title") or group_key
+                    movie_info = await _prepare_superbatch_movie(rep_packet, display_name)
+                    if not movie_info or not movie_info.get("movie_id"):
+                        raise ValueError("Movie identity unresolved")
+            except Exception as meta_exc:
+                err_cls = type(meta_exc).__name__
+                err_msg = _sanitize_db_error(meta_exc) or str(meta_exc)[:240]
+                retry_after = getattr(meta_exc, "retry_after", None)
+                if isinstance(retry_after, timedelta):
+                    retry_after = retry_after.total_seconds()
+                perm = is_permanent_ingest_error(meta_exc)
+                for it in items:
+                    await run_async(
+                        repo.mark_item_retry_or_dlq,
+                        it["id"],
+                        lease_token,
+                        attempts=it["attempts"],
+                        max_attempts=it["max_attempts"],
+                        error_class=err_cls,
+                        error_detail=err_msg,
+                        stage="metadata_lookup",
+                        retry_after=retry_after,
+                        force_dlq=perm,
+                    )
+                failed_count += len(items)
+                return processed_count, failed_count
+
+        movie_id = int(movie_info["movie_id"])
+        movie_title = movie_info.get("title") or items[0].get("detected_title") or "Unknown"
+        movie_lang = movie_info.get("movie_lang") or movie_info.get("language") or "Hindi"
+
+        for it in items:
+            if it.get("movie_id") != movie_id or it.get("stage") == "queued":
+                await run_async(
+                    repo.checkpoint_item,
+                    it["id"],
+                    lease_token,
+                    movie_id=movie_id,
+                    stage="metadata_resolved",
+                )
+                it["movie_id"] = movie_id
+
+        # ── STAGE 2: PER-FILE DEDUPE, ZERO-HOP STORAGE COPY & DB COMMIT ─────
+        storage_channels = get_storage_channels()
+        committed_items = []
+        saved_labels = []
+
+        for it in items:
+            if _shutdown_requested.is_set():
+                break
+
+            # Already committed before an earlier crash -> skip straight to posting
+            if it.get("stage") in ("file_db_committed", "posting", "completed") and it.get("movie_file_id"):
+                committed_items.append(it)
+                continue
+
+            item_id = it["id"]
+            file_name = it["file_name"] or "File"
+            file_size_str = get_readable_file_size(it["file_size"])
+            raw_caption = it["caption"] or ""
+            file_unique_id = it["file_unique_id"]
+            file_id = it["file_id"]
+
+            try:
+                if mode == "adult":
+                    if file_unique_id and await run_async(_batch18_db_file_exists, movie_id, file_unique_id):
+                        await run_async(
+                            repo.mark_item_terminal,
+                            item_id,
+                            lease_token,
+                            "duplicate",
+                            movie_id=movie_id,
+                        )
+                        processed_count += 1
+                        continue
+                    text_for_det = strip_caption_junk(raw_caption) if raw_caption else file_name
+                    label = generate_quality_label(f"{text_for_det} {file_name}", file_size_str, movie_lang)
+                    rec_parsed = reconcile_batch18_identity(
+                        caption_raw=raw_caption,
+                        filename_raw=file_name,
+                        forward_title=it.get("forward_title") or "",
+                    )
+                    f_lang = rec_parsed.get("language") or movie_lang
+                    f_extra = rec_parsed.get("extra_info") or ""
+
+                    def _check_adult_downgrade():
+                        conn = get_background_db_connection() or get_db_connection()
+                        if not conn:
+                            return False, None
+                        try:
+                            return is_downgrade(movie_id, label, f_extra, conn)
+                        finally:
+                            close_db_connection(conn)
+
+                    rejected, existing_better = await run_async(_check_adult_downgrade)
+                    if rejected:
+                        await run_async(
+                            repo.mark_item_terminal,
+                            item_id,
+                            lease_token,
+                            "downgrade_blocked",
+                            movie_id=movie_id,
+                            error_detail=f"Better print exists: {existing_better}",
+                        )
+                        processed_count += 1
+                        continue
+                else:
+                    cap_data = await fallback_extraction(raw_caption) if raw_caption else {}
+                    fn_data = await fallback_extraction(file_name) if file_name else {}
+                    cap_clean = strip_caption_junk(raw_caption) if raw_caption else ""
+                    cap_label = generate_quality_label(cap_clean, file_size_str, movie_lang) if cap_clean else ""
+                    fn_label = generate_quality_label(file_name, file_size_str, movie_lang) if file_name else ""
+                    label = _merge_quality_labels(cap_label, fn_label)
+                    f_lang = _merge_csv_values(cap_data.get("language"), fn_data.get("language")) or movie_lang
+                    f_extra = _merge_extra_info(cap_data.get("extra_info"), fn_data.get("extra_info"))
+
+                    existing_file, rejected, existing_better = await run_async(
+                        _precheck_batch_file, movie_id, file_unique_id, file_id, label, f_extra
+                    )
+                    if existing_file:
+                        await run_async(
+                            repo.mark_item_terminal,
+                            item_id,
+                            lease_token,
+                            "duplicate",
+                            movie_id=movie_id,
+                            movie_file_id=existing_file[0],
+                        )
+                        processed_count += 1
+                        continue
+                    if rejected:
+                        await run_async(
+                            repo.mark_item_terminal,
+                            item_id,
+                            lease_token,
+                            "downgrade_blocked",
+                            movie_id=movie_id,
+                            error_detail=f"Better print exists: {existing_better}",
+                        )
+                        processed_count += 1
+                        continue
+
+                # Zero-hop + resume-safe storage replication
+                storage_map, missing_channels, used_zero_hop = seed_zero_hop_storage_map(
+                    it["inbox_chat_id"],
+                    it["inbox_message_id"],
+                    storage_channels,
+                    it.get("storage_map"),
+                )
+                if used_zero_hop:
+                    await run_async(
+                        repo.checkpoint_item,
+                        item_id,
+                        lease_token,
+                        stage="storage_copying",
+                        storage_map=storage_map,
+                    )
+
+                flood_deferred = False
+                for target_chat in missing_channels:
+                    if _shutdown_requested.is_set():
+                        flood_deferred = True
+                        break
+                    try:
+                        sent = await asyncio.wait_for(
+                            app.bot.copy_message(
+                                chat_id=target_chat,
+                                from_chat_id=it["inbox_chat_id"],
+                                message_id=it["inbox_message_id"],
+                            ),
+                            timeout=35,
+                        )
+                        storage_map[str(target_chat)] = int(sent.message_id)
+                        await run_async(
+                            repo.checkpoint_item,
+                            item_id,
+                            lease_token,
+                            stage="storage_copying",
+                            storage_map=storage_map,
+                        )
+                        await asyncio.sleep(0.25)
+                    except RetryAfter as flood_exc:
+                        delay_val = flood_exc.retry_after
+                        if isinstance(delay_val, timedelta):
+                            delay_val = delay_val.total_seconds()
+                        await run_async(
+                            repo.mark_item_retry_or_dlq,
+                            item_id,
+                            lease_token,
+                            attempts=it["attempts"],
+                            max_attempts=it["max_attempts"],
+                            error_class="RetryAfter",
+                            error_detail=f"FloodWait during storage copy to {target_chat}",
+                            stage="storage_copying",
+                            retry_after=float(delay_val),
+                        )
+                        flood_deferred = True
+                        failed_count += 1
+                        break
+
+                if flood_deferred:
+                    continue
+
+                if storage_channels and not storage_map:
+                    raise RuntimeError("No storage channel accepted the file")
+
+                main_channel = next((cid for cid in storage_channels if str(cid) in storage_map), it["inbox_chat_id"])
+                main_msg_id = storage_map.get(str(main_channel)) or it["inbox_message_id"]
+                main_url = f"https://t.me/c/{str(main_channel).replace('-100', '')}/{main_msg_id}"
+
+                movie_file_id, _deleted = await run_async(
+                    _commit_batch_file,
+                    movie_id,
+                    label,
+                    file_size_str,
+                    main_url,
+                    json.dumps(storage_map),
+                    f_lang,
+                    f_extra,
+                    file_unique_id,
+                    file_id,
+                )
+                await run_async(
+                    repo.checkpoint_item,
+                    item_id,
+                    lease_token,
+                    stage="file_db_committed",
+                    movie_id=movie_id,
+                    movie_file_id=movie_file_id,
+                    storage_map=storage_map,
+                )
+                it["stage"] = "file_db_committed"
+                it["movie_file_id"] = movie_file_id
+                it["storage_map"] = storage_map
+                committed_items.append(it)
+                saved_labels.append(label)
+            except Exception as item_exc:
+                err_cls = type(item_exc).__name__
+                err_msg = _sanitize_db_error(item_exc) or str(item_exc)[:240]
+                retry_after = getattr(item_exc, "retry_after", None)
+                if isinstance(retry_after, timedelta):
+                    retry_after = retry_after.total_seconds()
+                await run_async(
+                    repo.mark_item_retry_or_dlq,
+                    item_id,
+                    lease_token,
+                    attempts=it["attempts"],
+                    max_attempts=it["max_attempts"],
+                    error_class=err_cls,
+                    error_detail=err_msg,
+                    stage=it.get("stage") or "storage_copying",
+                    retry_after=retry_after,
+                    force_dlq=is_permanent_ingest_error(item_exc),
+                )
+                failed_count += 1
+
+        # ── STAGE 3: DISTRIBUTED AT-MOST-ONCE PUBLIC CHANNEL POST ────────────
+        if committed_items and not _shutdown_requested.is_set():
+            posted_channel_ids = []
+            post_lock_token = await run_async(repo.acquire_post_lock, mode, movie_id, worker_id, 120)
+            if post_lock_token:
+                try:
+                    if mode == "adult":
+                        adult_ch_id, _, _ = _resolve_adult_channel_target()
+                        already_posted = bool(
+                            adult_ch_id is not None
+                            and await run_async(is_movie_posted_recently, movie_id, days=7, channel_ids=[adult_ch_id])
+                        )
+                        if not already_posted:
+                            bot_ctx = types.SimpleNamespace(bot=app.bot)
+                            ok_post, post_err = await _batch18_publish_adult_post(bot_ctx, movie_id, movie_title)
+                            if ok_post and adult_ch_id is not None:
+                                posted_channel_ids = [adult_ch_id]
+                            elif not ok_post:
+                                logger.warning("ChannelIngest adult post warning for '%s': %s", movie_title, post_err)
+                    else:
+                        posted_channel_ids = await _ingest_publish_normal_post(
+                            app.bot, movie_info, saved_labels, committed_items
+                        )
+                except Exception as post_exc:
+                    logger.warning("ChannelIngest channel post warning for '%s': %s", movie_title, post_exc)
+                finally:
+                    await run_async(repo.release_post_lock, mode, movie_id, post_lock_token)
+
+            for it in committed_items:
+                await run_async(
+                    repo.mark_item_terminal,
+                    it["id"],
+                    lease_token,
+                    "completed",
+                    stage="completed",
+                    movie_id=movie_id,
+                    movie_file_id=it.get("movie_file_id"),
+                    storage_map=it.get("storage_map"),
+                    posted_channel_ids=posted_channel_ids,
+                )
+                processed_count += 1
+
+        return processed_count, failed_count
+    finally:
+        stop_renew.set()
+        renew_task.cancel()
+        try:
+            await renew_task
+        except (asyncio.CancelledError, Exception):
+            pass
+        await run_async(
+            repo.release_group_lease,
+            item_ids,
+            lock_key,
+            lease_token,
+            requeue_unfinished=True,
+        )
+
+
+async def channel_ingest_worker(app):
+    """
+    Distributed multi-bot background worker.
+    Multiple Render bots sharing the same repo + PostgreSQL DB cooperatively drain
+    `channel_ingest_queue` with `FOR UPDATE SKIP LOCKED`, automatic crash recovery,
+    zero-hop storage, and FloodWait failover.
+    """
+    if not _is_ingest_worker_enabled():
+        logger.info("⏸️ ChannelIngest worker disabled via INGEST_WORKER_ENABLED=false")
+        return
+
+    bot_username = getattr(getattr(app, "bot", None), "username", None) or "bot"
+    bot_id = getattr(getattr(app, "bot", None), "id", None)
+    worker_id = f"bot_{bot_id or bot_username}_{os.getpid()}_{uuid.uuid4().hex[:6]}"
+    modes = _get_ingest_worker_modes()
+    debounce_seconds = _env_int_clamped("INGEST_DEBOUNCE_SECONDS", 90, 0, 3600)
+    poll_interval = _env_int_clamped("INGEST_POLL_INTERVAL_SECONDS", 12, 3, 120)
+    lease_seconds = _env_int_clamped("INGEST_LEASE_SECONDS", 180, 60, 900)
+    repo = _get_ingest_repo(background=True)
+
+    logger.info(
+        "🛰️ ChannelIngest worker started worker_id=%s bot=@%s modes=%s debounce=%ss lease=%ss",
+        worker_id,
+        bot_username,
+        ",".join(modes),
+        debounce_seconds,
+        lease_seconds,
+    )
+
+    try:
+        # Brief staggered boot delay so multiple bots don't collide on startup
+        await asyncio.sleep(random.uniform(2.0, 5.0))
+        while not _shutdown_requested.is_set():
+            normal_ids = _get_normal_inbox_channels()
+            adult_ids = _get_adult_inbox_channels()
+            if not normal_ids and not adult_ids:
+                await asyncio.sleep(60)
+                continue
+
+            try:
+                await run_async(
+                    repo.upsert_worker_heartbeat,
+                    worker_id=worker_id,
+                    bot_username=bot_username,
+                    bot_id=bot_id,
+                    modes=modes,
+                    status="polling",
+                    current_group="",
+                )
+                reclaimed = await run_async(repo.reclaim_expired_leases)
+                if reclaimed:
+                    logger.warning("♻️ ChannelIngest reclaimed %s expired lease(s) from crashed worker(s)", reclaimed)
+
+                claimed = await run_async(
+                    repo.claim_next_ready_group,
+                    worker_id=worker_id,
+                    modes=modes,
+                    debounce_seconds=debounce_seconds,
+                    lease_seconds=lease_seconds,
+                )
+                if not claimed:
+                    await run_async(
+                        repo.upsert_worker_heartbeat,
+                        worker_id=worker_id,
+                        bot_username=bot_username,
+                        bot_id=bot_id,
+                        modes=modes,
+                        status="idle",
+                        current_group="",
+                    )
+                    await asyncio.sleep(poll_interval + random.uniform(0.5, 2.5))
+                    continue
+
+                group_label = f"{claimed['mode']}:{claimed['group_key']}"
+                await run_async(
+                    repo.upsert_worker_heartbeat,
+                    worker_id=worker_id,
+                    bot_username=bot_username,
+                    bot_id=bot_id,
+                    modes=modes,
+                    status="processing",
+                    current_group=group_label,
+                )
+                proc_delta, fail_delta = await _process_channel_ingest_group(
+                    app, repo, worker_id, claimed, lease_seconds=lease_seconds
+                )
+                await run_async(
+                    repo.upsert_worker_heartbeat,
+                    worker_id=worker_id,
+                    bot_username=bot_username,
+                    bot_id=bot_id,
+                    modes=modes,
+                    status="idle",
+                    current_group="",
+                    processed_delta=proc_delta,
+                    failed_delta=fail_delta,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as loop_exc:
+                logger.warning("ChannelIngest worker cycle error (%s): %s", worker_id, loop_exc)
+                await asyncio.sleep(min(poll_interval * 2, 30))
+    except asyncio.CancelledError:
+        logger.info("🛑 ChannelIngest worker stopped cleanly (%s)", worker_id)
+        raise
+
+
+async def ingest_status_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Admin live dashboard for the Distributed Inbox/Storage Channel Queue & Bot Fleet."""
+    if not update.effective_user or update.effective_user.id not in ADMIN_IDS:
+        return
+    from services.channel_ingest import format_ingest_dashboard_html
+
+    repo = _get_ingest_repo(background=False)
+    snapshot = await run_interactive(repo.get_dashboard_snapshot)
+    report = format_ingest_dashboard_html(
+        snapshot,
+        normal_channels=sorted(_get_normal_inbox_channels()),
+        adult_channels=sorted(_get_adult_inbox_channels()),
+        storage_channels=get_storage_channels(),
+    )
+    await update.message.reply_text(report, parse_mode="HTML")
+
+
+async def ingest_retry_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Admin DLQ replay: /ingestretry [all | normal | adult | <item_id>]."""
+    if not update.effective_user or update.effective_user.id not in ADMIN_IDS:
+        return
+    arg = (context.args[0].strip().lower() if context.args else "all")
+    item_id = int(arg) if arg.isdigit() else None
+    mode = arg if arg in ("normal", "adult") else None
+
+    repo = _get_ingest_repo(background=False)
+    count = await run_interactive(repo.retry_dead_letters, item_id=item_id, mode=mode)
+    await update.message.reply_text(
+        f"🔁 <b>ChannelIngest Replay:</b> <b>{count}</b> item(s) re-queued for immediate processing.",
+        parse_mode="HTML",
+    )
+
+
+async def ingest_flush_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Force-flush debounce timers so all queued files process immediately."""
+    if not update.effective_user or update.effective_user.id not in ADMIN_IDS:
+        return
+    repo = _get_ingest_repo(background=False)
+    count = await run_interactive(repo.flush_pending_debounce)
+    await update.message.reply_text(
+        f"⚡ <b>Debounce Flushed:</b> <b>{count}</b> queued item(s) marked ready immediately.",
+        parse_mode="HTML",
+    )
+
+
+async def ingest_pause_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Pause distributed queue processing fleet-wide (passive capture continues safely)."""
+    if not update.effective_user or update.effective_user.id not in ADMIN_IDS:
+        return
+    repo = _get_ingest_repo(background=False)
+    ok = await run_interactive(repo.set_paused, True, f"admin:{update.effective_user.id}")
+    msg = (
+        "⏸️ <b>ChannelIngest PAUSED fleet-wide.</b>\n"
+        "Incoming Inbox files are still captured safely into DB; resume anytime with <code>/ingestresume</code>."
+        if ok else "❌ Could not update pause lock in DB."
+    )
+    await update.message.reply_text(msg, parse_mode="HTML")
+
+
+async def ingest_resume_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Resume distributed queue processing across all bots."""
+    if not update.effective_user or update.effective_user.id not in ADMIN_IDS:
+        return
+    repo = _get_ingest_repo(background=False)
+    ok = await run_interactive(repo.set_paused, False, f"admin:{update.effective_user.id}")
+    msg = (
+        "▶️ <b>ChannelIngest RESUMED fleet-wide.</b> All live bots will resume draining queued files."
+        if ok else "❌ Could not clear pause lock in DB."
+    )
+    await update.message.reply_text(msg, parse_mode="HTML")
+
+
 # ==================== MULTI-BOT SETUP (REPLACES OLD MAIN) ====================
 
 def register_handlers(application: Application):
@@ -22277,6 +23142,20 @@ def register_handlers(application: Application):
         filters.CAPTION & broadcast_caption_filter,
         broadcast_message,
     ))
+
+    # 🛰️ DISTRIBUTED INBOX/STORAGE CHANNEL QUEUE (PASSIVE LISTENER + ADMIN OPS)
+    application.add_handler(CommandHandler("ingeststatus", ingest_status_command))
+    application.add_handler(CommandHandler("ingestretry", ingest_retry_command))
+    application.add_handler(CommandHandler("ingestflush", ingest_flush_command))
+    application.add_handler(CommandHandler("ingestpause", ingest_pause_command))
+    application.add_handler(CommandHandler("ingestresume", ingest_resume_command))
+    application.add_handler(
+        MessageHandler(
+            filters.UpdateType.CHANNEL_POST & (filters.Document.ALL | filters.VIDEO),
+            channel_inbox_listener,
+        ),
+        group=3,
+    )
 
     # The dedicated bridge group is saved as chat history, not sent through
     # the movie-search handler. A later handler group also captures commands.
@@ -22465,7 +23344,8 @@ async def main():
     tokens = [
         os.environ.get("TELEGRAM_BOT_TOKEN"),  # Bot 1
         os.environ.get("BOT_TOKEN_2"),          # Bot 2
-        os.environ.get("BOT_TOKEN_3")           # Bot 3
+        os.environ.get("BOT_TOKEN_3"),          # Bot 3
+        os.environ.get("BOT_TOKEN_4"),          # Bot 4
     ]
 
     # Khali tokens filter karo aur duplicate hatao
@@ -22522,6 +23402,7 @@ async def main():
             await app.updater.start_polling(drop_pending_updates=False)
             worker_tasks.append(asyncio.create_task(auto_delete_worker(app)))
             worker_tasks.append(asyncio.create_task(_batch_recovery_loop(app)))
+            worker_tasks.append(asyncio.create_task(channel_ingest_worker(app)))
             apps.append(app)
 
             startup_stage = "bot identity verification"

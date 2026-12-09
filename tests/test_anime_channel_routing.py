@@ -344,7 +344,7 @@ class AnimeChannelRoutingTests(unittest.TestCase):
 
     def test_download_buttons_and_tmdb_anime_detection_preserved(self):
         _, source = _load_anime_runtime()
-        self.assertEqual(source.count("📤 Click Here To Download 📤"), 11)
+        self.assertEqual(source.count("📤 Click Here To Download 📤"), 12)
         self.assertIn("is_tmdb_anime", source)
         self.assertIn("_TMDB_GENRE_ID_MAP", source)
 

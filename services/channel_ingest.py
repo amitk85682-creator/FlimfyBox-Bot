@@ -1,0 +1,1307 @@
+"""
+Military-Grade Distributed Inbox/Storage Channel + PostgreSQL Queue Engine.
+
+Designed for multi-bot Telegram deployments sharing one repository and one
+PostgreSQL database (e.g. 4 Render bots with independent TELEGRAM_BOT_TOKENs):
+  - Passive `channel_post` ingestion with idempotent UNIQUE(inbox_chat_id, inbox_message_id)
+  - Zero-hop storage optimization when an Inbox channel is also in STORAGE_CHANNELS
+  - Adaptive title-group debounce so multi-quality uploads coalesce into one post
+  - Distributed PostgreSQL group & post locks (`channel_ingest_locks`) + `FOR UPDATE SKIP LOCKED`
+  - Fenced `lease_token` checkpoints so zombie workers cannot corrupt resumed work
+  - Crash-proof stage checkpoints (`movie_id`, partial `storage_map`, `stage`)
+  - FloodWait-aware retry scheduling, exponential backoff, and Dead-Letter Queue (DLQ)
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+
+from services.batch18_automation import is_batch18_song_junk
+from services.batch18_metadata import reconcile_batch18_identity
+
+logger = logging.getLogger(__name__)
+
+PAUSE_LOCK_KEY = "system:ingest_paused"
+VALID_MODES = ("normal", "adult")
+TERMINAL_STATES = ("completed", "duplicate", "downgrade_blocked", "skipped_junk", "dead_letter", "cancelled")
+
+_NORMAL_CLEAN_RE = re.compile(
+    r"(?i)\b("
+    r"480p|540p|720p|1080p|1440p|2160p|4k|uhd|hd|fhd|sd|"
+    r"web[\s.\-_]?dl|web[\s.\-_]?rip|hdrip|bluray|blu[\s.\-_]?ray|brrip|dvdrip|hdts|hdcam|camrip|predvd|cam|ts|"
+    r"x264|x265|h\.?264|h\.?265|hevc|10bit|8bit|aac|ddp?5\.?1|dd5\.?1|ac3|atmos|esub|esubs|msub|msubs|hc|"
+    r"dual[\s.\-_]?audio|multi[\s.\-_]?audio|hindi|english|tamil|telugu|malayalam|kannada|punjabi|bengali|marathi|japanese|korean|org|dubbed|subbed|"
+    r"uncut|unrated|extended|directors?[\s.\-_]?cut|remastered|imax|proper|repack|nf|amzn|dsnp|zee5|jiocinema|sonyliv|hotstar|"
+    r"complete|full[\s.\-_]?movie|mkv|mp4|avi|mov|webm|zip|rar"
+    r")\b"
+)
+_SEASON_EP_RE = re.compile(r"(?i)\b(?:s\d{1,2}\s*e\d{1,3}|s\d{1,2}|season\s*\d{1,2}|ep(?:isode)?\s*\d{1,3}|part\s*\d{1,2}|p\d{1,2}|vol(?:ume)?\s*\d{1,2})\b.*$")
+_HANDLE_OR_URL_RE = re.compile(r"(?i)(?:https?://\S+|t\.me/\S+|@[a-z0-9_]{3,})")
+_YEAR_RE = re.compile(r"\b(19\d{2}|20\d{2})\b")
+_SIZE_RE = re.compile(r"(?i)\b\d+(?:\.\d+)?\s*(?:gb|mb|kb)\b")
+_EXT_RE = re.compile(r"(?i)\.(?:mkv|mp4|avi|mov|wmv|flv|webm|m4v|ts|mpeg|mpg)$")
+
+
+def normalize_channel_id(raw: Any) -> Optional[int]:
+    """Parse a Telegram channel ID string/int into a canonical negative integer when numeric."""
+    if raw is None:
+        return None
+    text = str(raw).strip().strip('"').strip("'").strip()
+    if not text or text.startswith("@"):
+        return None
+    try:
+        value = int(text)
+    except (TypeError, ValueError):
+        return None
+    digits = str(abs(value))
+    if value > 0 and len(digits) >= 9:
+        return int(f"-100{digits}")
+    return value
+
+
+def channel_id_variants(chat_id: Optional[int]) -> Set[int]:
+    """Return canonical and raw -100 variants for reliable channel matching."""
+    if chat_id is None:
+        return set()
+    try:
+        cid = int(chat_id)
+    except (TypeError, ValueError):
+        return set()
+    variants = {cid}
+    s = str(cid)
+    digits = str(abs(cid))
+    if not s.startswith("-100") and len(digits) >= 9:
+        variants.add(int(f"-100{digits}"))
+    elif s.startswith("-100"):
+        bare = s[4:]
+        if bare.isdigit():
+            variants.add(-int(bare))
+    return variants
+
+
+def parse_channel_id_set(*raw_values: Any) -> Set[int]:
+    """Parse one or more comma/space/newline separated env vars into canonical channel IDs."""
+    result: Set[int] = set()
+    for raw in raw_values:
+        if not raw:
+            continue
+        for token in re.split(r"[\s,;]+", str(raw).strip()):
+            cid = normalize_channel_id(token)
+            if cid is not None:
+                result.add(cid)
+    return result
+
+
+def resolve_inbox_mode(
+    chat_id: Optional[int],
+    normal_ids: Iterable[int],
+    adult_ids: Iterable[int],
+) -> Optional[str]:
+    """Determine whether an incoming Telegram channel post belongs to normal or adult inbox."""
+    if chat_id is None:
+        return None
+    incoming_variants = channel_id_variants(chat_id)
+    adult_variants: Set[int] = set()
+    for cid in adult_ids:
+        adult_variants.update(channel_id_variants(cid))
+    if incoming_variants & adult_variants:
+        return "adult"
+
+    normal_variants: Set[int] = set()
+    for cid in normal_ids:
+        normal_variants.update(channel_id_variants(cid))
+    if incoming_variants & normal_variants:
+        return "normal"
+    return None
+
+
+def parse_worker_modes(raw_modes: Optional[str]) -> Tuple[str, ...]:
+    """Parse INGEST_WORKER_MODES env var into a safe tuple of ('normal', 'adult')."""
+    if not raw_modes:
+        return VALID_MODES
+    chosen: List[str] = []
+    for token in re.split(r"[\s,;]+", str(raw_modes).strip().lower()):
+        if token in VALID_MODES and token not in chosen:
+            chosen.append(token)
+    return tuple(chosen) if chosen else VALID_MODES
+
+
+def seed_zero_hop_storage_map(
+    inbox_chat_id: int,
+    inbox_message_id: int,
+    storage_channels: Sequence[int],
+    existing_map: Optional[Dict[str, Any]] = None,
+) -> Tuple[Dict[str, int], List[int], bool]:
+    """
+    Zero-hop storage optimization + crash-safe resume calculator.
+
+    If `inbox_chat_id` is already one of `storage_channels`, pre-populate
+    `storage_map[str(channel_id)] = inbox_message_id` so the bot never wastes a
+    Telegram copy_message() call copying a file back into the same channel.
+    Also preserves any channels already present in `existing_map` from before a crash.
+    """
+    seeded: Dict[str, int] = {}
+    if isinstance(existing_map, str):
+        try:
+            existing_map = json.loads(existing_map)
+        except Exception:
+            existing_map = {}
+    if isinstance(existing_map, dict):
+        for k, v in existing_map.items():
+            if v is not None:
+                try:
+                    seeded[str(k)] = int(v)
+                except (TypeError, ValueError):
+                    pass
+
+    inbox_variants = channel_id_variants(inbox_chat_id)
+    zero_hop_used = False
+    missing: List[int] = []
+
+    for target_chat in storage_channels:
+        target_key = str(target_chat)
+        if target_key in seeded:
+            continue
+        if channel_id_variants(target_chat) & inbox_variants:
+            seeded[target_key] = int(inbox_message_id)
+            zero_hop_used = True
+            continue
+        missing.append(int(target_chat))
+
+    return seeded, missing, zero_hop_used
+
+
+def is_ingest_junk_file(mode: str, file_name: str, caption: str = "", mime_type: str = "") -> bool:
+    """Reject audio-only tracks, music videos, trailers, and promotional spam."""
+    mime = (mime_type or "").lower()
+    if mime.startswith("audio/"):
+        return True
+    return is_batch18_song_junk(file_name or "", caption or "")
+
+
+def _clean_normal_title_and_year(raw_text: str) -> Tuple[str, str]:
+    text = str(raw_text or "").strip()
+    if not text:
+        return "", ""
+    # Take first meaningful non-empty line for captions
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    first = lines[0] if lines else text
+    first = _HANDLE_OR_URL_RE.sub(" ", first)
+    first = _EXT_RE.sub("", first)
+    first = re.sub(r"[\[\](){}|•✦★🎬🔥🔞📦👉]+", " ", first)
+    first = re.sub(r"[._]+", " ", first)
+    first = _SIZE_RE.sub(" ", first)
+
+    year = ""
+    year_matches = _YEAR_RE.findall(first)
+    if year_matches:
+        year = year_matches[0]
+        first = first.split(year, 1)[0]
+
+    first = _SEASON_EP_RE.sub("", first)
+    first = _NORMAL_CLEAN_RE.sub(" ", first)
+    first = re.sub(r"[\-:–—]+$", "", first)
+    first = re.sub(r"\s+", " ", first).strip(" -_.")
+    return first, year
+
+
+def compute_ingest_group_identity(
+    mode: str,
+    file_name: str,
+    caption: str = "",
+    forward_title: str = "",
+    fallback_id: str = "",
+) -> Dict[str, str]:
+    """Compute a stable deterministic (group_key, title, year) for queue coalescing."""
+    if mode == "adult":
+        reconciled = reconcile_batch18_identity(
+            caption_raw=caption or "",
+            filename_raw=file_name or "",
+            forward_title=forward_title or "",
+        )
+        title = (reconciled.get("title") or "").strip()
+        year = str(reconciled.get("year") or "").strip()
+        jav_code = str(reconciled.get("jav_code") or "").strip().upper()
+        norm = re.sub(r"[^a-z0-9]+", "", title.lower())
+        if jav_code:
+            key = f"jav:{jav_code.lower()}"
+        elif norm:
+            key = f"{norm}::{year}" if year else norm
+        else:
+            key = f"item:{fallback_id or uuid.uuid4().hex[:10]}"
+        return {"group_key": key[:160], "title": title or (file_name or "Untitled")[:120], "year": year}
+
+    # Normal movies / series / anime
+    fn_title, fn_year = _clean_normal_title_and_year(file_name)
+    cap_title, cap_year = _clean_normal_title_and_year(caption)
+    title = fn_title if len(fn_title) >= 2 else cap_title
+    if not title:
+        title = cap_title or fn_title
+    year = fn_year or cap_year
+    norm = re.sub(r"[^a-z0-9]+", "", (title or "").lower())
+    if norm:
+        key = f"{norm}::{year}" if year else norm
+    else:
+        key = f"item:{fallback_id or uuid.uuid4().hex[:10]}"
+    return {"group_key": key[:160], "title": title or (file_name or "Untitled")[:120], "year": year}
+
+
+def compute_ingest_retry_delay(attempts: int, retry_after: Optional[float] = None) -> float:
+    """FloodWait-aware exponential backoff for failed queue items."""
+    if retry_after is not None:
+        try:
+            wait = float(retry_after)
+            if wait > 0:
+                return min(max(wait + 2.0, 5.0), 900.0)
+        except (TypeError, ValueError):
+            pass
+    schedule = (30.0, 120.0, 300.0, 900.0, 1800.0)
+    idx = max(0, min(int(attempts) - 1, len(schedule) - 1))
+    return schedule[idx]
+
+
+def is_permanent_ingest_error(exc: Exception) -> bool:
+    """Identify errors where retrying will never succeed so items move to DLQ immediately."""
+    name = type(exc).__name__
+    msg = str(exc or "").lower()
+    if name in ("UnsupportedMedia",):
+        return True
+    if "message to copy not found" in msg or "message_id_invalid" in msg or "chat not found" in msg:
+        return True
+    return False
+
+
+def format_ingest_dashboard_html(
+    snapshot: Dict[str, Any],
+    *,
+    normal_channels: Sequence[int],
+    adult_channels: Sequence[int],
+    storage_channels: Sequence[int],
+) -> str:
+    """Render an executive HTML ops report for /ingeststatus."""
+    from html import escape as html_escape
+
+    paused = bool(snapshot.get("paused"))
+    counts = snapshot.get("state_counts") or {}
+    workers = snapshot.get("workers") or []
+    recent_dlq = snapshot.get("recent_dead_letters") or []
+
+    storage_variants: Set[int] = set()
+    for cid in storage_channels:
+        storage_variants.update(channel_id_variants(cid))
+
+    def _fmt_ch_list(cids: Sequence[int]) -> str:
+        if not cids:
+            return "<i>Not configured</i>"
+        parts = []
+        for cid in sorted(set(cids)):
+            zero_hop = " ⚡Zero-Hop" if (channel_id_variants(cid) & storage_variants) else ""
+            parts.append(f"<code>{cid}</code>{zero_hop}")
+        return ", ".join(parts)
+
+    state_icon = "⏸️ <b>PAUSED</b>" if paused else "🟢 <b>ACTIVE</b>"
+    lines = [
+        f"🛰️ <b>Distributed Channel Ingest Control</b> — {state_icon}",
+        "",
+        f"📥 <b>Normal Inbox:</b> {_fmt_ch_list(normal_channels)}",
+        f"🔞 <b>Adult Inbox:</b> {_fmt_ch_list(adult_channels)}",
+        "",
+        "📊 <b>Queue Telemetry:</b>",
+        (
+            f"• Pending: <b>{counts.get('pending', 0)}</b> | "
+            f"Claimed: <b>{counts.get('claimed', 0)}</b> | "
+            f"Retry Wait: <b>{counts.get('retry_wait', 0)}</b>"
+        ),
+        (
+            f"• Completed: <b>{counts.get('completed', 0)}</b> | "
+            f"Duplicate: <b>{counts.get('duplicate', 0)}</b> | "
+            f"Downgrade Blocked: <b>{counts.get('downgrade_blocked', 0)}</b>"
+        ),
+        (
+            f"• Junk Skipped: <b>{counts.get('skipped_junk', 0)}</b> | "
+            f"Dead Letter (DLQ): <b>{counts.get('dead_letter', 0)}</b>"
+        ),
+        "",
+        f"🤖 <b>Live Bot Fleet ({len(workers)}):</b>",
+    ]
+    if not workers:
+        lines.append("• <i>No active worker heartbeats in last 5 min</i>")
+    else:
+        for w in workers[:8]:
+            uname = html_escape(str(w.get("bot_username") or w.get("worker_id") or "bot"))
+            st = html_escape(str(w.get("status") or "idle"))
+            grp = html_escape(str(w.get("current_group") or ""))
+            proc = int(w.get("processed_count") or 0)
+            fail = int(w.get("failed_count") or 0)
+            grp_txt = f" → <code>{grp[:35]}</code>" if grp else ""
+            lines.append(f"• @{uname} [{st}] ✅{proc} ❌{fail}{grp_txt}")
+
+    if recent_dlq:
+        lines.append("")
+        lines.append("🚨 <b>Recent Dead-Letters (use <code>/ingestretry</code>):</b>")
+        for dlq in recent_dlq[:5]:
+            title = html_escape(str(dlq.get("detected_title") or dlq.get("file_name") or "Item")[:40])
+            err = html_escape(str(dlq.get("error_class") or "Error")[:30])
+            detail = html_escape(str(dlq.get("error_detail") or "")[:60])
+            lines.append(
+                f"• <code>#{dlq.get('id')}</code> [{html_escape(str(dlq.get('mode')))}] "
+                f"{title} — <code>{err}</code> {detail}"
+            )
+
+    lines.append("")
+    lines.append("⚙️ Commands: <code>/ingestflush</code> | <code>/ingestretry</code> | <code>/ingestpause</code> | <code>/ingestresume</code>")
+    return "\n".join(lines)
+
+
+class ChannelIngestRepository:
+    """
+    PostgreSQL-backed distributed queue repository.
+
+    Uses dependency-injected `get_conn` / `close_conn` callables so it integrates
+    with main.py's self-healing connection pool and stays 100% unit-testable.
+    """
+
+    def __init__(self, get_conn: Callable[[], Any], close_conn: Callable[[Any], None]):
+        self._get_conn = get_conn
+        self._close_conn = close_conn
+
+    def enqueue_channel_file(
+        self,
+        *,
+        mode: str,
+        inbox_chat_id: int,
+        inbox_message_id: int,
+        media_type: str,
+        file_unique_id: Optional[str],
+        file_id: Optional[str],
+        file_name: str,
+        file_size: int,
+        caption: str,
+        forward_title: str,
+        group_key: str,
+        detected_title: str,
+        detected_year: str,
+        ingested_by_bot: str = "",
+        initial_state: str = "pending",
+        initial_stage: str = "queued",
+        error_detail: Optional[str] = None,
+    ) -> Optional[int]:
+        """Idempotently enqueue a channel file. Returns new row id or None if already recorded."""
+        conn = self._get_conn()
+        if not conn:
+            return None
+        try:
+            state = initial_state
+            stage = initial_stage
+            completed_now = state in TERMINAL_STATES
+            with conn.cursor() as cur:
+                if state == "pending" and file_unique_id:
+                    cur.execute(
+                        """
+                        SELECT id FROM channel_ingest_queue
+                        WHERE file_unique_id = %s
+                          AND state IN ('pending', 'claimed', 'retry_wait', 'completed')
+                        LIMIT 1
+                        """,
+                        (file_unique_id,),
+                    )
+                    if cur.fetchone() is not None:
+                        state = "duplicate"
+                        stage = "completed"
+                        completed_now = True
+
+                cur.execute(
+                    """
+                    INSERT INTO channel_ingest_queue (
+                        mode, inbox_chat_id, inbox_message_id, media_type,
+                        file_unique_id, file_id, file_name, file_size,
+                        caption, forward_title, group_key, detected_title, detected_year,
+                        state, stage, ingested_by_bot, error_detail, completed_at
+                    )
+                    VALUES (
+                        %s, %s, %s, %s,
+                        %s, %s, %s, %s,
+                        %s, %s, %s, %s, %s,
+                        %s, %s, %s, %s,
+                        CASE WHEN %s THEN CURRENT_TIMESTAMP ELSE NULL END
+                    )
+                    ON CONFLICT (inbox_chat_id, inbox_message_id) DO NOTHING
+                    RETURNING id
+                    """,
+                    (
+                        mode,
+                        int(inbox_chat_id),
+                        int(inbox_message_id),
+                        media_type or "document",
+                        file_unique_id,
+                        file_id,
+                        (file_name or "")[:500],
+                        int(file_size or 0),
+                        (caption or "")[:4000],
+                        (forward_title or "")[:300],
+                        (group_key or "")[:160],
+                        (detected_title or "")[:300],
+                        (detected_year or "")[:16],
+                        state,
+                        stage,
+                        (ingested_by_bot or "")[:120],
+                        (error_detail or None),
+                        completed_now,
+                    ),
+                )
+                row = cur.fetchone()
+            conn.commit()
+            return int(row[0]) if row else None
+        except Exception as exc:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            logger.warning("channel_ingest enqueue failed: %s", exc)
+            return None
+        finally:
+            self._close_conn(conn)
+
+    def is_paused(self) -> bool:
+        conn = self._get_conn()
+        if not conn:
+            return False
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT 1 FROM channel_ingest_locks WHERE lock_key = %s AND expires_at > CURRENT_TIMESTAMP",
+                    (PAUSE_LOCK_KEY,),
+                )
+                return cur.fetchone() is not None
+        except Exception:
+            return False
+        finally:
+            self._close_conn(conn)
+
+    def set_paused(self, paused: bool, owner_id: str) -> bool:
+        conn = self._get_conn()
+        if not conn:
+            return False
+        try:
+            with conn.cursor() as cur:
+                if paused:
+                    cur.execute(
+                        """
+                        INSERT INTO channel_ingest_locks (lock_key, owner_id, lease_token, expires_at)
+                        VALUES (%s, %s, %s, CURRENT_TIMESTAMP + INTERVAL '365 days')
+                        ON CONFLICT (lock_key) DO UPDATE
+                            SET owner_id = EXCLUDED.owner_id,
+                                lease_token = EXCLUDED.lease_token,
+                                acquired_at = CURRENT_TIMESTAMP,
+                                expires_at = EXCLUDED.expires_at
+                        """,
+                        (PAUSE_LOCK_KEY, owner_id, uuid.uuid4().hex),
+                    )
+                else:
+                    cur.execute("DELETE FROM channel_ingest_locks WHERE lock_key = %s", (PAUSE_LOCK_KEY,))
+            conn.commit()
+            return True
+        except Exception as exc:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            logger.warning("channel_ingest set_paused failed: %s", exc)
+            return False
+        finally:
+            self._close_conn(conn)
+
+    def reclaim_expired_leases(self) -> int:
+        """
+        Rescue work from dead/restarted bots without losing already-checkpointed
+        `movie_id` or `storage_map` progress.
+        """
+        conn = self._get_conn()
+        if not conn:
+            return 0
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    DELETE FROM channel_ingest_locks
+                    WHERE expires_at <= CURRENT_TIMESTAMP
+                      AND lock_key <> %s
+                    """,
+                    (PAUSE_LOCK_KEY,),
+                )
+                cur.execute(
+                    """
+                    UPDATE channel_ingest_queue
+                    SET state = CASE
+                            WHEN attempts >= max_attempts THEN 'dead_letter'
+                            ELSE 'pending'
+                        END,
+                        leased_by = NULL,
+                        lease_token = NULL,
+                        lease_expires_at = NULL,
+                        next_retry_at = CURRENT_TIMESTAMP,
+                        error_class = CASE
+                            WHEN attempts >= max_attempts THEN COALESCE(error_class, 'LeaseExpiredMaxAttempts')
+                            ELSE 'LeaseReclaimed'
+                        END,
+                        error_detail = CASE
+                            WHEN attempts >= max_attempts THEN COALESCE(error_detail, 'Worker crashed repeatedly before completion')
+                            ELSE 'Reclaimed after worker lease expired; resuming from last checkpoint'
+                        END,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE state = 'claimed'
+                      AND lease_expires_at <= CURRENT_TIMESTAMP
+                    RETURNING id
+                    """
+                )
+                reclaimed = len(cur.fetchall() or [])
+            conn.commit()
+            return reclaimed
+        except Exception as exc:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            logger.warning("channel_ingest reclaim_expired_leases failed: %s", exc)
+            return 0
+        finally:
+            self._close_conn(conn)
+
+    def claim_next_ready_group(
+        self,
+        *,
+        worker_id: str,
+        modes: Sequence[str] = VALID_MODES,
+        debounce_seconds: int = 90,
+        max_group_wait_seconds: int = 600,
+        max_group_size: int = 25,
+        lease_seconds: int = 180,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Atomically acquire a distributed title-group lock and claim all ready items
+        for that `(mode, group_key)` using `FOR UPDATE SKIP LOCKED`.
+        """
+        valid_modes = [m for m in modes if m in VALID_MODES]
+        if not valid_modes:
+            return None
+
+        conn = self._get_conn()
+        if not conn:
+            return None
+        try:
+            lease_token = uuid.uuid4().hex
+            with conn.cursor() as cur:
+                # 1. Respect global pause sentinel
+                cur.execute(
+                    "SELECT 1 FROM channel_ingest_locks WHERE lock_key = %s AND expires_at > CURRENT_TIMESTAMP",
+                    (PAUSE_LOCK_KEY,),
+                )
+                if cur.fetchone() is not None:
+                    conn.rollback()
+                    return None
+
+                # 2. Pick the oldest ready & unlocked title group satisfying debounce rules
+                cur.execute(
+                    """
+                    SELECT q.mode, q.group_key
+                    FROM channel_ingest_queue q
+                    WHERE q.mode = ANY(%s)
+                      AND q.state IN ('pending', 'retry_wait')
+                      AND q.next_retry_at <= CURRENT_TIMESTAMP
+                      AND NOT EXISTS (
+                          SELECT 1 FROM channel_ingest_locks l
+                          WHERE l.lock_key = ('group:' || q.mode || ':' || q.group_key)
+                            AND l.expires_at > CURRENT_TIMESTAMP
+                      )
+                    GROUP BY q.mode, q.group_key
+                    HAVING MAX(q.created_at) <= CURRENT_TIMESTAMP - make_interval(secs => %s)
+                        OR MIN(q.created_at) <= CURRENT_TIMESTAMP - make_interval(secs => %s)
+                        OR COUNT(*) >= %s
+                        OR BOOL_OR(q.state = 'retry_wait')
+                        OR BOOL_OR(q.next_retry_at <= q.created_at - INTERVAL '1 second')
+                    ORDER BY MIN(q.next_retry_at) ASC, MIN(q.created_at) ASC
+                    LIMIT 1
+                    """,
+                    (
+                        valid_modes,
+                        int(max(0, debounce_seconds)),
+                        int(max(1, max_group_wait_seconds)),
+                        int(max(1, max_group_size)),
+                    ),
+                )
+                group_row = cur.fetchone()
+                if not group_row:
+                    conn.rollback()
+                    return None
+
+                mode, group_key = group_row[0], group_row[1]
+                lock_key = f"group:{mode}:{group_key}"
+
+                # 3. Acquire distributed group lock (atomic across all 4 bots)
+                cur.execute(
+                    """
+                    INSERT INTO channel_ingest_locks (lock_key, owner_id, lease_token, expires_at)
+                    VALUES (%s, %s, %s, CURRENT_TIMESTAMP + make_interval(secs => %s))
+                    ON CONFLICT (lock_key) DO UPDATE
+                        SET owner_id = EXCLUDED.owner_id,
+                            lease_token = EXCLUDED.lease_token,
+                            acquired_at = CURRENT_TIMESTAMP,
+                            expires_at = EXCLUDED.expires_at
+                        WHERE channel_ingest_locks.expires_at <= CURRENT_TIMESTAMP
+                    RETURNING lock_key
+                    """,
+                    (lock_key, worker_id, lease_token, int(max(30, lease_seconds))),
+                )
+                if cur.fetchone() is None:
+                    conn.rollback()
+                    return None
+
+                # 4. Claim ready rows in this title group via FOR UPDATE SKIP LOCKED
+                cur.execute(
+                    """
+                    SELECT id
+                    FROM channel_ingest_queue
+                    WHERE mode = %s
+                      AND group_key = %s
+                      AND state IN ('pending', 'retry_wait')
+                      AND next_retry_at <= CURRENT_TIMESTAMP
+                    ORDER BY id ASC
+                    FOR UPDATE SKIP LOCKED
+                    LIMIT %s
+                    """,
+                    (mode, group_key, int(max(1, max_group_size))),
+                )
+                item_ids = [int(r[0]) for r in (cur.fetchall() or [])]
+                if not item_ids:
+                    cur.execute(
+                        "DELETE FROM channel_ingest_locks WHERE lock_key = %s AND lease_token = %s",
+                        (lock_key, lease_token),
+                    )
+                    conn.commit()
+                    return None
+
+                cur.execute(
+                    """
+                    UPDATE channel_ingest_queue
+                    SET state = 'claimed',
+                        leased_by = %s,
+                        lease_token = %s,
+                        lease_expires_at = CURRENT_TIMESTAMP + make_interval(secs => %s),
+                        attempts = attempts + 1,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ANY(%s)
+                    RETURNING
+                        id, mode, inbox_chat_id, inbox_message_id, media_type,
+                        file_unique_id, file_id, file_name, file_size, caption,
+                        forward_title, group_key, detected_title, detected_year,
+                        stage, attempts, max_attempts, movie_id, movie_file_id,
+                        storage_map, posted_channel_ids
+                    """,
+                    (worker_id, lease_token, int(max(30, lease_seconds)), item_ids),
+                )
+                rows = cur.fetchall() or []
+            conn.commit()
+
+            items = []
+            for r in rows:
+                s_map = r[19]
+                if isinstance(s_map, str):
+                    try:
+                        s_map = json.loads(s_map)
+                    except Exception:
+                        s_map = {}
+                p_ch = r[20]
+                if isinstance(p_ch, str):
+                    try:
+                        p_ch = json.loads(p_ch)
+                    except Exception:
+                        p_ch = []
+                items.append({
+                    "id": int(r[0]),
+                    "mode": r[1],
+                    "inbox_chat_id": int(r[2]),
+                    "inbox_message_id": int(r[3]),
+                    "media_type": r[4] or "document",
+                    "file_unique_id": r[5],
+                    "file_id": r[6],
+                    "file_name": r[7] or "File",
+                    "file_size": int(r[8] or 0),
+                    "caption": r[9] or "",
+                    "forward_title": r[10] or "",
+                    "group_key": r[11] or group_key,
+                    "detected_title": r[12] or "",
+                    "detected_year": r[13] or "",
+                    "stage": r[14] or "queued",
+                    "attempts": int(r[15] or 1),
+                    "max_attempts": int(r[16] or 6),
+                    "movie_id": r[17],
+                    "movie_file_id": r[18],
+                    "storage_map": dict(s_map or {}),
+                    "posted_channel_ids": list(p_ch or []),
+                })
+
+            return {
+                "mode": mode,
+                "group_key": group_key,
+                "lock_key": lock_key,
+                "lease_token": lease_token,
+                "items": items,
+            }
+        except Exception as exc:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            logger.warning("channel_ingest claim_next_ready_group failed: %s", exc)
+            return None
+        finally:
+            self._close_conn(conn)
+
+    def renew_lease(
+        self,
+        item_ids: Sequence[int],
+        lock_key: str,
+        lease_token: str,
+        lease_seconds: int = 180,
+    ) -> bool:
+        """Extend both group lock and claimed item leases while worker is healthy."""
+        if not item_ids:
+            return False
+        conn = self._get_conn()
+        if not conn:
+            return False
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE channel_ingest_locks
+                    SET expires_at = CURRENT_TIMESTAMP + make_interval(secs => %s)
+                    WHERE lock_key = %s AND lease_token = %s
+                    """,
+                    (int(max(30, lease_seconds)), lock_key, lease_token),
+                )
+                lock_ok = cur.rowcount > 0
+                cur.execute(
+                    """
+                    UPDATE channel_ingest_queue
+                    SET lease_expires_at = CURRENT_TIMESTAMP + make_interval(secs => %s),
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ANY(%s)
+                      AND state = 'claimed'
+                      AND lease_token = %s
+                    """,
+                    (int(max(30, lease_seconds)), list(item_ids), lease_token),
+                )
+            conn.commit()
+            return lock_ok
+        except Exception as exc:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            logger.warning("channel_ingest renew_lease failed: %s", exc)
+            return False
+        finally:
+            self._close_conn(conn)
+
+    def checkpoint_item(self, item_id: int, lease_token: str, **fields: Any) -> bool:
+        """
+        Fenced checkpoint update: succeeds ONLY if `lease_token` still matches the active lease.
+        Prevents split-brain/zombie workers from overwriting resumed checkpoints.
+        """
+        allowed = {
+            "stage", "movie_id", "movie_file_id", "storage_map",
+            "posted_channel_ids", "error_class", "error_detail",
+        }
+        updates = {k: v for k, v in fields.items() if k in allowed}
+        if not updates:
+            return True
+
+        assignments = []
+        values: List[Any] = []
+        for key, val in updates.items():
+            if key in ("storage_map", "posted_channel_ids"):
+                assignments.append(f"{key} = %s::jsonb")
+                values.append(json.dumps(val if val is not None else ({} if key == "storage_map" else [])))
+            else:
+                assignments.append(f"{key} = %s")
+                values.append(val)
+        assignments.append("updated_at = CURRENT_TIMESTAMP")
+
+        conn = self._get_conn()
+        if not conn:
+            return False
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE channel_ingest_queue SET "
+                    + ", ".join(assignments)
+                    + " WHERE id = %s AND lease_token = %s",
+                    values + [int(item_id), lease_token],
+                )
+                updated = cur.rowcount > 0
+            conn.commit()
+            return updated
+        except Exception as exc:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            logger.warning("channel_ingest checkpoint_item failed (id=%s): %s", item_id, exc)
+            return False
+        finally:
+            self._close_conn(conn)
+
+    def mark_item_terminal(
+        self,
+        item_id: int,
+        lease_token: str,
+        state: str,
+        *,
+        stage: str = "completed",
+        movie_id: Optional[int] = None,
+        movie_file_id: Optional[int] = None,
+        storage_map: Optional[Dict[str, Any]] = None,
+        posted_channel_ids: Optional[List[Any]] = None,
+        error_class: Optional[str] = None,
+        error_detail: Optional[str] = None,
+    ) -> bool:
+        """Transition a leased item to a terminal state and release its lease."""
+        if state not in TERMINAL_STATES:
+            raise ValueError(f"Invalid terminal state: {state}")
+        conn = self._get_conn()
+        if not conn:
+            return False
+        try:
+            assignments = [
+                "state = %s",
+                "stage = %s",
+                "leased_by = NULL",
+                "lease_token = NULL",
+                "lease_expires_at = NULL",
+                "error_class = %s",
+                "error_detail = %s",
+                "completed_at = CURRENT_TIMESTAMP",
+                "updated_at = CURRENT_TIMESTAMP",
+            ]
+            values: List[Any] = [state, stage, error_class, error_detail]
+            if movie_id is not None:
+                assignments.append("movie_id = %s")
+                values.append(movie_id)
+            if movie_file_id is not None:
+                assignments.append("movie_file_id = %s")
+                values.append(movie_file_id)
+            if storage_map is not None:
+                assignments.append("storage_map = %s::jsonb")
+                values.append(json.dumps(storage_map))
+            if posted_channel_ids is not None:
+                assignments.append("posted_channel_ids = %s::jsonb")
+                values.append(json.dumps(posted_channel_ids))
+
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE channel_ingest_queue SET "
+                    + ", ".join(assignments)
+                    + " WHERE id = %s AND lease_token = %s",
+                    values + [int(item_id), lease_token],
+                )
+                ok = cur.rowcount > 0
+            conn.commit()
+            return ok
+        except Exception as exc:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            logger.warning("channel_ingest mark_item_terminal failed (id=%s): %s", item_id, exc)
+            return False
+        finally:
+            self._close_conn(conn)
+
+    def mark_item_retry_or_dlq(
+        self,
+        item_id: int,
+        lease_token: str,
+        *,
+        attempts: int,
+        max_attempts: int,
+        error_class: str,
+        error_detail: str,
+        stage: Optional[str] = None,
+        retry_after: Optional[float] = None,
+        force_dlq: bool = False,
+    ) -> str:
+        """
+        Schedule a FloodWait/exponential retry OR escalate to `dead_letter` once
+        `attempts >= max_attempts` (or on permanent errors). Returns new state.
+        """
+        to_dlq = bool(force_dlq or int(attempts) >= int(max_attempts))
+        new_state = "dead_letter" if to_dlq else "retry_wait"
+        delay_seconds = 0.0 if to_dlq else compute_ingest_retry_delay(attempts, retry_after=retry_after)
+        conn = self._get_conn()
+        if not conn:
+            return new_state
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE channel_ingest_queue
+                    SET state = %s,
+                        stage = COALESCE(%s, stage),
+                        leased_by = NULL,
+                        lease_token = NULL,
+                        lease_expires_at = NULL,
+                        next_retry_at = CURRENT_TIMESTAMP + make_interval(secs => %s),
+                        error_class = %s,
+                        error_detail = %s,
+                        completed_at = CASE WHEN %s THEN CURRENT_TIMESTAMP ELSE completed_at END,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE id = %s AND lease_token = %s
+                    """,
+                    (
+                        new_state,
+                        stage,
+                        float(delay_seconds),
+                        (error_class or "Error")[:120],
+                        (error_detail or "")[:500],
+                        to_dlq,
+                        int(item_id),
+                        lease_token,
+                    ),
+                )
+            conn.commit()
+            return new_state
+        except Exception as exc:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            logger.warning("channel_ingest mark_item_retry_or_dlq failed (id=%s): %s", item_id, exc)
+            return new_state
+        finally:
+            self._close_conn(conn)
+
+    def release_group_lease(
+        self,
+        item_ids: Sequence[int],
+        lock_key: str,
+        lease_token: str,
+        *,
+        requeue_unfinished: bool = True,
+        retry_delay_seconds: float = 0.0,
+    ) -> None:
+        """Release the group lock and optionally return still-claimed items to pending/retry_wait."""
+        conn = self._get_conn()
+        if not conn:
+            return
+        try:
+            with conn.cursor() as cur:
+                if requeue_unfinished and item_ids:
+                    next_state = "retry_wait" if retry_delay_seconds > 0 else "pending"
+                    cur.execute(
+                        """
+                        UPDATE channel_ingest_queue
+                        SET state = %s,
+                            leased_by = NULL,
+                            lease_token = NULL,
+                            lease_expires_at = NULL,
+                            next_retry_at = CURRENT_TIMESTAMP + make_interval(secs => %s),
+                            updated_at = CURRENT_TIMESTAMP
+                        WHERE id = ANY(%s)
+                          AND state = 'claimed'
+                          AND lease_token = %s
+                        """,
+                        (next_state, float(max(0.0, retry_delay_seconds)), list(item_ids), lease_token),
+                    )
+                cur.execute(
+                    "DELETE FROM channel_ingest_locks WHERE lock_key = %s AND lease_token = %s",
+                    (lock_key, lease_token),
+                )
+            conn.commit()
+        except Exception as exc:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            logger.warning("channel_ingest release_group_lease failed: %s", exc)
+        finally:
+            self._close_conn(conn)
+
+    def acquire_post_lock(
+        self,
+        mode: str,
+        movie_id: int,
+        owner_id: str,
+        lease_seconds: int = 120,
+    ) -> Optional[str]:
+        """Distributed at-most-once posting guard across all bots for (mode, movie_id)."""
+        conn = self._get_conn()
+        if not conn:
+            return None
+        lock_key = f"post:{mode}:{movie_id}"
+        token = uuid.uuid4().hex
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO channel_ingest_locks (lock_key, owner_id, lease_token, expires_at)
+                    VALUES (%s, %s, %s, CURRENT_TIMESTAMP + make_interval(secs => %s))
+                    ON CONFLICT (lock_key) DO UPDATE
+                        SET owner_id = EXCLUDED.owner_id,
+                            lease_token = EXCLUDED.lease_token,
+                            acquired_at = CURRENT_TIMESTAMP,
+                            expires_at = EXCLUDED.expires_at
+                        WHERE channel_ingest_locks.expires_at <= CURRENT_TIMESTAMP
+                    RETURNING lease_token
+                    """,
+                    (lock_key, owner_id, token, int(max(30, lease_seconds))),
+                )
+                row = cur.fetchone()
+            conn.commit()
+            return str(row[0]) if row else None
+        except Exception as exc:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            logger.warning("channel_ingest acquire_post_lock failed: %s", exc)
+            return None
+        finally:
+            self._close_conn(conn)
+
+    def release_post_lock(self, mode: str, movie_id: int, lease_token: str) -> None:
+        if not lease_token:
+            return
+        conn = self._get_conn()
+        if not conn:
+            return
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "DELETE FROM channel_ingest_locks WHERE lock_key = %s AND lease_token = %s",
+                    (f"post:{mode}:{movie_id}", lease_token),
+                )
+            conn.commit()
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+        finally:
+            self._close_conn(conn)
+
+    def upsert_worker_heartbeat(
+        self,
+        *,
+        worker_id: str,
+        bot_username: str,
+        bot_id: Optional[int],
+        modes: Sequence[str],
+        status: str,
+        current_group: str = "",
+        processed_delta: int = 0,
+        failed_delta: int = 0,
+    ) -> None:
+        conn = self._get_conn()
+        if not conn:
+            return
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO channel_ingest_workers (
+                        worker_id, bot_username, bot_id, modes, status,
+                        current_group, processed_count, failed_count, last_heartbeat
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP)
+                    ON CONFLICT (worker_id) DO UPDATE
+                        SET bot_username = EXCLUDED.bot_username,
+                            bot_id = EXCLUDED.bot_id,
+                            modes = EXCLUDED.modes,
+                            status = EXCLUDED.status,
+                            current_group = EXCLUDED.current_group,
+                            processed_count = channel_ingest_workers.processed_count + %s,
+                            failed_count = channel_ingest_workers.failed_count + %s,
+                            last_heartbeat = CURRENT_TIMESTAMP
+                    """,
+                    (
+                        worker_id,
+                        (bot_username or "")[:120],
+                        bot_id,
+                        ",".join(modes),
+                        status[:40],
+                        (current_group or "")[:160],
+                        int(processed_delta),
+                        int(failed_delta),
+                        int(processed_delta),
+                        int(failed_delta),
+                    ),
+                )
+            conn.commit()
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+        finally:
+            self._close_conn(conn)
+
+    def retry_dead_letters(
+        self,
+        *,
+        item_id: Optional[int] = None,
+        mode: Optional[str] = None,
+    ) -> int:
+        """Re-queue dead_letter / retry_wait items back to immediate pending execution."""
+        conn = self._get_conn()
+        if not conn:
+            return 0
+        try:
+            where = ["state IN ('dead_letter', 'retry_wait')"]
+            params: List[Any] = []
+            if item_id is not None:
+                where.append("id = %s")
+                params.append(int(item_id))
+            if mode in VALID_MODES:
+                where.append("mode = %s")
+                params.append(mode)
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"""
+                    UPDATE channel_ingest_queue
+                    SET state = 'pending',
+                        attempts = 0,
+                        leased_by = NULL,
+                        lease_token = NULL,
+                        lease_expires_at = NULL,
+                        next_retry_at = created_at - INTERVAL '2 seconds',
+                        error_class = NULL,
+                        error_detail = NULL,
+                        completed_at = NULL,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE {' AND '.join(where)}
+                    RETURNING id
+                    """,
+                    params,
+                )
+                count = len(cur.fetchall() or [])
+            conn.commit()
+            return count
+        except Exception as exc:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            logger.warning("channel_ingest retry_dead_letters failed: %s", exc)
+            return 0
+        finally:
+            self._close_conn(conn)
+
+    def flush_pending_debounce(self) -> int:
+        """Make all pending/retry_wait groups immediately eligible without waiting for debounce."""
+        conn = self._get_conn()
+        if not conn:
+            return 0
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE channel_ingest_queue
+                    SET next_retry_at = created_at - INTERVAL '2 seconds',
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE state IN ('pending', 'retry_wait')
+                    RETURNING id
+                    """
+                )
+                count = len(cur.fetchall() or [])
+            conn.commit()
+            return count
+        except Exception as exc:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            logger.warning("channel_ingest flush_pending_debounce failed: %s", exc)
+            return 0
+        finally:
+            self._close_conn(conn)
+
+    def get_dashboard_snapshot(self) -> Dict[str, Any]:
+        """Return live fleet status, state counts, pause flag, and recent dead letters."""
+        conn = self._get_conn()
+        if not conn:
+            return {"paused": False, "state_counts": {}, "workers": [], "recent_dead_letters": []}
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT 1 FROM channel_ingest_locks WHERE lock_key = %s AND expires_at > CURRENT_TIMESTAMP",
+                    (PAUSE_LOCK_KEY,),
+                )
+                paused = cur.fetchone() is not None
+
+                cur.execute("SELECT state, COUNT(*) FROM channel_ingest_queue GROUP BY state")
+                state_counts = {str(r[0]): int(r[1]) for r in (cur.fetchall() or [])}
+
+                cur.execute(
+                    """
+                    SELECT worker_id, bot_username, modes, status, current_group,
+                           processed_count, failed_count, last_heartbeat
+                    FROM channel_ingest_workers
+                    WHERE last_heartbeat >= CURRENT_TIMESTAMP - INTERVAL '5 minutes'
+                    ORDER BY last_heartbeat DESC
+                    LIMIT 12
+                    """
+                )
+                workers = [
+                    {
+                        "worker_id": r[0],
+                        "bot_username": r[1],
+                        "modes": r[2],
+                        "status": r[3],
+                        "current_group": r[4],
+                        "processed_count": int(r[5] or 0),
+                        "failed_count": int(r[6] or 0),
+                        "last_heartbeat": r[7],
+                    }
+                    for r in (cur.fetchall() or [])
+                ]
+
+                cur.execute(
+                    """
+                    SELECT id, mode, detected_title, file_name, error_class, error_detail, stage, attempts
+                    FROM channel_ingest_queue
+                    WHERE state = 'dead_letter'
+                    ORDER BY updated_at DESC
+                    LIMIT 8
+                    """
+                )
+                recent_dead_letters = [
+                    {
+                        "id": int(r[0]),
+                        "mode": r[1],
+                        "detected_title": r[2],
+                        "file_name": r[3],
+                        "error_class": r[4],
+                        "error_detail": r[5],
+                        "stage": r[6],
+                        "attempts": int(r[7] or 0),
+                    }
+                    for r in (cur.fetchall() or [])
+                ]
+            return {
+                "paused": paused,
+                "state_counts": state_counts,
+                "workers": workers,
+                "recent_dead_letters": recent_dead_letters,
+            }
+        except Exception as exc:
+            logger.warning("channel_ingest get_dashboard_snapshot failed: %s", exc)
+            return {"paused": False, "state_counts": {}, "workers": [], "recent_dead_letters": []}
+        finally:
+            self._close_conn(conn)

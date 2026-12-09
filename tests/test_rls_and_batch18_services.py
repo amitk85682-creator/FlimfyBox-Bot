@@ -35,8 +35,8 @@ from services.rls_audit import (
 
 class RlsAuditAndMigrationTest(unittest.TestCase):
     def test_all_audited_tables_present_and_unique(self):
-        self.assertEqual(len(ALL_AUDITED_PUBLIC_TABLES), 46)
-        self.assertEqual(len(set(ALL_AUDITED_PUBLIC_TABLES)), 46)
+        self.assertEqual(len(ALL_AUDITED_PUBLIC_TABLES), 49)
+        self.assertEqual(len(set(ALL_AUDITED_PUBLIC_TABLES)), 49)
         for required in (
             "movies",
             "movie_files",
@@ -45,12 +45,15 @@ class RlsAuditAndMigrationTest(unittest.TestCase):
             "user_watchlist",
             "batch18_jobs",
             "batch18_job_items",
+            "channel_ingest_queue",
+            "channel_ingest_locks",
+            "channel_ingest_workers",
         ):
             self.assertIn(required, ALL_AUDITED_PUBLIC_TABLES)
 
     def test_rls_statements_enable_rls_and_revoke_direct_roles(self):
         statements = build_rls_remediation_statements()
-        self.assertEqual(len(statements), 46)
+        self.assertEqual(len(statements), 49)
         sample = statements[0]
         self.assertIn("ENABLE ROW LEVEL SECURITY", sample)
         self.assertIn("REVOKE ALL ON TABLE", sample)

@@ -859,6 +859,99 @@ def _migration_23(conn):
                 )
 
 
+def _migration_24(conn):
+    """Create distributed Inbox/Storage Channel ingestion queue, locks, and worker fleet tables."""
+    from services.rls_audit import build_rls_remediation_statements
+
+    with conn.cursor() as cur:
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS channel_ingest_queue (
+                id BIGSERIAL PRIMARY KEY,
+                mode TEXT NOT NULL CHECK (mode IN ('normal', 'adult')),
+                inbox_chat_id BIGINT NOT NULL,
+                inbox_message_id BIGINT NOT NULL,
+                media_type TEXT NOT NULL DEFAULT 'document',
+                file_unique_id TEXT,
+                file_id TEXT,
+                file_name TEXT NOT NULL DEFAULT '',
+                file_size BIGINT NOT NULL DEFAULT 0,
+                caption TEXT NOT NULL DEFAULT '',
+                forward_title TEXT NOT NULL DEFAULT '',
+                group_key TEXT NOT NULL DEFAULT '',
+                detected_title TEXT NOT NULL DEFAULT '',
+                detected_year TEXT NOT NULL DEFAULT '',
+                state TEXT NOT NULL DEFAULT 'pending'
+                    CHECK (state IN (
+                        'pending', 'claimed', 'retry_wait', 'completed',
+                        'duplicate', 'downgrade_blocked', 'skipped_junk',
+                        'dead_letter', 'cancelled'
+                    )),
+                stage TEXT NOT NULL DEFAULT 'queued',
+                attempts INTEGER NOT NULL DEFAULT 0,
+                max_attempts INTEGER NOT NULL DEFAULT 6,
+                next_retry_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                movie_id BIGINT,
+                movie_file_id BIGINT,
+                storage_map JSONB NOT NULL DEFAULT '{}'::jsonb,
+                posted_channel_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+                leased_by TEXT,
+                lease_token TEXT,
+                lease_expires_at TIMESTAMPTZ,
+                error_class TEXT,
+                error_detail TEXT,
+                ingested_by_bot TEXT,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                completed_at TIMESTAMPTZ,
+                UNIQUE (inbox_chat_id, inbox_message_id)
+            )
+        """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS channel_ingest_locks (
+                lock_key TEXT PRIMARY KEY,
+                owner_id TEXT NOT NULL,
+                lease_token TEXT NOT NULL,
+                acquired_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                expires_at TIMESTAMPTZ NOT NULL
+            )
+        """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS channel_ingest_workers (
+                worker_id TEXT PRIMARY KEY,
+                bot_username TEXT NOT NULL DEFAULT '',
+                bot_id BIGINT,
+                modes TEXT NOT NULL DEFAULT 'normal,adult',
+                status TEXT NOT NULL DEFAULT 'idle',
+                current_group TEXT NOT NULL DEFAULT '',
+                processed_count INTEGER NOT NULL DEFAULT 0,
+                failed_count INTEGER NOT NULL DEFAULT 0,
+                last_heartbeat TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                started_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        cur.execute("""
+            CREATE INDEX IF NOT EXISTS idx_channel_ingest_queue_ready
+            ON channel_ingest_queue (mode, state, next_retry_at, group_key, created_at)
+        """)
+        cur.execute("""
+            CREATE INDEX IF NOT EXISTS idx_channel_ingest_queue_lease
+            ON channel_ingest_queue (state, lease_expires_at)
+        """)
+        cur.execute("""
+            CREATE INDEX IF NOT EXISTS idx_channel_ingest_queue_file_uid
+            ON channel_ingest_queue (file_unique_id)
+            WHERE file_unique_id IS NOT NULL
+        """)
+        cur.execute("""
+            CREATE INDEX IF NOT EXISTS idx_channel_ingest_locks_expires
+            ON channel_ingest_locks (expires_at)
+        """)
+        for statement in build_rls_remediation_statements(
+            ("channel_ingest_queue", "channel_ingest_locks", "channel_ingest_workers")
+        ):
+            cur.execute(statement)
+
+
 MIGRATIONS: Tuple[Migration, ...] = (
     (1, _migration_1),
     (2, _migration_2),
@@ -883,6 +976,7 @@ MIGRATIONS: Tuple[Migration, ...] = (
     (21, _migration_21),
     (22, _migration_22),
     (23, _migration_23),
+    (24, _migration_24),
 )
 
 
