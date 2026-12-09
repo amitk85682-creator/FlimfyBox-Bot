@@ -295,6 +295,359 @@ class TestChannelIngestRepositoryAndRecovery(unittest.TestCase):
         for cmd in ("ingeststatus", "ingestretry", "ingestflush", "ingestpause", "ingestresume"):
             self.assertIn(f'CommandHandler("{cmd}"', source)
 
+    def test_is_paused_fails_closed_on_db_unavailable_or_error(self):
+        # Case 1: DB connection unavailable -> fail-closed (True)
+        repo_none = ChannelIngestRepository(lambda: None, lambda c: None)
+        self.assertTrue(repo_none.is_paused())
+
+        # Case 2: SQL execution raises -> fail-closed (True) and connection closed
+        closed = {"count": 0}
+
+        class _BrokenCursor(_ScriptedCursor):
+            def execute(self, sql, params=None):
+                raise RuntimeError("SSL connection closed unexpectedly")
+
+        conn_err = _ScriptedConn(_BrokenCursor())
+        repo_err = ChannelIngestRepository(lambda: conn_err, lambda c: closed.__setitem__("count", closed["count"] + 1))
+        self.assertTrue(repo_err.is_paused())
+        self.assertEqual(closed["count"], 1)
+
+        # Case 3: Healthy DB with no pause lock row -> False
+        cur_ok = _ScriptedCursor(responses=[None])
+        repo_ok = ChannelIngestRepository(lambda: _ScriptedConn(cur_ok), lambda c: None)
+        self.assertFalse(repo_ok.is_paused())
+
+    def test_enqueue_channel_file_result_distinguishes_all_four_outcomes(self):
+        payload = dict(
+            mode="normal",
+            inbox_chat_id=-1003823464401,
+            inbox_message_id=501,
+            media_type="document",
+            file_unique_id="uid_501",
+            file_id="fid_501",
+            file_name="Pushpa.2.2024.1080p.mkv",
+            file_size=1024,
+            caption="",
+            forward_title="",
+            group_key="pushpa2::2024",
+            detected_title="Pushpa 2",
+            detected_year="2024",
+        )
+
+        # inserted
+        repo_ins = ChannelIngestRepository(lambda: _ScriptedConn(_ScriptedCursor(responses=[None, (77,)])), lambda c: None)
+        self.assertEqual(repo_ins.enqueue_channel_file_result(**payload), ("inserted", 77))
+
+        # duplicate
+        repo_dup = ChannelIngestRepository(lambda: _ScriptedConn(_ScriptedCursor(responses=[(77,), (78,)])), lambda c: None)
+        self.assertEqual(repo_dup.enqueue_channel_file_result(**payload), ("duplicate", 78))
+
+        # conflict (another bot already inserted the same channel_post)
+        repo_conf = ChannelIngestRepository(lambda: _ScriptedConn(_ScriptedCursor(responses=[None, None])), lambda c: None)
+        self.assertEqual(repo_conf.enqueue_channel_file_result(**payload), ("conflict", None))
+
+        # error (DB unavailable)
+        repo_err = ChannelIngestRepository(lambda: None, lambda c: None)
+        self.assertEqual(repo_err.enqueue_channel_file_result(**payload), ("error", None))
+
+
+class TestChannelIngestRuntimeFencing(unittest.TestCase):
+    def _load_main_ingest_runtime(self, extra_ns=None):
+        import ast
+        import asyncio
+        import json
+        import logging
+        import threading
+        from datetime import timedelta
+        from html import escape as html_escape
+
+        source = MAIN_PY.read_text(encoding="utf-8")
+        tree = ast.parse(source, filename=str(MAIN_PY))
+        target_names = {
+            "_ChannelIngestLeaseLostError",
+            "_process_channel_ingest_group",
+            "channel_inbox_listener",
+        }
+        nodes = [
+            node for node in tree.body
+            if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name in target_names
+        ]
+        self.assertEqual({n.name for n in nodes}, target_names)
+
+        async def _run_async(fn, *args, **kwargs):
+            return fn(*args, **kwargs)
+
+        class _FakeRetryAfter(Exception):
+            def __init__(self, retry_after=10):
+                super().__init__(f"FloodWait {retry_after}")
+                self.retry_after = retry_after
+
+        ns = {
+            "asyncio": asyncio,
+            "json": json,
+            "logging": logging,
+            "logger": logging.getLogger("test_channel_ingest_runtime"),
+            "threading": threading,
+            "timedelta": timedelta,
+            "types": types,
+            "html_escape": html_escape,
+            "Update": object,
+            "ContextTypes": types.SimpleNamespace(DEFAULT_TYPE=object),
+            "RetryAfter": _FakeRetryAfter,
+            "run_async": _run_async,
+            "_shutdown_requested": threading.Event(),
+            "_sanitize_db_error": lambda e: str(e),
+            "get_storage_channels": lambda: [-1003823464401],
+            "get_readable_file_size": lambda sz: "1.2 GB",
+            "strip_caption_junk": lambda s: s,
+            "generate_quality_label": lambda text, sz, lang: "1080p WEB-DL",
+            "_merge_quality_labels": lambda a, b: a or b or "1080p",
+            "_merge_csv_values": lambda a, b: a or b or "Hindi",
+            "_merge_extra_info": lambda a, b: a or b or "",
+            "fallback_extraction": None,
+            "_precheck_batch_file": lambda *a, **kw: (None, False, None),
+            "_commit_batch_file": lambda *a, **kw: (555, 0),
+            "_ingest_fetch_movie_record": lambda mid: {
+                "movie_id": mid,
+                "title": "Pushpa 2",
+                "year": "2024",
+                "genre": "Action",
+                "rating": "8.0",
+                "category": "Movies",
+                "movie_lang": "Hindi",
+                "poster_url": "https://img.example/poster.jpg",
+            },
+            "_ingest_publish_normal_post": None,
+            "ADMIN_USER_ID": 999001,
+            "_get_normal_inbox_channels": lambda: [-1003823464401],
+            "_get_adult_inbox_channels": lambda: [],
+        }
+
+        async def _fake_fallback_extract(_text):
+            return {"language": "Hindi", "extra_info": ""}
+
+        async def _fake_publish_normal(bot, movie_info, saved_labels, committed_items):
+            return [-1007777777777]
+
+        ns["fallback_extraction"] = _fake_fallback_extract
+        ns["_ingest_publish_normal_post"] = _fake_publish_normal
+        if extra_ns:
+            ns.update(extra_ns)
+
+        mod = ast.Module(body=nodes, type_ignores=[])
+        exec(compile(mod, str(MAIN_PY), "exec"), ns)
+        return ns
+
+    def test_post_lock_unavailable_defers_to_retry_wait_and_never_marks_completed(self):
+        import asyncio
+
+        calls = {"checkpoint": [], "retry": [], "terminal": [], "release_group": 0}
+
+        class _FakeRepo:
+            def renew_lease(self, *a, **kw):
+                return True
+
+            def checkpoint_item(self, item_id, token, **fields):
+                calls["checkpoint"].append((item_id, fields))
+                return True
+
+            def acquire_post_lock(self, mode, movie_id, worker_id, ttl):
+                return None  # Another bot holds the post lock!
+
+            def release_post_lock(self, *a, **kw):
+                pass
+
+            def mark_item_retry_or_dlq(self, item_id, token, **kw):
+                calls["retry"].append((item_id, kw))
+                return "retry_wait"
+
+            def mark_item_terminal(self, item_id, token, state, **kw):
+                calls["terminal"].append((item_id, state))
+                return True
+
+            def release_group_lease(self, *a, **kw):
+                calls["release_group"] += 1
+
+        ns = self._load_main_ingest_runtime()
+        app = types.SimpleNamespace(bot=types.SimpleNamespace())
+        claimed = {
+            "mode": "normal",
+            "group_key": "pushpa2::2024",
+            "lock_key": "group:normal:pushpa2::2024",
+            "lease_token": "tok_1",
+            "items": [{
+                "id": 10,
+                "mode": "normal",
+                "inbox_chat_id": -1003823464401,
+                "inbox_message_id": 77,
+                "media_type": "document",
+                "file_unique_id": "uid_10",
+                "file_id": "fid_10",
+                "file_name": "Pushpa.2.2024.1080p.mkv",
+                "file_size": 1000000,
+                "caption": "",
+                "forward_title": "",
+                "detected_title": "Pushpa 2",
+                "detected_year": "2024",
+                "stage": "metadata_resolved",
+                "attempts": 1,
+                "max_attempts": 6,
+                "movie_id": 88,
+                "movie_file_id": None,
+                "storage_map": {},
+            }],
+        }
+
+        processed, failed = asyncio.run(
+            ns["_process_channel_ingest_group"](app, _FakeRepo(), "worker_a", claimed, lease_seconds=180)
+        )
+        self.assertEqual(processed, 0)
+        self.assertEqual(failed, 1)
+        self.assertEqual(calls["terminal"], [])
+        self.assertEqual(len(calls["retry"]), 1)
+        self.assertEqual(calls["retry"][0][1]["error_class"], "PostLockUnavailable")
+        self.assertEqual(calls["retry"][0][1]["stage"], "file_db_committed")
+        self.assertEqual(calls["release_group"], 1)
+
+    def test_fenced_checkpoint_false_aborts_immediately_without_side_effects(self):
+        import asyncio
+
+        side_effects = {"copy": 0, "commit": 0, "post_lock": 0, "terminal": 0, "release_group": 0}
+
+        class _StolenLeaseRepo:
+            def renew_lease(self, *a, **kw):
+                return False
+
+            def checkpoint_item(self, item_id, token, **fields):
+                return False  # Lease was stolen by another worker!
+
+            def acquire_post_lock(self, *a, **kw):
+                side_effects["post_lock"] += 1
+                return "post_tok"
+
+            def mark_item_terminal(self, *a, **kw):
+                side_effects["terminal"] += 1
+                return True
+
+            def release_group_lease(self, *a, **kw):
+                side_effects["release_group"] += 1
+
+        def _commit_spy(*a, **kw):
+            side_effects["commit"] += 1
+            return (999, 0)
+
+        class _BotSpy:
+            async def copy_message(self, **kw):
+                side_effects["copy"] += 1
+                return types.SimpleNamespace(message_id=1234)
+
+        ns = self._load_main_ingest_runtime({
+            "_commit_batch_file": _commit_spy,
+            "get_storage_channels": lambda: [-1009998887777],
+        })
+        app = types.SimpleNamespace(bot=_BotSpy())
+        claimed = {
+            "mode": "normal",
+            "group_key": "pushpa2::2024",
+            "lock_key": "group:normal:pushpa2::2024",
+            "lease_token": "stale_tok",
+            "items": [{
+                "id": 11,
+                "mode": "normal",
+                "inbox_chat_id": -1003823464401,
+                "inbox_message_id": 78,
+                "media_type": "document",
+                "file_unique_id": "uid_11",
+                "file_id": "fid_11",
+                "file_name": "Pushpa.2.2024.1080p.mkv",
+                "file_size": 1000000,
+                "caption": "",
+                "forward_title": "",
+                "detected_title": "Pushpa 2",
+                "detected_year": "2024",
+                "stage": "queued",
+                "attempts": 1,
+                "max_attempts": 6,
+                "movie_id": 88,
+                "movie_file_id": None,
+                "storage_map": {},
+            }],
+        }
+
+        processed, failed = asyncio.run(
+            ns["_process_channel_ingest_group"](app, _StolenLeaseRepo(), "zombie_worker", claimed, lease_seconds=180)
+        )
+        self.assertEqual((processed, failed), (0, 0))
+        self.assertEqual(side_effects["copy"], 0)
+        self.assertEqual(side_effects["commit"], 0)
+        self.assertEqual(side_effects["post_lock"], 0)
+        self.assertEqual(side_effects["terminal"], 0)
+        # Must NOT release the lock now owned by another worker
+        self.assertEqual(side_effects["release_group"], 0)
+
+    def test_listener_retries_uses_direct_fallback_and_alerts_admin_on_failure(self):
+        import asyncio
+
+        alerts = []
+        pool_attempts = {"count": 0}
+
+        class _AlwaysErrorRepo:
+            def enqueue_channel_file_result(self, **kw):
+                pool_attempts["count"] += 1
+                return ("error", None)
+
+        class _Bot:
+            username = "FlimfyBoxBot"
+
+            async def send_message(self, **kw):
+                alerts.append(kw)
+
+        msg = types.SimpleNamespace(
+            chat=types.SimpleNamespace(id=-1003823464401),
+            message_id=909,
+            document=types.SimpleNamespace(
+                file_name="Pushpa.2.2024.1080p.mkv",
+                file_size=123456,
+                file_unique_id="uid_909",
+                file_id="fid_909",
+                mime_type="video/x-matroska",
+            ),
+            video=None,
+            caption="",
+            forward_origin=None,
+            forward_from_chat=None,
+        )
+        update = types.SimpleNamespace(channel_post=msg)
+        context = types.SimpleNamespace(bot=_Bot())
+
+        # Case A: Pool fails twice, direct fallback succeeds on 3rd attempt -> no admin alert
+        direct_cur = _ScriptedCursor(responses=[None, (321,)])
+        direct_conn = _ScriptedConn(direct_cur)
+        direct_closed = {"count": 0}
+        direct_conn.close = lambda: direct_closed.__setitem__("count", direct_closed["count"] + 1)
+
+        ns_ok = self._load_main_ingest_runtime({
+            "_get_ingest_repo": lambda background=False: _AlwaysErrorRepo(),
+            "_open_batch18_direct_connection": lambda: direct_conn,
+        })
+        asyncio.run(ns_ok["channel_inbox_listener"](update, context))
+        self.assertEqual(pool_attempts["count"], 2)
+        self.assertEqual(direct_closed["count"], 1)
+        self.assertEqual(len(alerts), 0)
+
+        # Case B: Pool fails twice AND direct fallback also fails -> admin alerted!
+        pool_attempts["count"] = 0
+        ns_fail = self._load_main_ingest_runtime({
+            "_get_ingest_repo": lambda background=False: _AlwaysErrorRepo(),
+            "_open_batch18_direct_connection": lambda: None,
+        })
+        asyncio.run(ns_fail["channel_inbox_listener"](update, context))
+        self.assertEqual(pool_attempts["count"], 2)
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual(alerts[0]["chat_id"], 999001)
+        self.assertIn("ChannelIngest Enqueue Failed", alerts[0]["text"])
+
 
 if __name__ == "__main__":
     unittest.main()

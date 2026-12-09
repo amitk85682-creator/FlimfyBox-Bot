@@ -28,16 +28,18 @@ TARGET_FUNCTIONS = {
     "_batch18_ensure_tables_sync",
     "_batch18_db_create_job",
     "_batch18_db_add_item",
+    "_batch18_internal_history",
     "_reset_batch18_session",
     "batch18_start",
 }
 
 
 class _FakeConn:
-    def __init__(self, *, closed=0, fail_rollback=False, execute_fn=None):
+    def __init__(self, *, closed=0, fail_rollback=False, execute_fn=None, fetchall_rows=None):
         self.closed = closed
         self.fail_rollback = fail_rollback
         self.execute_fn = execute_fn
+        self.fetchall_rows = list(fetchall_rows or [])
         self.committed = 0
         self.rolled_back = 0
         self.closed_calls = 0
@@ -72,6 +74,9 @@ class _FakeConn:
 
             def fetchone(self_cur):
                 return (99,)
+
+            def fetchall(self_cur):
+                return list(conn.fetchall_rows)
 
         return _Cur()
 
@@ -114,6 +119,9 @@ def _load_runtime():
         interactive_calls.append(fn.__name__)
         return fn(*args, **kwargs)
 
+    async def _run_async(fn, *args, **kwargs):
+        return fn(*args, **kwargs)
+
     ns = {
         "re": re,
         "time": time,
@@ -151,6 +159,7 @@ def _load_runtime():
         "InlineKeyboardButton": lambda text, **kw: {"text": text, **kw},
         "InlineKeyboardMarkup": lambda rows: {"rows": rows},
         "run_interactive": _run_interactive,
+        "run_async": _run_async,
         "_interactive_calls": interactive_calls,
     }
 
@@ -287,6 +296,52 @@ class TestBatch18CheckpointRecovery(unittest.TestCase):
         self.assertEqual(len(replies), 1)
         self.assertIn("database checkpoint was unavailable", replies[0][0])
         self.assertIn("max client connections reached", replies[0][0])
+
+    def test_batch18_internal_history_returns_pooled_lease_preventing_active_13_leak(self):
+        ns = _load_runtime()
+        c1 = _FakeConn(fetchall_rows=[(1, "Nashili", "2025", "https://img/p.jpg", "RioPlus")])
+        c2 = _FakeConn(fetchall_rows=[(1, "Nashili", "2025", "https://img/p.jpg", "RioPlus")])
+        pool = _FakePool([c1, c2])
+        ns["db_pool"] = pool
+
+        # Exceed bot_max (16 - 3 = 13) consecutively; previously conn.close() leaked 1 lease per call
+        for _ in range(20):
+            hits = asyncio.run(ns["_batch18_internal_history"]("Nashili", "2025"))
+            self.assertEqual(len(hits), 1)
+            self.assertEqual(hits[0]["title"], "Nashili")
+
+        self.assertEqual(c1.closed_calls, 0)
+        self.assertEqual(c2.closed_calls, 0)
+        self.assertEqual(ns["_db_pool_gate"].active_count(), 0)
+        self.assertEqual(len(pool.put_calls), 20)
+        self.assertTrue(all(closed is False for _, closed in pool.put_calls))
+
+    def test_batch18_db_add_item_falls_back_to_direct_connection_when_pool_unavailable(self):
+        ns = _load_runtime()
+
+        def _failing_pool(*args, **kwargs):
+            raise RuntimeError("pool exhausted")
+
+        direct_conn = _FakeConn()
+        ns["psycopg2"].pool.ThreadedConnectionPool = _failing_pool
+        ns["psycopg2"].connect = lambda dsn, connect_timeout=10: direct_conn
+
+        item_id = ns["_batch18_db_add_item"](
+            "b18_direct004",
+            {
+                "index": 1,
+                "file_id": "fid_1",
+                "file_unique_id": "uid_1",
+                "file_name": "Nashili.2025.1080p.mkv",
+                "file_size": 1024000,
+                "detected_title": "Nashili",
+                "detected_year": "2025",
+            },
+        )
+        self.assertEqual(item_id, 99)
+        self.assertEqual(direct_conn.committed, 1)
+        self.assertEqual(direct_conn.closed_calls, 1)
+        self.assertTrue(any("INSERT INTO batch18_job_items" in q for q, _ in direct_conn.queries))
 
 
 if __name__ == "__main__":

@@ -194,8 +194,8 @@ test('detail template places one aggregate and personal stars in the same rating
     const template = fs.readFileSync(path.join(__dirname, '../templates/mini_app.html'), 'utf8');
     assert.equal((template.match(/id="flimfyVerdict"/g) || []).length, 1);
     assert.equal((template.match(/id="communityRating"/g) || []).length, 1);
+    assert.equal((template.match(/class="community-rating"/g) || []).length, 1);
     assert.match(template, /class="verdict-meter-panel"[\s\S]*?id="flimfyVerdict"[\s\S]*?id="communityRating"[\s\S]*?<\/section>/);
-    assert.doesNotMatch(template, /class="community-rating"[^>]*id="communityRating"[\s\S]*?<\/main>/);
 });
 
 test('TMDb-only result routing preserves media type and does not confuse local IDs', () => {

@@ -15052,15 +15052,17 @@ async def handle_admin_poster(update: Update, context: ContextTypes.DEFAULT_TYPE
     # 1. Database se Movie metadata nikalo
     conn = get_db_connection()
     if not conn: return
-    cur = conn.cursor()
-    cur.execute("SELECT title, category, genre, language, content_type, year, rating FROM movies WHERE id = %s", (movie_id,))
-    res = cur.fetchone()
-    qrows = []
-    if hasattr(cur, "fetchall"):
-        cur.execute("SELECT quality FROM movie_files WHERE movie_id = %s", (movie_id,))
-        qrows = cur.fetchall()
-    cur.close()
-    close_db_connection(conn)
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT title, category, genre, language, content_type, year, rating FROM movies WHERE id = %s", (movie_id,))
+        res = cur.fetchone()
+        qrows = []
+        if hasattr(cur, "fetchall"):
+            cur.execute("SELECT quality FROM movie_files WHERE movie_id = %s", (movie_id,))
+            qrows = cur.fetchall()
+        cur.close()
+    finally:
+        close_db_connection(conn)
 
     if not res:
         await status_msg.edit_text("❌ Movie not found in DB.")
@@ -16216,7 +16218,29 @@ def _batch18_db_add_item(batch_id: str, record: dict):
     ensured_after_missing = False
     for attempt in range(2):
         conn = get_db_connection()
+        is_direct = False
         if not conn:
+            if attempt == 0:
+                _ensure_db_pool(force=True)
+                conn = get_db_connection()
+            if not conn:
+                try:
+                    conn = _open_batch18_direct_connection()
+                    is_direct = conn is not None
+                except Exception as direct_exc:
+                    logger.warning(
+                        "Batch18 add item direct DB fallback failed (attempt=%s): %s",
+                        attempt + 1,
+                        _sanitize_db_error(direct_exc),
+                    )
+                    if attempt == 0:
+                        time.sleep(0.2)
+                        continue
+                    return None
+        if not conn:
+            if attempt == 0:
+                time.sleep(0.2)
+                continue
             return None
         missing_table = False
         try:
@@ -16266,10 +16290,19 @@ def _batch18_db_add_item(batch_id: str, record: dict):
                 missing_table = True
                 ensured_after_missing = True
             else:
-                logger.warning("Batch18 add item checkpoint failed: %s", exc)
+                logger.warning("Batch18 add item checkpoint failed: %s", _sanitize_db_error(exc))
+                if attempt == 0:
+                    time.sleep(0.2)
+                    continue
                 return None
         finally:
-            close_db_connection(conn)
+            if is_direct:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            else:
+                close_db_connection(conn)
         if missing_table:
             _batch18_ensure_tables_sync(force=True)
     return None
@@ -16664,27 +16697,33 @@ async def _batch18_ocr_image(url: str) -> str:
 
 
 async def _batch18_internal_history(title: str, year: str) -> list:
-    """Look for prior locally stored series records; failure must not block the batch."""
-    hits = []
-    conn = None
-    try:
+    """Look for prior locally stored series records; always return connection to the pool."""
+    def _query_sync():
+        hits = []
         conn = get_db_connection()
         if not conn:
             return hits
-        cur = conn.cursor()
-        cur.execute('SELECT id, title, year, poster_url, extra_info FROM movies WHERE title ILIKE %s LIMIT 10', (f'%{title}%',))
-        for row in cur.fetchall() or []:
-            hits.append({'id': row[0], 'title': row[1], 'year': row[2], 'poster': row[3], 'extra_info': row[4]})
-        cur.close()
-    except Exception as exc:
-        logger.info('Batch18 internal history unavailable: %s', exc)
-    finally:
         try:
-            if conn:
-                conn.close()
-        except Exception:
-            pass
-    return hits
+            with conn.cursor() as cur:
+                cur.execute(
+                    'SELECT id, title, year, poster_url, extra_info FROM movies WHERE title ILIKE %s LIMIT 10',
+                    (f'%{title}%',),
+                )
+                for row in cur.fetchall() or []:
+                    hits.append({
+                        'id': row[0],
+                        'title': row[1],
+                        'year': row[2],
+                        'poster': row[3],
+                        'extra_info': row[4],
+                    })
+        except Exception as exc:
+            logger.info('Batch18 internal history unavailable: %s', exc)
+        finally:
+            close_db_connection(conn)
+        return hits
+
+    return await run_async(_query_sync)
 
 
 async def _batch18_public_evidence(title: str, year: str) -> dict:
@@ -19187,13 +19226,15 @@ async def update_buttons_command(update: Update, context: ContextTypes.DEFAULT_T
     if not conn:
         await status_msg.edit_text("❌ DB connection failed.")
         return
-
-    cur = conn.cursor()
-    cur.execute(
-        "SELECT movie_id, channel_id, message_id FROM channel_posts WHERE bot_username = %s",
-        (old_bot,)
-    )
-    posts = cur.fetchall()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT movie_id, channel_id, message_id FROM channel_posts WHERE bot_username = %s",
+                (old_bot,)
+            )
+            posts = cur.fetchall()
+    finally:
+        close_db_connection(conn)
 
     total = len(posts)
     success = 0
@@ -19224,12 +19265,21 @@ async def update_buttons_command(update: Update, context: ContextTypes.DEFAULT_T
             continue
         except TelegramError as e:
             if "Message to edit not found" in str(e):
-                cur.execute("DELETE FROM channel_posts WHERE channel_id = %s AND message_id = %s", (ch_id, msg_id))
-                conn.commit()
+                del_conn = get_db_connection()
+                if del_conn:
+                    try:
+                        with del_conn.cursor() as del_cur:
+                            del_cur.execute("DELETE FROM channel_posts WHERE channel_id = %s AND message_id = %s", (ch_id, msg_id))
+                        del_conn.commit()
+                    except Exception:
+                        try:
+                            del_conn.rollback()
+                        except Exception:
+                            pass
+                    finally:
+                        close_db_connection(del_conn)
             logger.error(f"Error editing {msg_id}: {e}")
 
-    cur.close()
-    close_db_connection(conn)
     await status_msg.edit_text(f"✅ Updated {success}/{total} posts safely.", parse_mode='Markdown')
 
 async def bulk_add_movies(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -19271,6 +19321,7 @@ Movie3 file_id_here
             url_or_id = parts[-1]
             title = ' '.join(parts[:-1])
 
+            conn = None
             try:
                 conn = get_db_connection()
                 if not conn:
@@ -19293,13 +19344,20 @@ Movie3 file_id_here
                     )
 
                 conn.commit()
-                close_db_connection(conn)
+                cur.close()
 
                 success_count += 1
                 results.append(f"✅ {title}")
             except Exception as e:
+                if conn:
+                    try:
+                        conn.rollback()
+                    except Exception:
+                        pass
                 failed_count += 1
                 results.append(f"❌ {title} - Error: {str(e)}")
+            finally:
+                close_db_connection(conn)
 
         result_message = f"""
 📊 Bulk Add Results:
@@ -19503,12 +19561,13 @@ async def notify_manually(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not conn:
             await update.message.reply_text("❌ Database connection failed.")
             return
-
-        cur = conn.cursor()
-        cur.execute("SELECT id, title, url, file_id FROM movies WHERE title ILIKE %s LIMIT 1", (f'%{movie_title}%',))
-        movie_found = cur.fetchone()
-        cur.close()
-        close_db_connection(conn)
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT id, title, url, file_id FROM movies WHERE title ILIKE %s LIMIT 1", (f'%{movie_title}%',))
+            movie_found = cur.fetchone()
+            cur.close()
+        finally:
+            close_db_connection(conn)
 
         if movie_found:
             movie_id, title, url, file_id = movie_found
@@ -20357,36 +20416,40 @@ async def list_all_users(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not conn:
             await update.message.reply_text("❌ Database connection failed.")
             return
+        try:
+            cur = conn.cursor()
 
-        cur = conn.cursor()
+            # 1. ✅ REAL TOTAL COUNT (From user_activity table)
+            # Ye un sabhi unique users ko ginega jinhone kabhi bhi bot use kiya hai
+            cur.execute("SELECT COUNT(DISTINCT user_id) FROM user_activity")
+            result = cur.fetchone()
+            total_users = result[0] if result else 0
 
-        # 1. ✅ REAL TOTAL COUNT (From user_activity table)
-        # Ye un sabhi unique users ko ginega jinhone kabhi bhi bot use kiya hai
-        cur.execute("SELECT COUNT(DISTINCT user_id) FROM user_activity")
-        result = cur.fetchone()
-        total_users = result[0] if result else 0
+            # 2. GET LIST (From user_requests table because it has Names)
+            # Note: List mein shayad kam log dikhein (sirf wo jinhone request kiya hai), 
+            # lekin uppar Total Count sahi dikhega.
+            cur.execute("""
+                SELECT 
+                    user_id, 
+                    username, 
+                    first_name, 
+                    COUNT(*) as requests, 
+                    MAX(requested_at) as last_seen
+                FROM user_requests 
+                GROUP BY user_id, username, first_name 
+                ORDER BY MAX(requested_at) DESC 
+                LIMIT %s OFFSET %s
+            """, (per_page, offset))
 
-        # 2. GET LIST (From user_requests table because it has Names)
-        # Note: List mein shayad kam log dikhein (sirf wo jinhone request kiya hai), 
-        # lekin uppar Total Count sahi dikhega.
-        cur.execute("""
-            SELECT 
-                user_id, 
-                username, 
-                first_name, 
-                COUNT(*) as requests, 
-                MAX(requested_at) as last_seen
-            FROM user_requests 
-            GROUP BY user_id, username, first_name 
-            ORDER BY MAX(requested_at) DESC 
-            LIMIT %s OFFSET %s
-        """, (per_page, offset))
+            users = cur.fetchall()
 
-        users = cur.fetchall()
+            # Calculate pages based on the list available (user_requests)
+            cur.execute("SELECT COUNT(DISTINCT user_id) FROM user_requests")
+            listable_users = cur.fetchone()[0]
+            cur.close()
+        finally:
+            close_db_connection(conn)
 
-        # Calculate pages based on the list available (user_requests)
-        cur.execute("SELECT COUNT(DISTINCT user_id) FROM user_requests")
-        listable_users = cur.fetchone()[0]
         total_pages = (listable_users + per_page - 1) // per_page if listable_users > 0 else 1
 
         users_text = f"👥 **Bot Users** (Page {page}/{total_pages})\n"
@@ -20407,9 +20470,6 @@ async def list_all_users(update: Update, context: ContextTypes.DEFAULT_TYPE):
             users_text += f"\n⚠️ *Note:* {total_users - listable_users} users ne bot use kiya hai par koi Request nahi bheji (isliye list me naam nahi hai)."
 
         await update.message.reply_text(users_text, parse_mode='HTML')
-
-        cur.close()
-        close_db_connection(conn)
 
     except Exception as e:
         logger.error(f"Error in list_all_users: {e}")
@@ -22228,9 +22288,7 @@ async def channel_inbox_listener(update: Update, context: ContextTypes.DEFAULT_T
         fallback_id=f"{msg.chat.id}_{msg.message_id}",
     )
 
-    repo = _get_ingest_repo(background=False)
-    inserted_id = await run_async(
-        repo.enqueue_channel_file,
+    enqueue_kwargs = dict(
         mode=mode,
         inbox_chat_id=msg.chat.id,
         inbox_message_id=msg.message_id,
@@ -22249,16 +22307,70 @@ async def channel_inbox_listener(update: Update, context: ContextTypes.DEFAULT_T
         initial_stage="completed" if is_junk else "queued",
         error_detail="Filtered song/audio/promo junk" if is_junk else None,
     )
-    if inserted_id is not None:
+
+    repo = _get_ingest_repo(background=False)
+    status = "error"
+    inserted_id = None
+    for attempt in range(3):
+        if attempt == 2:
+            # Final attempt: direct psycopg2 fallback so pool exhaustion cannot drop an inbox file
+            from services.channel_ingest import ChannelIngestRepository
+
+            def _direct_get():
+                try:
+                    return _open_batch18_direct_connection()
+                except Exception:
+                    return None
+
+            def _direct_close(c):
+                if c:
+                    try:
+                        c.close()
+                    except Exception:
+                        pass
+
+            direct_repo = ChannelIngestRepository(_direct_get, _direct_close)
+            status, inserted_id = await run_async(direct_repo.enqueue_channel_file_result, **enqueue_kwargs)
+        else:
+            status, inserted_id = await run_async(repo.enqueue_channel_file_result, **enqueue_kwargs)
+        if status != "error":
+            break
+        await asyncio.sleep(0.35 * (attempt + 1))
+
+    if status in ("inserted", "duplicate") and inserted_id is not None:
         logger.info(
-            "📥 ChannelIngest queued id=%s mode=%s chat=%s msg=%s group=%s junk=%s",
+            "📥 ChannelIngest queued id=%s status=%s mode=%s chat=%s msg=%s group=%s junk=%s",
             inserted_id,
+            status,
             mode,
             msg.chat.id,
             msg.message_id,
             ident["group_key"],
             is_junk,
         )
+    elif status == "error":
+        logger.error(
+            "❌ ChannelIngest FAILED to persist incoming file after 3 attempts (chat=%s msg=%s file=%s)",
+            msg.chat.id,
+            msg.message_id,
+            file_name[:100],
+        )
+        try:
+            bot_obj = getattr(context, "bot", None)
+            if bot_obj and ADMIN_USER_ID:
+                await bot_obj.send_message(
+                    chat_id=ADMIN_USER_ID,
+                    text=(
+                        "⚠️ <b>ChannelIngest Enqueue Failed</b>\n"
+                        f"Mode: <code>{html_escape(mode)}</code>\n"
+                        f"Chat: <code>{msg.chat.id}</code> | Msg: <code>{msg.message_id}</code>\n"
+                        f"File: <code>{html_escape(file_name[:120])}</code>\n"
+                        "Database was unavailable after retries + direct fallback; please re-forward this file once DB recovers."
+                    ),
+                    parse_mode="HTML",
+                )
+        except Exception:
+            pass
 
 
 def _ingest_fetch_movie_record(movie_id: int):
@@ -22428,12 +22540,16 @@ async def _ingest_publish_normal_post(
     return posted_ids
 
 
+class _ChannelIngestLeaseLostError(Exception):
+    """Raised immediately when a worker loses its fenced lease_token."""
+
+
 async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict, *, lease_seconds: int = 180):
     """
-    Crash-proof, stage-checkpointed processor for one claimed title group.
-    Preserves `movie_id` & partial `storage_map` across restarts/FloodWaits,
-    applies zero-hop storage optimization, and guards public channel posting
-    with a distributed lock across all bots.
+    Crash-proof, lease-fenced, stage-checkpointed processor for one claimed title group.
+    Preserves `movie_id` & partial `storage_map` across restarts/FloodWaits, aborts
+    immediately if `renew_lease` or `checkpoint_item` returns False, applies zero-hop
+    storage optimization, and never marks items completed if post-lock or posting fails.
     """
     from services.batch18_automation import build_batch18_title_groups
     from services.batch18_metadata import reconcile_batch18_identity
@@ -22453,18 +22569,41 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
     failed_count = 0
     renew_interval = max(20, int(lease_seconds) // 3)
     stop_renew = asyncio.Event()
+    lease_lost = asyncio.Event()
+
+    def _assert_lease_alive():
+        if lease_lost.is_set():
+            raise _ChannelIngestLeaseLostError(f"Lease lost for {lock_key}")
+
+    async def _fenced_checkpoint(item_id: int, **fields):
+        _assert_lease_alive()
+        ok = await run_async(repo.checkpoint_item, item_id, lease_token, **fields)
+        if not ok:
+            lease_lost.set()
+            raise _ChannelIngestLeaseLostError(
+                f"Fenced checkpoint rejected for item={item_id} lock={lock_key}"
+            )
 
     async def _lease_renewer():
-        while not stop_renew.is_set() and not _shutdown_requested.is_set():
+        while not stop_renew.is_set() and not _shutdown_requested.is_set() and not lease_lost.is_set():
             try:
                 await asyncio.wait_for(stop_renew.wait(), timeout=renew_interval)
                 break
             except asyncio.TimeoutError:
-                await run_async(repo.renew_lease, item_ids, lock_key, lease_token, lease_seconds)
+                renewed = await run_async(repo.renew_lease, item_ids, lock_key, lease_token, lease_seconds)
+                if not renewed:
+                    lease_lost.set()
+                    logger.warning(
+                        "⚠️ ChannelIngest lease renewal rejected (worker=%s lock=%s); aborting group.",
+                        worker_id,
+                        lock_key,
+                    )
+                    break
 
     renew_task = asyncio.create_task(_lease_renewer())
     try:
         # ── STAGE 1: RESOLVE OR REUSE CHECKPOINTED MOVIE IDENTITY ────────────
+        _assert_lease_alive()
         movie_info = None
         existing_movie_id = next((it.get("movie_id") for it in items if it.get("movie_id")), None)
         if existing_movie_id:
@@ -22513,7 +22652,10 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                     movie_info = await _prepare_superbatch_movie(rep_packet, display_name)
                     if not movie_info or not movie_info.get("movie_id"):
                         raise ValueError("Movie identity unresolved")
+            except _ChannelIngestLeaseLostError:
+                raise
             except Exception as meta_exc:
+                _assert_lease_alive()
                 err_cls = type(meta_exc).__name__
                 err_msg = _sanitize_db_error(meta_exc) or str(meta_exc)[:240]
                 retry_after = getattr(meta_exc, "retry_after", None)
@@ -22542,10 +22684,8 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
 
         for it in items:
             if it.get("movie_id") != movie_id or it.get("stage") == "queued":
-                await run_async(
-                    repo.checkpoint_item,
+                await _fenced_checkpoint(
                     it["id"],
-                    lease_token,
                     movie_id=movie_id,
                     stage="metadata_resolved",
                 )
@@ -22557,6 +22697,7 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
         saved_labels = []
 
         for it in items:
+            _assert_lease_alive()
             if _shutdown_requested.is_set():
                 break
 
@@ -22575,13 +22716,17 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
             try:
                 if mode == "adult":
                     if file_unique_id and await run_async(_batch18_db_file_exists, movie_id, file_unique_id):
-                        await run_async(
+                        _assert_lease_alive()
+                        ok_term = await run_async(
                             repo.mark_item_terminal,
                             item_id,
                             lease_token,
                             "duplicate",
                             movie_id=movie_id,
                         )
+                        if not ok_term:
+                            lease_lost.set()
+                            raise _ChannelIngestLeaseLostError(f"Terminal update fenced for item={item_id}")
                         processed_count += 1
                         continue
                     text_for_det = strip_caption_junk(raw_caption) if raw_caption else file_name
@@ -22605,7 +22750,8 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
 
                     rejected, existing_better = await run_async(_check_adult_downgrade)
                     if rejected:
-                        await run_async(
+                        _assert_lease_alive()
+                        ok_term = await run_async(
                             repo.mark_item_terminal,
                             item_id,
                             lease_token,
@@ -22613,6 +22759,9 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                             movie_id=movie_id,
                             error_detail=f"Better print exists: {existing_better}",
                         )
+                        if not ok_term:
+                            lease_lost.set()
+                            raise _ChannelIngestLeaseLostError(f"Terminal update fenced for item={item_id}")
                         processed_count += 1
                         continue
                 else:
@@ -22629,7 +22778,8 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                         _precheck_batch_file, movie_id, file_unique_id, file_id, label, f_extra
                     )
                     if existing_file:
-                        await run_async(
+                        _assert_lease_alive()
+                        ok_term = await run_async(
                             repo.mark_item_terminal,
                             item_id,
                             lease_token,
@@ -22637,10 +22787,14 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                             movie_id=movie_id,
                             movie_file_id=existing_file[0],
                         )
+                        if not ok_term:
+                            lease_lost.set()
+                            raise _ChannelIngestLeaseLostError(f"Terminal update fenced for item={item_id}")
                         processed_count += 1
                         continue
                     if rejected:
-                        await run_async(
+                        _assert_lease_alive()
+                        ok_term = await run_async(
                             repo.mark_item_terminal,
                             item_id,
                             lease_token,
@@ -22648,6 +22802,9 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                             movie_id=movie_id,
                             error_detail=f"Better print exists: {existing_better}",
                         )
+                        if not ok_term:
+                            lease_lost.set()
+                            raise _ChannelIngestLeaseLostError(f"Terminal update fenced for item={item_id}")
                         processed_count += 1
                         continue
 
@@ -22659,16 +22816,15 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                     it.get("storage_map"),
                 )
                 if used_zero_hop:
-                    await run_async(
-                        repo.checkpoint_item,
+                    await _fenced_checkpoint(
                         item_id,
-                        lease_token,
                         stage="storage_copying",
                         storage_map=storage_map,
                     )
 
                 flood_deferred = False
                 for target_chat in missing_channels:
+                    _assert_lease_alive()
                     if _shutdown_requested.is_set():
                         flood_deferred = True
                         break
@@ -22682,10 +22838,8 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                             timeout=35,
                         )
                         storage_map[str(target_chat)] = int(sent.message_id)
-                        await run_async(
-                            repo.checkpoint_item,
+                        await _fenced_checkpoint(
                             item_id,
-                            lease_token,
                             stage="storage_copying",
                             storage_map=storage_map,
                         )
@@ -22715,6 +22869,7 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                 if storage_channels and not storage_map:
                     raise RuntimeError("No storage channel accepted the file")
 
+                _assert_lease_alive()
                 main_channel = next((cid for cid in storage_channels if str(cid) in storage_map), it["inbox_chat_id"])
                 main_msg_id = storage_map.get(str(main_channel)) or it["inbox_message_id"]
                 main_url = f"https://t.me/c/{str(main_channel).replace('-100', '')}/{main_msg_id}"
@@ -22731,10 +22886,8 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                     file_unique_id,
                     file_id,
                 )
-                await run_async(
-                    repo.checkpoint_item,
+                await _fenced_checkpoint(
                     item_id,
-                    lease_token,
                     stage="file_db_committed",
                     movie_id=movie_id,
                     movie_file_id=movie_file_id,
@@ -22745,7 +22898,10 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                 it["storage_map"] = storage_map
                 committed_items.append(it)
                 saved_labels.append(label)
+            except _ChannelIngestLeaseLostError:
+                raise
             except Exception as item_exc:
+                _assert_lease_alive()
                 err_cls = type(item_exc).__name__
                 err_msg = _sanitize_db_error(item_exc) or str(item_exc)[:240]
                 retry_after = getattr(item_exc, "retry_after", None)
@@ -22767,34 +22923,89 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
 
         # ── STAGE 3: DISTRIBUTED AT-MOST-ONCE PUBLIC CHANNEL POST ────────────
         if committed_items and not _shutdown_requested.is_set():
+            _assert_lease_alive()
             posted_channel_ids = []
             post_lock_token = await run_async(repo.acquire_post_lock, mode, movie_id, worker_id, 120)
-            if post_lock_token:
-                try:
-                    if mode == "adult":
-                        adult_ch_id, _, _ = _resolve_adult_channel_target()
+            if not post_lock_token:
+                # Never mark completed when the post lock could not be acquired;
+                # reschedule cleanly at stage='file_db_committed' so storage/DB work is reused.
+                logger.warning(
+                    "⏳ ChannelIngest post lock unavailable for %s movie_id=%s; deferring post retry.",
+                    mode,
+                    movie_id,
+                )
+                for it in committed_items:
+                    await run_async(
+                        repo.mark_item_retry_or_dlq,
+                        it["id"],
+                        lease_token,
+                        attempts=it["attempts"],
+                        max_attempts=it["max_attempts"],
+                        error_class="PostLockUnavailable",
+                        error_detail="Another worker holds the channel post lock; retrying post shortly",
+                        stage="file_db_committed",
+                        retry_after=30.0,
+                    )
+                failed_count += len(committed_items)
+                return processed_count, failed_count
+
+            post_failed_reason = None
+            post_retry_after = None
+            try:
+                _assert_lease_alive()
+                if mode == "adult":
+                    adult_ch_id, _, ch_err = _resolve_adult_channel_target()
+                    if ch_err or adult_ch_id is None:
+                        post_failed_reason = ("AdultChannelNotConfigured", ch_err or "ADULT_CHANNEL_ID not configured")
+                    else:
                         already_posted = bool(
-                            adult_ch_id is not None
-                            and await run_async(is_movie_posted_recently, movie_id, days=7, channel_ids=[adult_ch_id])
+                            await run_async(is_movie_posted_recently, movie_id, days=7, channel_ids=[adult_ch_id])
                         )
                         if not already_posted:
                             bot_ctx = types.SimpleNamespace(bot=app.bot)
                             ok_post, post_err = await _batch18_publish_adult_post(bot_ctx, movie_id, movie_title)
-                            if ok_post and adult_ch_id is not None:
+                            if ok_post:
                                 posted_channel_ids = [adult_ch_id]
-                            elif not ok_post:
-                                logger.warning("ChannelIngest adult post warning for '%s': %s", movie_title, post_err)
-                    else:
-                        posted_channel_ids = await _ingest_publish_normal_post(
-                            app.bot, movie_info, saved_labels, committed_items
-                        )
-                except Exception as post_exc:
-                    logger.warning("ChannelIngest channel post warning for '%s': %s", movie_title, post_exc)
-                finally:
-                    await run_async(repo.release_post_lock, mode, movie_id, post_lock_token)
+                            else:
+                                post_failed_reason = ("AdultPostFailed", post_err or "Adult channel post failed")
+                else:
+                    posted_channel_ids = await _ingest_publish_normal_post(
+                        app.bot, movie_info, saved_labels, committed_items
+                    )
+            except _ChannelIngestLeaseLostError:
+                raise
+            except Exception as post_exc:
+                err_cls = type(post_exc).__name__
+                err_msg = _sanitize_db_error(post_exc) or str(post_exc)[:240]
+                post_failed_reason = (err_cls, err_msg)
+                retry_val = getattr(post_exc, "retry_after", None)
+                if isinstance(retry_val, timedelta):
+                    retry_val = retry_val.total_seconds()
+                post_retry_after = float(retry_val) if retry_val else None
+                logger.warning("ChannelIngest channel post failed for '%s': %s", movie_title, err_msg)
+            finally:
+                await run_async(repo.release_post_lock, mode, movie_id, post_lock_token)
 
+            if post_failed_reason is not None:
+                err_cls, err_msg = post_failed_reason
+                for it in committed_items:
+                    await run_async(
+                        repo.mark_item_retry_or_dlq,
+                        it["id"],
+                        lease_token,
+                        attempts=it["attempts"],
+                        max_attempts=it["max_attempts"],
+                        error_class=err_cls,
+                        error_detail=err_msg,
+                        stage="file_db_committed",
+                        retry_after=post_retry_after,
+                    )
+                failed_count += len(committed_items)
+                return processed_count, failed_count
+
+            _assert_lease_alive()
             for it in committed_items:
-                await run_async(
+                ok_done = await run_async(
                     repo.mark_item_terminal,
                     it["id"],
                     lease_token,
@@ -22805,8 +23016,15 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                     storage_map=it.get("storage_map"),
                     posted_channel_ids=posted_channel_ids,
                 )
-                processed_count += 1
+                if ok_done:
+                    processed_count += 1
+                else:
+                    lease_lost.set()
+                    break
 
+        return processed_count, failed_count
+    except _ChannelIngestLeaseLostError as lease_exc:
+        logger.warning("🛑 ChannelIngest aborted cleanly after lease loss: %s", lease_exc)
         return processed_count, failed_count
     finally:
         stop_renew.set()
@@ -22815,13 +23033,14 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
             await renew_task
         except (asyncio.CancelledError, Exception):
             pass
-        await run_async(
-            repo.release_group_lease,
-            item_ids,
-            lock_key,
-            lease_token,
-            requeue_unfinished=True,
-        )
+        if not lease_lost.is_set():
+            await run_async(
+                repo.release_group_lease,
+                item_ids,
+                lock_key,
+                lease_token,
+                requeue_unfinished=True,
+            )
 
 
 async def channel_ingest_worker(app):

@@ -371,7 +371,7 @@ class ChannelIngestRepository:
         self._get_conn = get_conn
         self._close_conn = close_conn
 
-    def enqueue_channel_file(
+    def enqueue_channel_file_result(
         self,
         *,
         mode: str,
@@ -391,11 +391,17 @@ class ChannelIngestRepository:
         initial_state: str = "pending",
         initial_stage: str = "queued",
         error_detail: Optional[str] = None,
-    ) -> Optional[int]:
-        """Idempotently enqueue a channel file. Returns new row id or None if already recorded."""
+    ) -> Tuple[str, Optional[int]]:
+        """
+        Idempotently enqueue a channel file with an explicit status code:
+          - ("inserted", id): new pending/skipped_junk row committed
+          - ("duplicate", id): duplicate file_unique_id audited and committed
+          - ("conflict", None): (inbox_chat_id, inbox_message_id) already ingested by another bot
+          - ("error", None): DB unavailable or SQL failure (caller should retry / alert)
+        """
         conn = self._get_conn()
         if not conn:
-            return None
+            return ("error", None)
         try:
             state = initial_state
             stage = initial_stage
@@ -457,21 +463,34 @@ class ChannelIngestRepository:
                 )
                 row = cur.fetchone()
             conn.commit()
-            return int(row[0]) if row else None
+            if row is None:
+                return ("conflict", None)
+            row_id = int(row[0])
+            return ("duplicate", row_id) if state == "duplicate" else ("inserted", row_id)
         except Exception as exc:
             try:
                 conn.rollback()
             except Exception:
                 pass
             logger.warning("channel_ingest enqueue failed: %s", exc)
-            return None
+            return ("error", None)
         finally:
             self._close_conn(conn)
 
+    def enqueue_channel_file(self, **kwargs: Any) -> Optional[int]:
+        """Idempotently enqueue a channel file. Returns new row id or None on conflict/error."""
+        status, row_id = self.enqueue_channel_file_result(**kwargs)
+        return row_id if status in ("inserted", "duplicate") else None
+
     def is_paused(self) -> bool:
+        """
+        Fail-closed pause check: if the database is unreachable or errors while
+        verifying the pause sentinel, treat the queue as paused rather than bypassing pause.
+        """
         conn = self._get_conn()
         if not conn:
-            return False
+            logger.warning("channel_ingest is_paused check failed-closed: DB connection unavailable")
+            return True
         try:
             with conn.cursor() as cur:
                 cur.execute(
@@ -479,8 +498,9 @@ class ChannelIngestRepository:
                     (PAUSE_LOCK_KEY,),
                 )
                 return cur.fetchone() is not None
-        except Exception:
-            return False
+        except Exception as exc:
+            logger.warning("channel_ingest is_paused check failed-closed: %s", exc)
+            return True
         finally:
             self._close_conn(conn)
 
