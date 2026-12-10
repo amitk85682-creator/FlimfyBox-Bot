@@ -1,0 +1,216 @@
+2026-12-10T06:16:45.274476271Z            ^^^^^^^^^^^^^^^^^
+2026-12-10T06:16:45.274478351Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/ext/_updater.py", line 384, in polling_action_cb
+2026-12-10T06:16:45.274480391Z     raise exc
+2026-12-10T06:16:45.274482541Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/ext/_updater.py", line 373, in polling_action_cb
+2026-12-10T06:16:45.274484551Z     updates = await self.bot.get_updates(
+2026-12-10T06:16:45.274486771Z               ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:16:45.274488681Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/ext/_extbot.py", line 558, in get_updates
+2026-12-10T06:16:45.274490581Z     updates = await super().get_updates(
+2026-12-10T06:16:45.274495072Z               ^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:16:45.274497081Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/_bot.py", line 525, in decorator
+2026-12-10T06:16:45.274499492Z     result = await func(self, *args, **kwargs)  # skipcq: PYL-E1102
+2026-12-10T06:16:45.274501461Z              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:16:45.274503641Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/_bot.py", line 3584, in get_updates
+2026-12-10T06:16:45.274505902Z     await self._post(
+2026-12-10T06:16:45.274507802Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/_bot.py", line 613, in _post
+2026-12-10T06:16:45.274509692Z     return await self._do_post(
+2026-12-10T06:16:45.274511562Z            ^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:16:45.274513442Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/ext/_extbot.py", line 340, in _do_post
+2026-12-10T06:16:45.274515402Z     return await super()._do_post(
+2026-12-10T06:16:45.274517292Z            ^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:16:45.274519132Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/_bot.py", line 641, in _do_post
+2026-12-10T06:16:45.274531382Z     return await request.post(
+2026-12-10T06:16:45.274533382Z            ^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:16:45.274535282Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/request/_baserequest.py", line 200, in post
+2026-12-10T06:16:45.274537142Z     result = await self._request_wrapper(
+2026-12-10T06:16:45.274539012Z              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:16:45.274541752Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/request/_baserequest.py", line 381, in _request_wrapper
+2026-12-10T06:16:45.274543692Z     raise Conflict(message)
+2026-12-10T06:16:45.274545702Z telegram.error.Conflict: Conflict: terminated by other getUpdates request; make sure that only one bot instance is running
+2026-12-10T06:17:13.759697657Z 2026-12-10 06:17:13,759 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=178 active=2 max=16
+2026-12-10T06:17:45.527101114Z 2026-12-10 06:17:45,526 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=590 active=2 max=16
+2026-12-10T06:18:08.40097165Z 2026-12-10 06:18:08,400 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=358 active=2 max=16
+2026-12-10T06:18:16.620053229Z 2026-12-10 06:18:16,619 - __main__ - WARNING - TMDb metadata refresh unavailable for catalogue item 13011 (HTTPError)
+2026-12-10T06:18:16.911862374Z 2026-12-10 06:18:16,911 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=290 active=2 max=16
+2026-12-10T06:18:17.058459779Z 2026-12-10 06:18:17,058 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=257 active=2 max=16
+2026-12-10T06:18:18.516075345Z 2026-12-10 06:18:18,515 - __main__ - WARNING - TMDb metadata refresh unavailable for catalogue item 16345 (HTTPError)
+2026-12-10T06:18:25.033284667Z 2026-12-10 06:18:25,032 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=212 active=2 max=16
+2026-12-10T06:18:25.437001824Z 2026-12-10 06:18:25,436 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=146 active=2 max=16
+2026-12-10T06:18:42.493002504Z 2026-12-10 06:18:42,492 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=162 active=2 max=16
+2026-12-10T06:19:16.579923415Z 2026-12-10 06:19:16,579 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=290 active=2 max=16
+2026-12-10T06:19:16.748225238Z 2026-12-10 06:19:16,747 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=215 active=2 max=16
+2026-12-10T06:19:47.840113301Z 2026-12-10 06:19:47,839 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=310 active=2 max=16
+2026-12-10T06:19:50.685733856Z 2026-12-10 06:19:50,685 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=251 active=2 max=16
+2026-12-10T06:19:50.766347161Z 2026-12-10 06:19:50,766 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=227 active=2 max=16
+2026-12-10T06:19:51.39148943Z 2026-12-10 06:19:51,391 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=788 active=1 max=16
+2026-12-10T06:20:19.092898651Z 2026-12-10 06:20:19,092 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=175 active=2 max=16
+2026-12-10T06:20:38.65918328Z 2026-12-10 06:20:38,658 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=450 active=2 max=16
+2026-12-10T06:20:39.04174951Z 2026-12-10 06:20:39,041 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=382 active=2 max=16
+2026-12-10T06:20:41.876630483Z 2026-12-10 06:20:41,876 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=121 active=2 max=16
+2026-12-10T06:21:44.068291057Z 2026-12-10 06:21:44,068 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=560 active=2 max=16
+2026-12-10T06:21:46.480679279Z ==> Detected service running on port 6543
+2026-12-10T06:21:46.64533626Z ==> Docs on specifying a port: https://render.com/docs/web-services#port-binding
+2026-12-10T06:27:44.094705482Z 2026-12-10 06:27:44,094 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=141 active=2 max=16
+2026-12-10T06:28:01.142257555Z 2026-12-10 06:28:01,138 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=240 active=2 max=16
+2026-12-10T06:28:46.538079154Z 2026-12-10 06:28:46,537 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=383 active=1 max=16
+2026-12-10T06:28:46.564423311Z 2026-12-10 06:28:46,564 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=129 active=2 max=16
+2026-12-10T06:28:47.333570262Z 2026-12-10 06:28:47,333 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=794 active=2 max=16
+2026-12-10T06:29:03.095110097Z 2026-12-10 06:29:03,094 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=178 active=2 max=16
+2026-12-10T06:31:39.747628217Z 2026-12-10 06:31:39,747 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=1242 active=1 max=16
+2026-12-10T06:31:40.934563384Z 2026-12-10 06:31:40,934 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=2428 active=1 max=16
+2026-12-10T06:31:42.146532222Z 2026-12-10 06:31:42,146 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=3640 active=1 max=16
+2026-12-10T06:31:43.341140684Z 2026-12-10 06:31:43,340 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=4542 active=1 max=16
+2026-12-10T06:31:43.341871208Z 2026-12-10 06:31:43,341 - __main__ - INFO - 📥 ChannelIngest queued id=1 status=inserted mode=normal chat=-1006007836184 msg=487 group=euphoria::2022 junk=False
+2026-12-10T06:31:43.342289575Z 2026-12-10 06:31:43,341 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=3324 active=2 max=16
+2026-12-10T06:31:43.342464919Z 2026-12-10 06:31:43,342 - __main__ - INFO - 📥 ChannelIngest queued id=2 status=inserted mode=normal chat=-1006007836184 msg=488 group=euphoria::2022 junk=False
+2026-12-10T06:31:43.342672093Z 2026-12-10 06:31:43,342 - __main__ - INFO - 📥 ChannelIngest queued id=3 status=inserted mode=normal chat=-1006007836184 msg=489 group=panjaa::2011 junk=False
+2026-12-10T06:31:43.342776794Z 2026-12-10 06:31:43,342 - __main__ - INFO - 📥 ChannelIngest queued id=4 status=inserted mode=normal chat=-1006007836184 msg=486 group=euphoria::2022 junk=False
+2026-12-10T06:31:43.342931868Z 2026-12-10 06:31:43,342 - __main__ - INFO - 📥 ChannelIngest queued id=5 status=inserted mode=normal chat=-1006007836184 msg=490 group=panjaa::2011 junk=False
+2026-12-10T06:31:43.343018199Z 2026-12-10 06:31:43,342 - __main__ - INFO - 📥 ChannelIngest queued id=6 status=inserted mode=normal chat=-1006007836184 msg=491 group=panjaa::2011 junk=False
+2026-12-10T06:31:43.343543149Z 2026-12-10 06:31:43,343 - __main__ - INFO - 📥 ChannelIngest queued id=7 status=inserted mode=normal chat=-1006007836184 msg=492 group=panjaa::2011 junk=False
+2026-12-10T06:31:43.418039133Z 2026-12-10 06:31:43,417 - __main__ - WARNING - db_pool_checkout_timeout request_id=- role=background wait_ms=1500 active=2 max=16
+2026-12-10T06:31:43.974229349Z 2026-12-10 06:31:43,973 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=568 active=2 max=16
+2026-12-10T06:31:44.134794666Z 2026-12-10 06:31:44,134 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=716 active=2 max=16
+2026-12-10T06:31:49.471428995Z 2026-12-10 06:31:49,471 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=1275 active=1 max=16
+2026-12-10T06:31:50.725522298Z 2026-12-10 06:31:50,725 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=2528 active=1 max=16
+2026-12-10T06:31:51.938668228Z 2026-12-10 06:31:51,936 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=3739 active=1 max=16
+2026-12-10T06:31:53.138867035Z 2026-12-10 06:31:53,138 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=4941 active=1 max=16
+2026-12-10T06:31:54.387227089Z 2026-12-10 06:31:54,386 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=5411 active=1 max=16
+2026-12-10T06:31:55.571003967Z 2026-12-10 06:31:55,570 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=6592 active=1 max=16
+2026-12-10T06:31:55.571539187Z 2026-12-10 06:31:55,571 - __main__ - INFO - 📥 ChannelIngest queued id=9 status=inserted mode=normal chat=-1006007836184 msg=496 group=campusdiaries::2022 junk=False
+2026-12-10T06:31:55.572063897Z 2026-12-10 06:31:55,571 - __main__ - INFO - 📥 ChannelIngest queued id=8 status=inserted mode=normal chat=-1006007836184 msg=495 group=alligatoriithemutation::1991 junk=False
+2026-12-10T06:31:55.572140068Z 2026-12-10 06:31:55,572 - __main__ - INFO - 📥 ChannelIngest queued id=10 status=inserted mode=normal chat=-1006007836184 msg=494 group=alligatoriithemutation::1991 junk=False
+2026-12-10T06:31:55.57221686Z 2026-12-10 06:31:55,572 - __main__ - INFO - 📥 ChannelIngest queued id=11 status=inserted mode=normal chat=-1006007836184 msg=493 group=alligatoriithemutation::1991 junk=False
+2026-12-10T06:31:55.573108347Z 2026-12-10 06:31:55,573 - __main__ - INFO - 📥 ChannelIngest queued id=12 status=inserted mode=normal chat=-1006007836184 msg=497 group=campusdiaries::2022 junk=False
+2026-12-10T06:31:55.573722748Z 2026-12-10 06:31:55,573 - __main__ - INFO - 📥 ChannelIngest queued id=13 status=inserted mode=normal chat=-1006007836184 msg=498 group=campusdiaries::2022 junk=False
+2026-12-10T06:31:55.574192147Z 2026-12-10 06:31:55,574 - __main__ - INFO - 📥 ChannelIngest queued id=14 status=inserted mode=normal chat=-1006007836184 msg=499 group=campusdiaries::2022 junk=False
+2026-12-10T06:31:55.57490064Z 2026-12-10 06:31:55,574 - __main__ - INFO - 📥 ChannelIngest queued id=15 status=inserted mode=normal chat=-1006007836184 msg=500 group=justice::2024 junk=False
+2026-12-10T06:31:56.841840956Z 2026-12-10 06:31:56,841 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=1268 active=1 max=16
+2026-12-10T06:31:58.09176571Z 2026-12-10 06:31:58,091 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=2517 active=1 max=16
+2026-12-10T06:31:59.283351654Z 2026-12-10 06:31:59,283 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=3708 active=1 max=16
+2026-12-10T06:32:00.463786958Z 2026-12-10 06:32:00,463 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=5422 active=1 max=16
+2026-12-10T06:32:01.009082038Z 2026-12-10 06:32:01,008 - __main__ - WARNING - db_pool_checkout_timeout request_id=- role=background wait_ms=1500 active=1 max=16
+2026-12-10T06:32:01.734943992Z 2026-12-10 06:32:01,734 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=6159 active=1 max=16
+2026-12-10T06:32:01.735686306Z 2026-12-10 06:32:01,735 - __main__ - INFO - 📥 ChannelIngest queued id=17 status=inserted mode=normal chat=-1006007836184 msg=504 group=justice::2024 junk=False
+2026-12-10T06:32:01.735842019Z 2026-12-10 06:32:01,735 - __main__ - INFO - 📥 ChannelIngest queued id=16 status=inserted mode=normal chat=-1006007836184 msg=503 group=justice::2024 junk=False
+2026-12-10T06:32:01.736053303Z 2026-12-10 06:32:01,735 - __main__ - INFO - 📥 ChannelIngest queued id=18 status=inserted mode=normal chat=-1006007836184 msg=502 group=justice::2024 junk=False
+2026-12-10T06:32:01.73697315Z 2026-12-10 06:32:01,736 - __main__ - INFO - 📥 ChannelIngest queued id=19 status=inserted mode=normal chat=-1006007836184 msg=501 group=justice::2024 junk=False
+2026-12-10T06:32:01.737868167Z 2026-12-10 06:32:01,737 - __main__ - INFO - 📥 ChannelIngest queued id=20 status=inserted mode=normal chat=-1006007836184 msg=505 group=trueblood junk=False
+2026-12-10T06:32:01.7385513Z 2026-12-10 06:32:01,738 - __main__ - INFO - 📥 ChannelIngest queued id=21 status=inserted mode=normal chat=-1006007836184 msg=506 group=trueblood junk=False
+2026-12-10T06:32:01.73906065Z 2026-12-10 06:32:01,738 - __main__ - INFO - 📥 ChannelIngest queued id=22 status=inserted mode=normal chat=-1006007836184 msg=507 group=relay::2024 junk=False
+2026-12-10T06:32:01.73961866Z 2026-12-10 06:32:01,739 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=1160 active=2 max=16
+2026-12-10T06:32:02.948288497Z 2026-12-10 06:32:02,948 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=1209 active=1 max=16
+2026-12-10T06:32:04.205189992Z 2026-12-10 06:32:04,204 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=2466 active=1 max=16
+2026-12-10T06:32:05.240644323Z 2026-12-10 06:32:05,239 - __main__ - WARNING - db_pool_checkout_timeout request_id=- role=background wait_ms=1500 active=0 max=16
+2026-12-10T06:32:05.46008827Z 2026-12-10 06:32:05,459 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=3720 active=1 max=16
+2026-12-10T06:32:06.682178629Z 2026-12-10 06:32:06,681 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=4942 active=1 max=16
+2026-12-10T06:32:07.890607611Z 2026-12-10 06:32:07,890 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=6881 active=1 max=16
+2026-12-10T06:32:08.742933129Z 2026-12-10 06:32:08,742 - __main__ - WARNING - db_pool_checkout_timeout request_id=- role=background wait_ms=1500 active=0 max=16
+2026-12-10T06:32:09.124463232Z 2026-12-10 06:32:09,124 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=7384 active=1 max=16
+2026-12-10T06:32:09.125168225Z 2026-12-10 06:32:09,125 - __main__ - INFO - 📥 ChannelIngest queued id=23 status=inserted mode=normal chat=-1006007836184 msg=511 group=relay::2024 junk=False
+2026-12-10T06:32:09.125307018Z 2026-12-10 06:32:09,125 - __main__ - INFO - 📥 ChannelIngest queued id=25 status=inserted mode=normal chat=-1006007836184 msg=510 group=relay::2024 junk=False
+2026-12-10T06:32:09.12540423Z 2026-12-10 06:32:09,125 - __main__ - INFO - 📥 ChannelIngest queued id=24 status=inserted mode=normal chat=-1006007836184 msg=509 group=relay::2024 junk=False
+2026-12-10T06:32:09.126679254Z 2026-12-10 06:32:09,126 - __main__ - INFO - 📥 ChannelIngest queued id=26 status=inserted mode=normal chat=-1006007836184 msg=508 group=relay::2024 junk=False
+2026-12-10T06:32:09.127179243Z 2026-12-10 06:32:09,127 - __main__ - INFO - 📥 ChannelIngest queued id=27 status=inserted mode=normal chat=-1006007836184 msg=512 group=badboysrideordie::2024 junk=False
+2026-12-10T06:32:09.127838036Z 2026-12-10 06:32:09,127 - __main__ - INFO - 📥 ChannelIngest queued id=28 status=inserted mode=normal chat=-1006007836184 msg=513 group=badboysrideordie::2024 junk=False
+2026-12-10T06:32:09.128377326Z 2026-12-10 06:32:09,128 - __main__ - INFO - 📥 ChannelIngest queued id=29 status=inserted mode=normal chat=-1006007836184 msg=514 group=badboysrideordie::2024 junk=False
+2026-12-10T06:32:09.128818054Z 2026-12-10 06:32:09,128 - __main__ - INFO - 📥 ChannelIngest queued id=30 status=inserted mode=normal chat=-1006007836184 msg=515 group=escaperoomtournamentofchampions::2022 junk=False
+2026-12-10T06:32:09.129504877Z 2026-12-10 06:32:09,129 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=386 active=2 max=16
+2026-12-10T06:32:10.376117758Z 2026-12-10 06:32:10,375 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=1248 active=1 max=16
+2026-12-10T06:32:11.570364403Z 2026-12-10 06:32:11,570 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=2442 active=1 max=16
+2026-12-10T06:32:12.245970319Z 2026-12-10 06:32:12,245 - __main__ - WARNING - db_pool_checkout_timeout request_id=- role=background wait_ms=1500 active=1 max=16
+2026-12-10T06:32:12.778124861Z 2026-12-10 06:32:12,777 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=3649 active=1 max=16
+2026-12-10T06:32:14.029091555Z 2026-12-10 06:32:14,028 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=4900 active=1 max=16
+2026-12-10T06:32:15.265891822Z 2026-12-10 06:32:15,265 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=6135 active=1 max=16
+2026-12-10T06:32:15.6312798Z 2026-12-10 06:32:15,629 - __main__ - WARNING - db_pool_checkout_timeout request_id=- role=background wait_ms=1500 active=1 max=16
+2026-12-10T06:32:16.522619634Z 2026-12-10 06:32:16,522 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=7392 active=1 max=16
+2026-12-10T06:32:16.523567662Z 2026-12-10 06:32:16,523 - __main__ - INFO - 📥 ChannelIngest queued id=31 status=inserted mode=normal chat=-1006007836184 msg=517 group=escaperoomtournamentofchampions::2022 junk=False
+2026-12-10T06:32:16.523934049Z 2026-12-10 06:32:16,523 - __main__ - INFO - 📥 ChannelIngest queued id=32 status=inserted mode=normal chat=-1006007836184 msg=516 group=escaperoomtournamentofchampions::2022 junk=False
+2026-12-10T06:32:16.526080749Z 2026-12-10 06:32:16,525 - __main__ - INFO - 📥 ChannelIngest queued id=33 status=inserted mode=normal chat=-1006007836184 msg=518 group=terenaallovehogaya::2012 junk=False
+2026-12-10T06:32:16.526838763Z 2026-12-10 06:32:16,526 - __main__ - INFO - 📥 ChannelIngest queued id=34 status=inserted mode=normal chat=-1006007836184 msg=519 group=terenaallovehogaya::2012 junk=False
+2026-12-10T06:32:16.527835302Z 2026-12-10 06:32:16,527 - __main__ - INFO - 📥 ChannelIngest queued id=35 status=inserted mode=normal chat=-1006007836184 msg=520 group=terenaallovehogaya::2012 junk=False
+2026-12-10T06:32:16.528749249Z 2026-12-10 06:32:16,528 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=898 active=3 max=16
+2026-12-10T06:32:16.529254479Z 2026-12-10 06:32:16,529 - __main__ - INFO - 📥 ChannelIngest queued id=36 status=inserted mode=normal chat=-1006007836184 msg=521 group=terenaallovehogaya::2012 junk=False
+2026-12-10T06:32:16.529561875Z 2026-12-10 06:32:16,529 - __main__ - INFO - 📥 ChannelIngest queued id=38 status=inserted mode=normal chat=-1006007836184 msg=523 group=patalghar::2003 junk=False
+2026-12-10T06:32:16.530235307Z 2026-12-10 06:32:16,530 - __main__ - INFO - 📥 ChannelIngest queued id=37 status=inserted mode=normal chat=-1006007836184 msg=522 group=patalghar::2003 junk=False
+2026-12-10T06:32:17.787573261Z 2026-12-10 06:32:17,787 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=1255 active=1 max=16
+2026-12-10T06:32:18.993257341Z 2026-12-10 06:32:18,993 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=2460 active=1 max=16
+2026-12-10T06:32:19.476954639Z 2026-12-10 06:32:19,476 - __main__ - WARNING - db_pool_checkout_timeout request_id=- role=background wait_ms=1500 active=1 max=16
+2026-12-10T06:32:20.204959404Z 2026-12-10 06:32:20,204 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=3672 active=1 max=16
+2026-12-10T06:32:20.205365192Z 2026-12-10 06:32:20,205 - __main__ - INFO - 📥 ChannelIngest queued id=39 status=inserted mode=normal chat=-1006007836184 msg=527 group=citizenofakind::2024 junk=False
+2026-12-10T06:32:20.206085035Z 2026-12-10 06:32:20,205 - __main__ - INFO - 📥 ChannelIngest queued id=41 status=inserted mode=normal chat=-1006007836184 msg=526 group=citizenofakind::2024 junk=False
+2026-12-10T06:32:20.206275299Z 2026-12-10 06:32:20,206 - __main__ - INFO - 📥 ChannelIngest queued id=40 status=inserted mode=normal chat=-1006007836184 msg=528 group=citizenofakind::2024 junk=False
+2026-12-10T06:32:20.206738678Z 2026-12-10 06:32:20,206 - __main__ - INFO - 📥 ChannelIngest queued id=42 status=inserted mode=normal chat=-1006007836184 msg=524 group=patalghar::2003 junk=False
+2026-12-10T06:32:20.207341299Z 2026-12-10 06:32:20,207 - __main__ - INFO - 📥 ChannelIngest queued id=43 status=inserted mode=normal chat=-1006007836184 msg=525 group=patalghar::2003 junk=False
+2026-12-10T06:32:20.207892169Z 2026-12-10 06:32:20,207 - __main__ - INFO - 📥 ChannelIngest queued id=44 status=inserted mode=normal chat=-1006007836184 msg=529 group=manjhithemountainman::2015 junk=False
+2026-12-10T06:32:20.208169234Z 2026-12-10 06:32:20,208 - __main__ - INFO - 📥 ChannelIngest queued id=45 status=inserted mode=normal chat=-1006007836184 msg=530 group=manjhithemountainman::2015 junk=False
+2026-12-10T06:32:20.208496731Z 2026-12-10 06:32:20,208 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=731 active=4 max=16
+2026-12-10T06:32:21.004521308Z 2026-12-10 06:32:21,004 - __main__ - INFO - 📥 ChannelIngest queued id=46 status=inserted mode=normal chat=-1006007836184 msg=533 group=jigra::2024 junk=False
+2026-12-10T06:32:21.010698214Z 2026-12-10 06:32:21,010 - __main__ - INFO - 📥 ChannelIngest queued id=47 status=inserted mode=normal chat=-1006007836184 msg=531 group=manjhithemountainman::2015 junk=False
+2026-12-10T06:32:21.0295746Z 2026-12-10 06:32:21,029 - __main__ - INFO - 📥 ChannelIngest queued id=48 status=inserted mode=normal chat=-1006007836184 msg=532 group=manjhithemountainman::2015 junk=False
+2026-12-10T06:33:06.695646362Z 2026-12-10 06:33:06,695 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=356 active=1 max=16
+2026-12-10T06:33:06.824772326Z 2026-12-10 06:33:06,824 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=128 active=2 max=16
+2026-12-10T06:33:07.291639068Z 2026-12-10 06:33:07,291 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=466 active=2 max=16
+2026-12-10T06:33:07.631716849Z 2026-12-10 06:33:07,631 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=634 active=2 max=16
+2026-12-10T06:33:08.088128063Z 2026-12-10 06:33:08,087 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=455 active=2 max=16
+2026-12-10T06:33:18.123826235Z 2026-12-10 06:33:18,123 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=190 active=2 max=16
+2026-12-10T06:33:24.779050577Z 2026-12-10 06:33:24,778 - __main__ - INFO - ⚙️ ChannelIngest claimed group=normal:euphoria::2022 items=3 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:33:25.385572711Z 2026-12-10 06:33:25,385 - __main__ - INFO - ✅ Web Series Fallback: 'Euphoria' | Year: 2022 | Lang:  | Extra: S02 E01-04 COMBINED | Cat: Web Series
+2026-12-10T06:33:25.385642973Z 2026-12-10 06:33:25,385 - __main__ - INFO - ✅ Web Series Fallback: 'Euphoria' | Year: 2022 | Lang:  | Extra: S02 E01-04 COMBINED | Cat: Web Series
+2026-12-10T06:33:25.386348916Z 2026-12-10 06:33:25,386 - __main__ - INFO - Evidence: forward_title='', caption_title='Euphoria', filename_title='Euphoria'
+2026-12-10T06:33:33.321192161Z 2026-12-10 06:33:33,321 - __main__ - INFO - ✅ Evidence reconciliation success. Final identity: 'Euphoria' (2022)
+2026-12-10T06:33:33.321252142Z 2026-12-10 06:33:33,321 - __main__ - INFO - batch_event=IDENTITY_RECONCILIATION_COMPLETED duration_ms=7934 outcome=provider
+2026-12-10T06:33:34.13691981Z 2026-12-10 06:33:34,136 - __main__ - INFO - metadata_search_started query_length=8 year=2022 category_hint=Web Series
+2026-12-10T06:33:34.364387198Z 2026-12-10 06:33:34,363 - __main__ - INFO - OMDb metadata miss; trying TMDb smart search
+2026-12-10T06:33:34.52153056Z 2026-12-10 06:33:34,521 - __main__ - WARNING - ⚠️ ChannelIngest metadata lookup failed for normal:euphoria::2022 (AmbiguousMovieIdentity): AmbiguousMovieIdentity: No unique provider match. File retained for identity review; use /batchstatus and /batchresolve.
+2026-12-10T06:33:37.341732906Z 2026-12-10 06:33:37,341 - __main__ - INFO - ✅ ChannelIngest finished group=normal:euphoria::2022 processed=0 failed=3 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:33:40.727268859Z 2026-12-10 06:33:40,726 - __main__ - INFO - ⚙️ ChannelIngest claimed group=normal:panjaa::2011 items=4 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:33:41.32517402Z 2026-12-10 06:33:41,324 - __main__ - INFO - ✅ Movie Fallback: 'Panjaa' | Year: 2011 | Lang: Dual Audio | Extra: UNCUT | Cat: Movies
+2026-12-10T06:33:41.325341824Z 2026-12-10 06:33:41,325 - __main__ - INFO - ✅ Movie Fallback: 'Panjaa' | Year: 2011 | Lang: Dual Audio | Extra: UNCUT | Cat: Movies
+2026-12-10T06:33:41.325657169Z 2026-12-10 06:33:41,325 - __main__ - INFO - Evidence: forward_title='', caption_title='Panjaa', filename_title='Panjaa'
+2026-12-10T06:33:46.08492632Z 2026-12-10 06:33:46,084 - __main__ - INFO - ✅ Evidence reconciliation success. Final identity: 'Panjaa' (2011)
+2026-12-10T06:33:46.084949981Z 2026-12-10 06:33:46,084 - __main__ - INFO - batch_event=IDENTITY_RECONCILIATION_COMPLETED duration_ms=4759 outcome=provider
+2026-12-10T06:33:47.492904502Z 2026-12-10 06:33:47,492 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=597 active=2 max=16
+2026-12-10T06:33:47.662190723Z 2026-12-10 06:33:47,661 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=168 active=2 max=16
+2026-12-10T06:33:49.500808124Z 2026-12-10 06:33:49,500 - __main__ - INFO - ✅ Movie Fallback: 'Panjaa' | Year: 2011 | Lang: Dual Audio | Extra: UNCUT | Cat: Movies
+2026-12-10T06:33:49.500905676Z 2026-12-10 06:33:49,500 - __main__ - INFO - ✅ Movie Fallback: 'Panjaa' | Year: 2011 | Lang: Dual Audio | Extra: UNCUT | Cat: Movies
+2026-12-10T06:33:50.343513119Z 2026-12-10 06:33:50,343 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=192 active=2 max=16
+2026-12-10T06:33:51.122140108Z 2026-12-10 06:33:51,121 - __main__ - INFO - ✅ Movie Fallback: 'Panjaa' | Year: 2011 | Lang: Dual Audio | Extra: UNCUT | Cat: Movies
+2026-12-10T06:33:51.122177558Z 2026-12-10 06:33:51,122 - __main__ - INFO - ✅ Movie Fallback: 'Panjaa' | Year: 2011 | Lang: Dual Audio | Extra: UNCUT | Cat: Movies
+2026-12-10T06:33:52.731894344Z 2026-12-10 06:33:52,731 - __main__ - INFO - ✅ Movie Fallback: 'Panjaa' | Year: 2011 | Lang: Dual Audio | Extra: UNCUT | Cat: Movies
+2026-12-10T06:33:52.731987056Z 2026-12-10 06:33:52,731 - __main__ - INFO - ✅ Movie Fallback: 'Panjaa' | Year: 2011 | Lang: Dual Audio | Extra: UNCUT | Cat: Movies
+2026-12-10T06:33:54.345065135Z 2026-12-10 06:33:54,344 - __main__ - INFO - ✅ Movie Fallback: 'Panjaa' | Year: 2011 | Lang: Dual Audio | Extra: UNCUT | Cat: Movies
+2026-12-10T06:33:54.345099016Z 2026-12-10 06:33:54,345 - __main__ - INFO - ✅ Movie Fallback: 'Panjaa' | Year: 2011 | Lang: Dual Audio | Extra: UNCUT | Cat: Movies
+2026-12-10T06:33:56.962300275Z 2026-12-10 06:33:56,962 - __main__ - INFO - ✅ ChannelIngest finished group=normal:panjaa::2011 processed=4 failed=0 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:34:00.388734229Z 2026-12-10 06:34:00,388 - __main__ - INFO - ⚙️ ChannelIngest claimed group=normal:alligatoriithemutation::1991 items=3 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:34:00.995429896Z 2026-12-10 06:34:00,995 - __main__ - INFO - ✅ Movie Fallback: 'Alligator II: The Mutation' | Year: 1991 | Lang:  | Extra:  | Cat: Movies
+2026-12-10T06:34:00.995509968Z 2026-12-10 06:34:00,995 - __main__ - INFO - ✅ Movie Fallback: 'Alligator II: The Mutation' | Year: 1991 | Lang:  | Extra:  | Cat: Movies
+2026-12-10T06:34:00.995800923Z 2026-12-10 06:34:00,995 - __main__ - INFO - Evidence: forward_title='', caption_title='Alligator II: The Mutation', filename_title='Alligator II: The Mutation'
+2026-12-10T06:34:03.195277377Z 2026-12-10 06:34:03,195 - __main__ - WARNING - TMDb metadata refresh unavailable for catalogue item 5189 (HTTPError)
+2026-12-10T06:34:04.817779743Z 2026-12-10 06:34:04,817 - __main__ - WARNING - TMDb metadata refresh unavailable for catalogue item 8716 (HTTPError)
+2026-12-10T06:34:06.139286046Z 2026-12-10 06:34:06,137 - __main__ - INFO - ✅ Evidence reconciliation success. Final identity: 'Alligator II: The Mutation' (1991)
+2026-12-10T06:34:06.139316276Z 2026-12-10 06:34:06,138 - __main__ - INFO - batch_event=IDENTITY_RECONCILIATION_COMPLETED duration_ms=5142 outcome=provider
+2026-12-10T06:34:08.739195758Z 2026-12-10 06:34:08,738 - __main__ - INFO - ✅ Movie Fallback: 'Alligator II: The Mutation' | Year: 1991 | Lang:  | Extra:  | Cat: Movies
+2026-12-10T06:34:08.73932234Z 2026-12-10 06:34:08,739 - __main__ - INFO - ✅ Movie Fallback: 'Alligator II: The Mutation' | Year: 1991 | Lang:  | Extra:  | Cat: Movies
+2026-12-10T06:34:10.334791977Z 2026-12-10 06:34:10,334 - __main__ - INFO - ✅ Movie Fallback: 'Alligator II: The Mutation' | Year: 1991 | Lang:  | Extra:  | Cat: Movies
+2026-12-10T06:34:10.334812387Z 2026-12-10 06:34:10,334 - __main__ - INFO - ✅ Movie Fallback: 'Alligator II: The Mutation' | Year: 1991 | Lang:  | Extra:  | Cat: Movies
+2026-12-10T06:34:11.932420084Z 2026-12-10 06:34:11,931 - __main__ - INFO - ✅ Movie Fallback: 'Alligator II: The Mutation' | Year: 1991 | Lang:  | Extra:  | Cat: Movies
+2026-12-10T06:34:11.932466065Z 2026-12-10 06:34:11,931 - __main__ - INFO - ✅ Movie Fallback: 'Alligator II: The Mutation' | Year: 1991 | Lang:  | Extra:  | Cat: Movies
+2026-12-10T06:34:14.535598298Z 2026-12-10 06:34:14,535 - __main__ - INFO - ✅ ChannelIngest finished group=normal:alligatoriithemutation::1991 processed=3 failed=0 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:34:17.92638953Z 2026-12-10 06:34:17,926 - __main__ - INFO - ⚙️ ChannelIngest claimed group=normal:campusdiaries::2022 items=4 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:34:18.524375852Z 2026-12-10 06:34:18,524 - __main__ - INFO - ✅ Movie Fallback: 'Campus Diaries' | Year: 2022 | Lang: Hindi | Extra:  | Cat: Movies
+2026-12-10T06:34:18.524493694Z 2026-12-10 06:34:18,524 - __main__ - INFO - ✅ Movie Fallback: 'Campus Diaries' | Year: 2022 | Lang: Hindi | Extra:  | Cat: Movies
+2026-12-10T06:34:18.524728909Z 2026-12-10 06:34:18,524 - __main__ - INFO - Evidence: forward_title='', caption_title='Campus Diaries', filename_title='Campus Diaries'
+2026-12-10T06:34:27.044663171Z 2026-12-10 06:34:27,044 - __main__ - WARNING - Evidence Gemini attempt 1 failed with DeadlineExceeded
+2026-12-10T06:34:27.58196627Z 2026-12-10 06:34:27,581 - __main__ - WARNING - Evidence Gemini attempt 2 quota exhausted; trying next configured key
+2026-12-10T06:34:29.542356667Z 2026-12-10 06:34:29,542 - __main__ - WARNING - Evidence Gemini attempt 3 failed with ServiceUnavailable
+2026-12-10T06:34:29.790610557Z 2026-12-10 06:34:29,790 - __main__ - ERROR - Evidence Engine reconciliation failed after bounded attempts; last_error_class=ServiceUnavailable outcome=local_fallback
+2026-12-10T06:34:29.790636537Z 2026-12-10 06:34:29,790 - __main__ - INFO - batch_event=IDENTITY_RECONCILIATION_COMPLETED outcome=local_fallback
+2026-12-10T06:34:30.605372476Z 2026-12-10 06:34:30,605 - __main__ - INFO - metadata_search_started query_length=14 year=2022 category_hint=Movies
+2026-12-10T06:34:30.838749786Z 2026-12-10 06:34:30,838 - __main__ - INFO - OMDb metadata miss; trying TMDb smart search
+2026-12-10T06:34:30.996873076Z 2026-12-10 06:34:30,996 - __main__ - WARNING - ⚠️ ChannelIngest metadata lookup failed for normal:campusdiaries::2022 (AmbiguousMovieIdentity): AmbiguousMovieIdentity: No unique provider match. File retained for identity review; use /batchstatus and /batchresolve.
+2026-12-10T06:34:34.387081287Z 2026-12-10 06:34:34,386 - __main__ - INFO - ✅ ChannelIngest finished group=normal:campusdiaries::2022 processed=0 failed=4 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:34:37.772643239Z 2026-12-10 06:34:37,772 - __main__ - INFO - ⚙️ ChannelIngest claimed group=normal:justice::2024 items=5 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:34:38.370964159Z 2026-12-10 06:34:38,370 - __main__ - INFO - ✅ Movie Fallback: 'Justice' | Year: 2024 | Lang:  | Extra:  | Cat: Movies
+2026-12-10T06:34:38.371147102Z 2026-12-10 06:34:38,371 - __main__ - INFO - ✅ Movie Fallback: 'Justice' | Year: 2024 | Lang:  | Extra:  | Cat: Movies
+2026-12-10T06:34:38.371402587Z 2026-12-10 06:34:38,371 - __main__ - INFO - Evidence: forward_title='', caption_title='Justice', filename_title='Justice'
