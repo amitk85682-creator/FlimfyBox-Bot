@@ -27,6 +27,49 @@ def media_kind(value='', extra=''):
     return ''  # Anime and Adult describe a genre, not a TMDB namespace.
 
 
+def extract_season_number(extra=''):
+    """Extract integer season number (e.g. S02 -> 2, Season 3 -> 3) when explicitly present."""
+    match = re.search(r'\b(?:s(\d{1,2})(?:e\d+)?|season\s*(\d{1,2}))\b', str(extra or ''), re.I)
+    if not match:
+        return None
+    raw = match.group(1) or match.group(2)
+    try:
+        num = int(raw)
+        return num if num > 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _years_match(expected_year, candidate_year, tolerance=0):
+    ey = release_year(expected_year)
+    cy = release_year(candidate_year)
+    if not ey:
+        return True
+    if not cy:
+        return False
+    if tolerance <= 0:
+        return ey == cy
+    return abs(int(ey) - int(cy)) <= int(tolerance)
+
+
+def _season_year_matches_seasons_data(seasons_data, season_num, target_year):
+    if not seasons_data or not season_num or not release_year(target_year):
+        return False
+    if isinstance(seasons_data, str):
+        try:
+            import json as _json
+            seasons_data = _json.loads(seasons_data)
+        except Exception:
+            return False
+    if not isinstance(seasons_data, dict):
+        return False
+    entry = seasons_data.get(str(season_num)) or seasons_data.get(int(season_num))
+    if not isinstance(entry, dict):
+        return False
+    s_year = release_year(entry.get('year') or entry.get('air_date'))
+    return bool(s_year and _years_match(target_year, s_year, tolerance=1))
+
+
 def release_year(value):
     match = re.match(r'^(\d{4})', str(value or '').strip())
     return match.group(1) if match else ''
@@ -38,7 +81,7 @@ def stored_kind(row):
     return media_kind(row[13], 'S01' if seasons and seasons != '{}' else '')
 
 
-def pick_tmdb_identity(results, title, year='', kind=''):
+def pick_tmdb_identity(results, title, year='', kind='', *, year_tolerance=0):
     """Only a unique exact title/year/type match may supply identity or artwork."""
     key, year, kind = title_key(title), release_year(year), media_kind(kind)
     matches = {}
@@ -50,7 +93,7 @@ def pick_tmdb_identity(results, title, year='', kind=''):
         if not key or not any(key == title_key(name) for name in names if name):
             continue
         item_year = release_year(item.get('release_date') or item.get('first_air_date'))
-        if year and year != item_year:
+        if year and not _years_match(year, item_year, tolerance=year_tolerance):
             continue
         matches[(item_kind, item.get('id'))] = item
     return next(iter(matches.values())) if len(matches) == 1 else None
@@ -131,10 +174,57 @@ def find_existing_upload(connect, close, evidence):
             return None
         year = release_year(evidence.get('year'))
         kind = media_kind(evidence.get('category'), evidence.get('extra_info'))
+        season_num = extract_season_number(evidence.get('extra_info'))
         explicit_episode_identity = media_kind('', evidence.get('extra_info')) == 'tv'
+        bare_movies_default = (
+            str(evidence.get('category') or '').strip().casefold() in {'', 'movie', 'movies'}
+            and not explicit_episode_identity
+        )
+
         compatible = [row for row in rows
                       if (not year or not release_year(row[2]) or year == release_year(row[2]))
                       and (not kind or not stored_kind(row) or kind == stored_kind(row))]
+
+        # Season 2+ files often carry the season's air year (e.g. Euphoria 2022 S02)
+        # while the catalogue row stores the series premiere year (2019).
+        if not compatible and year and kind == 'tv' and season_num and season_num >= 2:
+            tv_rows = [row for row in rows if stored_kind(row) == 'tv' and (row[10] or row[11])]
+            season_confirmed = [
+                row for row in tv_rows
+                if _season_year_matches_seasons_data(row[14] if len(row) > 14 else None, season_num, year)
+            ]
+            if len(season_confirmed) == 1:
+                compatible = season_confirmed
+            else:
+                earlier_tv = [
+                    row for row in tv_rows
+                    if release_year(row[2]) and int(release_year(row[2])) <= int(year)
+                ]
+                if len(earlier_tv) == 1:
+                    compatible = earlier_tv
+
+        # Bare default "Movies" fallback: if no movie matches, allow a unique exact-year TV row.
+        if not compatible and year and bare_movies_default:
+            tv_exact = [
+                row for row in rows
+                if stored_kind(row) == 'tv'
+                and release_year(row[2]) == year
+                and (row[10] or row[11])
+            ]
+            if len(tv_exact) == 1:
+                compatible = tv_exact
+
+        # Conservative ±1 year fallback for Hindi-dub/festival release offsets (unique verified row only).
+        if not compatible and year and kind:
+            near_rows = [
+                row for row in rows
+                if stored_kind(row) == kind
+                and _years_match(year, row[2], tolerance=1)
+                and (row[10] or row[11])
+            ]
+            if len(near_rows) == 1:
+                compatible = near_rows
+
         if not compatible and year and kind:
             return None  # A genuinely different year/type can establish its own provider ID.
         if not kind or len(compatible) != 1 or (not year and not explicit_episode_identity):
@@ -170,6 +260,8 @@ def validate_file_target(
         row = cur.fetchone()
         if not row:
             raise AmbiguousMovieIdentity('The selected catalogue title no longer exists')
+        row_kind = media_kind(row[2])
+        row_year = release_year(row[1])
         for item in (caption, filename):
             name = title_key(item.get('title'))
             if (
@@ -188,10 +280,23 @@ def validate_file_target(
                 raise AmbiguousMovieIdentity(f'File title conflicts with catalogue #{movie_id} ({row[0]})')
             year = release_year(item.get('year'))
             kind = media_kind(item.get('category'), item.get('extra_info'))
-            if year and release_year(row[1]) and year != release_year(row[1]):
-                raise AmbiguousMovieIdentity(f'File year {year} conflicts with catalogue #{movie_id} ({row[1]})')
-            if kind and media_kind(row[2]) and kind != media_kind(row[2]):
-                raise AmbiguousMovieIdentity(f'File Movie / Series type conflicts with catalogue #{movie_id}')
+            season_num = extract_season_number(item.get('extra_info'))
+            bare_movies_default = (
+                str(item.get('category') or '').strip().casefold() in {'', 'movie', 'movies'}
+                and media_kind('', item.get('extra_info')) != 'tv'
+            )
+            if year and row_year:
+                season_year_ok = (
+                    row_kind == 'tv'
+                    and season_num is not None
+                    and season_num >= 2
+                    and int(year) >= int(row_year)
+                )
+                if not season_year_ok and not _years_match(year, row_year, tolerance=1):
+                    raise AmbiguousMovieIdentity(f'File year {year} conflicts with catalogue #{movie_id} ({row[1]})')
+            if kind and row_kind and kind != row_kind:
+                if not (bare_movies_default and row_kind == 'tv'):
+                    raise AmbiguousMovieIdentity(f'File Movie / Series type conflicts with catalogue #{movie_id}')
     finally:
         close(conn)
 

@@ -976,6 +976,377 @@ class TestChannelIngestRuntimeFencing(unittest.TestCase):
         sql_blob = "\n".join(sql for sql, _ in cur.queries)
         self.assertIn("ADD COLUMN IF NOT EXISTS storage_map JSONB", sql_blob)
 
+    def test_permanent_ingest_errors_route_ambiguous_identity_and_file_conflict_to_dlq(self):
+        from catalog_identity import AmbiguousMovieIdentity
+
+        self.assertTrue(
+            is_permanent_ingest_error(
+                AmbiguousMovieIdentity("No unique provider match. File retained for identity review.")
+            )
+        )
+        self.assertTrue(
+            is_permanent_ingest_error(
+                ValueError("Telegram file is already attached to a different movie")
+            )
+        )
+        self.assertTrue(
+            is_permanent_ingest_error(
+                ValueError("Telegram identifiers resolve to multiple stored file rows")
+            )
+        )
+        self.assertFalse(is_permanent_ingest_error(TimeoutError("network hiccup")))
+        self.assertFalse(is_permanent_ingest_error(RuntimeError("Database unavailable for file precheck")))
+
+    def test_fetch_movie_metadata_falls_back_to_typed_year_filtered_tmdb_search(self):
+        import ast
+        import logging
+        import re
+        from urllib.parse import quote
+        from catalog_identity import pick_tmdb_identity
+
+        src = MAIN_PY.read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        func_node = next(
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "fetch_movie_metadata"
+        )
+        func_src = ast.get_source_segment(src, func_node)
+        requested_urls = []
+
+        class _Resp:
+            def __init__(self, payload, status_code=200):
+                self._payload = payload
+                self.status_code = status_code
+
+            def json(self):
+                return self._payload
+
+        class _FakeRequests:
+            @staticmethod
+            def get(url, params=None, timeout=None):
+                requested_urls.append(url)
+                if "omdbapi.com" in url:
+                    return _Resp({"Response": "False", "Error": "Movie not found!"})
+                if "/search/multi" in url:
+                    # TMDb /search/multi ignores &year= and returns older hits on page 1
+                    return _Resp({
+                        "results": [
+                            {
+                                "id": 999,
+                                "media_type": "movie",
+                                "title": "Justice",
+                                "release_date": "2017-01-01",
+                            }
+                        ]
+                    })
+                if "/search/movie" in url and "year=2024" in url:
+                    return _Resp({
+                        "results": [
+                            {
+                                "id": 123456,
+                                "title": "Justice",
+                                "release_date": "2024-10-16",
+                                "overview": "A 2024 thriller.",
+                                "vote_average": 6.8,
+                                "genre_ids": [53, 80],
+                                "poster_path": "/justice2024.jpg",
+                            }
+                        ]
+                    })
+                if "/movie/123456/external_ids" in url:
+                    return _Resp({"imdb_id": "tt33123456"})
+                return _Resp({})
+
+        ns = {
+            "os": types.SimpleNamespace(environ={"TMDB_API_KEY": "tmdb-key", "OMDB_API_KEY": ""}),
+            "re": re,
+            "quote": quote,
+            "requests": _FakeRequests,
+            "logger": logging.getLogger("test_tmdb_typed_fallback"),
+            "TMDB_API_KEY": "tmdb-key",
+            "OMDB_API_KEY": "",
+            "_TMDB_GENRE_ID_MAP": {53: "Thriller", 80: "Crime"},
+            "_find_best_tmdb_match": lambda res, q, y="", hc="": pick_tmdb_identity(res, q, y, hc),
+            "normalize_artwork_url": lambda u: u,
+            "clean_search_query": lambda q: q,
+        }
+        exec(compile(func_src, str(MAIN_PY), "exec"), ns)
+
+        result = ns["fetch_movie_metadata"]("Justice", "2024", "", False, "Movies", False)
+        self.assertIsNotNone(result)
+        title, year, poster_url, genre, imdb_id, rating, plot, category, seasons_data = result
+        self.assertEqual(title, "Justice")
+        self.assertEqual(year, 2024)
+        self.assertEqual(imdb_id, "tt33123456")
+        self.assertEqual(category, "Movies")
+        self.assertTrue(any("/search/movie" in u and "year=2024" in u for u in requested_urls))
+
+    def test_metadata_matching_handles_season_year_default_movies_tv_and_plus_minus_one_year(self):
+        import ast
+        import logging
+        import re
+        from urllib.parse import quote
+        from catalog_identity import pick_tmdb_identity
+
+        src = MAIN_PY.read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        func_node = next(
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "fetch_movie_metadata"
+        )
+        func_src = ast.get_source_segment(src, func_node)
+
+        class _Resp:
+            def __init__(self, payload, status_code=200):
+                self._payload = payload
+                self.status_code = status_code
+
+            def json(self):
+                return self._payload
+
+        class _FakeRequests:
+            @staticmethod
+            def get(url, params=None, timeout=None):
+                if "omdbapi.com" in url:
+                    return _Resp({"Response": "False"})
+                if "/tv/85552/external_ids" in url:
+                    return _Resp({"imdb_id": "tt8772296"})
+                if "/tv/85552?" in url:
+                    return _Resp({"seasons": [{"season_number": 1, "air_date": "2019-06-16"}, {"season_number": 2, "air_date": "2022-01-09"}]})
+                if "/tv/155123/external_ids" in url:
+                    return _Resp({"imdb_id": "tt16758034"})
+                if "/movie/585216/external_ids" in url:
+                    return _Resp({"imdb_id": "tt9844522"})
+                # 1) Euphoria (2022) S02 -> premiere 2019, Season 2 aired 2022
+                if "Euphoria" in url:
+                    if "/search/multi" in url:
+                        return _Resp({"results": [{"id": 85552, "media_type": "tv", "name": "Euphoria", "first_air_date": "2019-06-16"}]})
+                    if "/search/tv" in url and "first_air_date_year=2022" in url:
+                        return _Resp({"results": []})
+                    if "/search/tv" in url:
+                        return _Resp({"results": [{"id": 85552, "name": "Euphoria", "first_air_date": "2019-06-16", "genre_ids": [18], "poster_path": "/euph.jpg"}]})
+                # 2) Campus Diaries (2022) with default category_hint='Movies' -> unique TV series
+                if "Campus" in url:
+                    if "/search/multi" in url or ("/search/movie" in url):
+                        return _Resp({"results": [{"id": 155123, "media_type": "tv", "name": "Campus Diaries", "first_air_date": "2022-01-07", "genre_ids": [18], "poster_path": "/cd.jpg"}] if "/search/multi" in url else []})
+                    if "/search/tv" in url and "first_air_date_year=2022" in url:
+                        return _Resp({"results": [{"id": 155123, "name": "Campus Diaries", "first_air_date": "2022-01-07", "genre_ids": [18], "poster_path": "/cd.jpg"}]})
+                # 3) Escape Room: Tournament of Champions (2022) -> 2021 unique movie (±1 year)
+                if "Escape" in url:
+                    if "/search/multi" in url or ("year=2022" in url):
+                        return _Resp({"results": []})
+                    if "/search/movie" in url:
+                        return _Resp({"results": [{"id": 585216, "title": "Escape Room: Tournament of Champions", "release_date": "2021-07-01", "genre_ids": [27, 53], "poster_path": "/er.jpg"}]})
+                # 4) Ambiguous ±1 year (two different films with exact same name in 2023 & 2025) -> MUST return None!
+                if "DupTitle" in url:
+                    if "/search/movie" in url and "year=" not in url:
+                        return _Resp({"results": [
+                            {"id": 1, "title": "DupTitle", "release_date": "2023-05-01"},
+                            {"id": 2, "title": "DupTitle", "release_date": "2025-05-01"},
+                        ]})
+                    return _Resp({"results": []})
+                return _Resp({})
+
+        ns = {
+            "os": types.SimpleNamespace(environ={"TMDB_API_KEY": "tmdb-key", "OMDB_API_KEY": ""}),
+            "re": re,
+            "quote": quote,
+            "requests": _FakeRequests,
+            "logger": logging.getLogger("test_metadata_fixes"),
+            "TMDB_API_KEY": "tmdb-key",
+            "OMDB_API_KEY": "",
+            "_TMDB_GENRE_ID_MAP": {18: "Drama", 27: "Horror", 53: "Thriller"},
+            "_find_best_tmdb_match": lambda res, q, y="", hc="": pick_tmdb_identity(res, q, y, hc),
+            "normalize_artwork_url": lambda u: u,
+            "clean_search_query": lambda q: q,
+        }
+        exec(compile(func_src, str(MAIN_PY), "exec"), ns)
+
+        # Case 1: Euphoria (2022) S02
+        euph = ns["fetch_movie_metadata"]("Euphoria", "2022", "", False, "Web Series", False, "S02 E01-04 COMBINED")
+        self.assertIsNotNone(euph)
+        self.assertEqual(euph[0], "Euphoria")
+        self.assertEqual(euph[1], 2019)
+        self.assertEqual(euph[4], "tt8772296")
+
+        # Case 2: Campus Diaries (2022) tagged default Movies -> resolves as Web Series
+        cd = ns["fetch_movie_metadata"]("Campus Diaries", "2022", "Hindi", False, "Movies", False, "")
+        self.assertIsNotNone(cd)
+        self.assertEqual(cd[0], "Campus Diaries")
+        self.assertEqual(cd[1], 2022)
+        self.assertEqual(cd[4], "tt16758034")
+        self.assertEqual(cd[7], "Web Series")
+
+        # Case 3: Escape Room: Tournament of Champions (2022) -> 2021 unique ±1 yr
+        er = ns["fetch_movie_metadata"]("Escape Room: Tournament of Champions", "2022", "Hindi", False, "Movies", False, "")
+        self.assertIsNotNone(er)
+        self.assertEqual(er[0], "Escape Room: Tournament of Champions")
+        self.assertEqual(er[1], 2021)
+        self.assertEqual(er[4], "tt9844522")
+
+        # Case 4: Ambiguous ±1 yr namesakes must still return None (no guessing!)
+        dup = ns["fetch_movie_metadata"]("DupTitle", "2024", "", False, "Movies", False, "")
+        self.assertIsNone(dup)
+
+    def test_broadcast_channel_normalization_and_chat_not_found_resilience(self):
+        import ast
+        import asyncio
+        import logging
+        import os
+        import re
+        from unittest import mock
+
+        src = MAIN_PY.read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        target_names = {
+            "_normalize_broadcast_channel_token",
+            "_broadcast_chat_candidates",
+            "_send_photo_to_broadcast_channel",
+            "_get_broadcast_channel_ids",
+            "_ingest_publish_normal_post",
+        }
+        nodes = [
+            node for node in tree.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in target_names
+        ]
+        mod = ast.Module(body=nodes, type_ignores=[])
+        ast.fix_missing_locations(mod)
+
+        class _Btn:
+            def __init__(self, text, url=None):
+                self.text = text
+                self.url = url
+
+        class _Markup:
+            def __init__(self, rows):
+                self.rows = rows
+
+            def to_dict(self):
+                return {"inline_keyboard": []}
+
+        saved_posts = []
+
+        async def _run_async(fn, *args, **kwargs):
+            return fn(*args, **kwargs)
+
+        async def _make_landscape(url):
+            return url
+
+        ns = {
+            "os": os,
+            "re": re,
+            "asyncio": asyncio,
+            "logger": logging.getLogger("test_broadcast_fix"),
+            "InlineKeyboardButton": _Btn,
+            "InlineKeyboardMarkup": _Markup,
+            "FILMFYBOX_CHANNEL_URL": "https://t.me/test",
+            "_resolve_post_target_channels": lambda **kw: (ns["_get_broadcast_channel_ids"](), False),
+            "run_async": _run_async,
+            "is_movie_posted_recently": lambda *a, **kw: False,
+            "make_landscape_poster": _make_landscape,
+            "build_cinema_channel_caption": lambda **kw: "Caption",
+            "save_post_to_db": lambda *a, **kw: saved_posts.append((a[0], a[1], a[2])),
+            "_sanitize_db_error": lambda e: str(e),
+        }
+        exec(compile(mod, str(MAIN_PY), "exec"), ns)
+
+        # 1) Normalization handles missing -100, quotes, @username, t.me/c links
+        with mock.patch.dict(
+            os.environ,
+            {"BROADCAST_CHANNELS": ' "3823464401", https://t.me/c/1234567890/5, @MyPublicChan '},
+        ):
+            self.assertEqual(
+                ns["_get_broadcast_channel_ids"](),
+                ["-1003823464401", "-1001234567890", "@MyPublicChan"],
+            )
+
+        # 2) _send_photo_to_broadcast_channel retries -100 candidate when raw negative ID hits Chat not found
+        calls = []
+
+        class _BotRecover:
+            username = "TestBot"
+
+            async def send_photo(self, chat_id, **kwargs):
+                calls.append(chat_id)
+                if chat_id == -3823464401:
+                    raise RuntimeError("Bad Request: Chat not found")
+                return types.SimpleNamespace(
+                    message_id=77,
+                    photo=[types.SimpleNamespace(file_id="pfid")],
+                    chat=types.SimpleNamespace(id=chat_id, title="Main Broadcast"),
+                )
+
+        sent_msg, resolved_id = asyncio.run(
+            ns["_send_photo_to_broadcast_channel"](
+                _BotRecover(), "-3823464401", photo="https://img/p.jpg", caption="Hi"
+            )
+        )
+        self.assertEqual(calls, [-3823464401, -1003823464401])
+        self.assertEqual(resolved_id, -1003823464401)
+        self.assertEqual(sent_msg.message_id, 77)
+
+        # 3) _ingest_publish_normal_post isolates broken channel #1 and still posts to healthy channel #2
+        class _BotPartial:
+            username = "TestBot"
+
+            async def send_photo(self, chat_id, **kwargs):
+                if chat_id == -1001111111111:
+                    raise RuntimeError("Bad Request: Chat not found")
+                return types.SimpleNamespace(
+                    message_id=91,
+                    photo=[types.SimpleNamespace(file_id="pfid2")],
+                    chat=types.SimpleNamespace(id=chat_id, title="Good Broadcast"),
+                )
+
+        with mock.patch.dict(os.environ, {"BROADCAST_CHANNELS": "-1001111111111,-1002222222222"}):
+            ok, posted, err_cls, err_msg = asyncio.run(
+                ns["_ingest_publish_normal_post"](
+                    _BotPartial(),
+                    {"movie_id": 50, "title": "Relay", "year": "2024", "poster_url": "https://img/r.jpg"},
+                    ["1080p"],
+                    [{"file_name": "Relay.2024.1080p.mkv"}],
+                )
+            )
+        self.assertTrue(ok)
+        self.assertEqual(posted, [-1002222222222])
+        self.assertIsNone(err_cls)
+        self.assertEqual(saved_posts, [(50, -1002222222222, 91)])
+
+    def test_reconciliation_report_detects_gaps_and_formats_channel_health(self):
+        from services.channel_ingest import format_ingest_reconcile_html
+
+        # Captured msg 486, 487, 489 (gap at 488)
+        cur = _ScriptedCursor(
+            responses=[
+                [(-1006007836184, "normal", 3, 486, 489, [486, 487, 489])],
+                [("duplicate", 2), ("dead_letter", 1)],
+                [("normal", "euphoria::2022", "AmbiguousMovieIdentity", 1, 4, "No unique provider match")],
+            ]
+        )
+        conn = _ScriptedConn(cur)
+        repo = ChannelIngestRepository(lambda: conn, lambda c: None)
+        report = repo.get_reconciliation_report()
+        self.assertEqual(len(report["chats"]), 1)
+        self.assertEqual(report["chats"][0]["missing_in_span"], [488])
+        self.assertEqual(report["state_counts"]["duplicate"], 2)
+        self.assertEqual(report["grouped_errors"][0]["group_key"], "euphoria::2022")
+
+        html = format_ingest_reconcile_html(
+            report,
+            channel_health=[
+                {"role": "Broadcast", "target": "-100999", "ok": False, "detail": "BadRequest: Chat not found"},
+                {"role": "Normal Inbox", "target": "-1006007836184", "ok": True, "detail": "OK (Inbox)"},
+            ],
+        )
+        self.assertIn("Chat not found", html)
+        self.assertIn("488", html)
+        self.assertIn("/ingestreconcile backfill", html)
+
+        cur2 = _ScriptedCursor(responses=[[(486,), (487,), (489,)]])
+        repo2 = ChannelIngestRepository(lambda: _ScriptedConn(cur2), lambda c: None)
+        existing = repo2.get_existing_inbox_message_ids(-1006007836184, 486, 490)
+        self.assertEqual(existing, {486, 487, 489})
+
 
 if __name__ == "__main__":
     unittest.main()

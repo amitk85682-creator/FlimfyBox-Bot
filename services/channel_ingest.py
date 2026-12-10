@@ -382,7 +382,14 @@ def is_permanent_ingest_error(exc: Exception) -> bool:
     """Identify errors where retrying will never succeed so items move to DLQ immediately."""
     name = type(exc).__name__
     msg = str(exc or "").lower()
-    if name in ("UnsupportedMedia", "Forbidden", "ChatNotFound", "ChatMigrated", "Unauthorized"):
+    if name in (
+        "UnsupportedMedia",
+        "Forbidden",
+        "ChatNotFound",
+        "ChatMigrated",
+        "Unauthorized",
+        "AmbiguousMovieIdentity",
+    ):
         return True
     if any(
         tok in msg
@@ -399,6 +406,8 @@ def is_permanent_ingest_error(exc: Exception) -> bool:
             "forbidden",
             "peer_id_invalid",
             "chat_admin_required",
+            "already attached to a different movie",
+            "resolve to multiple stored file rows",
         )
     ):
         return True
@@ -483,7 +492,10 @@ def format_ingest_dashboard_html(
             )
 
     lines.append("")
-    lines.append("⚙️ Commands: <code>/ingestflush</code> | <code>/ingestretry</code> | <code>/ingestpause</code> | <code>/ingestresume</code>")
+    lines.append(
+        "⚙️ Commands: <code>/ingestflush</code> | <code>/ingestretry</code> | "
+        "<code>/ingestreconcile</code> | <code>/ingestpause</code> | <code>/ingestresume</code>"
+    )
     return "\n".join(lines)
 
 
@@ -1701,4 +1713,210 @@ class ChannelIngestRepository:
             raise
         finally:
             self._close_conn(conn)
+
+    def get_existing_inbox_message_ids(
+        self,
+        inbox_chat_id: int,
+        from_msg_id: int,
+        to_msg_id: int,
+    ) -> Set[int]:
+        """Return inbox_message_id values already recorded in channel_ingest_queue for a range."""
+        lo = min(int(from_msg_id), int(to_msg_id))
+        hi = max(int(from_msg_id), int(to_msg_id))
+        conn = self._get_conn()
+        if not conn:
+            raise RuntimeError("Database unavailable while checking existing inbox message IDs")
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT inbox_message_id
+                    FROM channel_ingest_queue
+                    WHERE inbox_chat_id = %s
+                      AND inbox_message_id BETWEEN %s AND %s
+                    """,
+                    (int(inbox_chat_id), lo, hi),
+                )
+                return {int(row[0]) for row in cur.fetchall() if row and row[0] is not None}
+        finally:
+            self._close_conn(conn)
+
+    def get_reconciliation_report(
+        self,
+        *,
+        chat_ids: Optional[Sequence[int]] = None,
+    ) -> Dict[str, Any]:
+        """Build per-inbox message coverage, gap detection, state breakdown, and grouped errors."""
+        conn = self._get_conn()
+        if not conn:
+            return {"chats": [], "grouped_errors": [], "state_counts": {}}
+        try:
+            with conn.cursor() as cur:
+                if chat_ids:
+                    cur.execute(
+                        """
+                        SELECT inbox_chat_id,
+                               mode,
+                               COUNT(*) AS total_count,
+                               MIN(inbox_message_id) AS min_msg,
+                               MAX(inbox_message_id) AS max_msg,
+                               ARRAY_AGG(inbox_message_id ORDER BY inbox_message_id) AS msg_ids
+                        FROM channel_ingest_queue
+                        WHERE inbox_chat_id = ANY(%s)
+                        GROUP BY inbox_chat_id, mode
+                        ORDER BY inbox_chat_id ASC
+                        """,
+                        (list(int(c) for c in chat_ids),),
+                    )
+                else:
+                    cur.execute(
+                        """
+                        SELECT inbox_chat_id,
+                               mode,
+                               COUNT(*) AS total_count,
+                               MIN(inbox_message_id) AS min_msg,
+                               MAX(inbox_message_id) AS max_msg,
+                               ARRAY_AGG(inbox_message_id ORDER BY inbox_message_id) AS msg_ids
+                        FROM channel_ingest_queue
+                        GROUP BY inbox_chat_id, mode
+                        ORDER BY inbox_chat_id ASC
+                        """
+                    )
+                chat_rows = cur.fetchall()
+
+                cur.execute(
+                    """
+                    SELECT state, COUNT(*)
+                    FROM channel_ingest_queue
+                    GROUP BY state
+                    """
+                )
+                state_counts = {str(r[0]): int(r[1]) for r in cur.fetchall()}
+
+                cur.execute(
+                    """
+                    SELECT mode,
+                           group_key,
+                           COALESCE(error_class, 'Unknown') AS err_cls,
+                           COUNT(*) AS cnt,
+                           MIN(id) AS sample_id,
+                           MAX(COALESCE(error_detail, '')) AS sample_detail
+                    FROM channel_ingest_queue
+                    WHERE state IN ('retry_wait', 'dead_letter')
+                    GROUP BY mode, group_key, COALESCE(error_class, 'Unknown')
+                    ORDER BY cnt DESC, sample_id ASC
+                    LIMIT 15
+                    """
+                )
+                grouped_errors = [
+                    {
+                        "mode": r[0],
+                        "group_key": r[1],
+                        "error_class": r[2],
+                        "count": int(r[3]),
+                        "sample_id": int(r[4]),
+                        "sample_detail": str(r[5] or ""),
+                    }
+                    for r in cur.fetchall()
+                ]
+
+            chats = []
+            for row in chat_rows:
+                cid = int(row[0])
+                mode = str(row[1] or "normal")
+                total_count = int(row[2] or 0)
+                min_msg = int(row[3]) if row[3] is not None else None
+                max_msg = int(row[4]) if row[4] is not None else None
+                raw_ids = row[5] or []
+                seen_ids = {int(x) for x in raw_ids if x is not None}
+                gaps = []
+                if min_msg is not None and max_msg is not None and (max_msg - min_msg) <= 5000:
+                    gaps = [mid for mid in range(min_msg, max_msg + 1) if mid not in seen_ids]
+                chats.append(
+                    {
+                        "inbox_chat_id": cid,
+                        "mode": mode,
+                        "total_count": total_count,
+                        "min_msg_id": min_msg,
+                        "max_msg_id": max_msg,
+                        "span_count": (max_msg - min_msg + 1) if (min_msg is not None and max_msg is not None) else 0,
+                        "missing_in_span": gaps,
+                    }
+                )
+            return {
+                "chats": chats,
+                "state_counts": state_counts,
+                "grouped_errors": grouped_errors,
+            }
+        finally:
+            self._close_conn(conn)
+
+
+def format_ingest_reconcile_html(
+    report: Dict[str, Any],
+    *,
+    channel_health: Optional[Sequence[Dict[str, Any]]] = None,
+) -> str:
+    """Render an HTML reconciliation + channel health report for /ingestreconcile."""
+    from html import escape as html_escape
+
+    lines = ["🧾 <b>ChannelIngest Reconciliation &amp; Channel Health</b>", ""]
+
+    if channel_health:
+        lines.append("📡 <b>Channel Reachability:</b>")
+        for entry in channel_health:
+            role = html_escape(str(entry.get("role") or "Channel"))
+            target = html_escape(str(entry.get("target") or "-"))
+            ok = bool(entry.get("ok"))
+            detail = html_escape(str(entry.get("detail") or ""))
+            icon = "✅" if ok else "❌"
+            lines.append(f"• {icon} <b>{role}</b> <code>{target}</code> — {detail}")
+        lines.append("")
+
+    counts = report.get("state_counts") or {}
+    total_all = sum(int(v or 0) for v in counts.values())
+    lines.append(
+        f"📊 <b>Queue Total:</b> <b>{total_all}</b> "
+        f"(✅{counts.get('completed', 0)} | ♻️Dup:{counts.get('duplicate', 0)} | "
+        f"⏳Pend:{counts.get('pending', 0)} | 🔁Retry:{counts.get('retry_wait', 0)} | "
+        f"🚨DLQ:{counts.get('dead_letter', 0)})"
+    )
+
+    chats = report.get("chats") or []
+    if chats:
+        lines.append("")
+        lines.append("📥 <b>Captured Inbox Message Ranges:</b>")
+        for ch in chats:
+            cid = ch["inbox_chat_id"]
+            mode = html_escape(str(ch["mode"]))
+            mn, mx = ch.get("min_msg_id"), ch.get("max_msg_id")
+            tot = ch.get("total_count", 0)
+            gaps = ch.get("missing_in_span") or []
+            gap_txt = f"⚠️ {len(gaps)} gaps: {gaps[:12]}" if gaps else "0 internal gaps"
+            lines.append(
+                f"• [{mode}] <code>{cid}</code>: <b>{tot}</b> captured "
+                f"(msg <code>{mn}</code>..<code>{mx}</code>, {gap_txt})"
+            )
+
+    grouped = report.get("grouped_errors") or []
+    if grouped:
+        lines.append("")
+        lines.append("🚨 <b>Pending Failures by Group:</b>")
+        for g in grouped[:10]:
+            gkey = html_escape(str(g.get("group_key") or "unknown")[:38])
+            ecls = html_escape(str(g.get("error_class") or "Error")[:28])
+            edet = html_escape(str(g.get("sample_detail") or "")[:65])
+            lines.append(
+                f"• <code>{gkey}</code> ({g.get('count', 0)} files, e.g. #{g.get('sample_id')}) "
+                f"— <code>{ecls}</code> {edet}"
+            )
+
+    lines.append("")
+    lines.append(
+        "🛠️ <b>Backfill Missing Range:</b>\n"
+        "<code>/ingestreconcile backfill &lt;from_msg_id&gt; &lt;to_msg_id&gt; [normal|adult]</code>\n"
+        "<i>(Checks Inbox channel IDs not yet in queue and enqueues missing files idempotently.)</i>"
+    )
+    return "\n".join(lines)
+
 

@@ -211,21 +211,168 @@ _TMDB_GENRE_ID_MAP = {
 }
 
 
+def _normalize_broadcast_channel_token(raw_token):
+    """Normalize an env channel token (numeric ID, missing -100, @username, or t.me link)."""
+    tok = str(raw_token or "").strip().strip('"').strip("'").strip()
+    if not tok:
+        return ""
+    m_private = re.match(r"^(?:https?://)?t\.me/c/(\d+)(?:/.*)?$", tok, re.IGNORECASE)
+    if m_private:
+        return f"-100{m_private.group(1)}"
+    m_public = re.match(r"^(?:https?://)?t\.me/([A-Za-z][A-Za-z0-9_]{3,})(?:/.*)?$", tok, re.IGNORECASE)
+    if m_public and not m_public.group(1).startswith("+"):
+        return f"@{m_public.group(1)}"
+    if tok.startswith("@"):
+        return tok
+    try:
+        val = int(tok)
+        digits = str(abs(val))
+        if val > 0 and len(digits) >= 9:
+            return f"-100{digits}"
+        return str(val)
+    except ValueError:
+        return tok
+
+
+def _broadcast_chat_candidates(raw_token):
+    """Return ordered Telegram chat_id candidates (supports -100 auto-normalization & @username)."""
+    tok = _normalize_broadcast_channel_token(raw_token)
+    if not tok:
+        return []
+    if tok.startswith("@"):
+        return [tok]
+    try:
+        primary = int(tok)
+    except ValueError:
+        return [tok]
+    candidates = [primary]
+    s = str(primary)
+    digits = str(abs(primary))
+    if not s.startswith("-100") and len(digits) >= 9:
+        normalized = int(f"-100{digits}")
+        if normalized not in candidates:
+            candidates.append(normalized)
+    return candidates
+
+
+async def _send_photo_to_broadcast_channel(
+    bot,
+    raw_chat_token,
+    *,
+    photo,
+    caption,
+    parse_mode="HTML",
+    reply_markup=None,
+    timeout=35,
+):
+    """Send a channel photo post with -100 normalization fallback and ChatMigrated handling."""
+    candidates = _broadcast_chat_candidates(raw_chat_token)
+    if not candidates:
+        raise ValueError(f"Invalid broadcast channel target: {raw_chat_token!r}")
+
+    last_exc = None
+    for idx, candidate in enumerate(candidates):
+        try:
+            if hasattr(photo, "seek"):
+                photo.seek(0)
+            sent_msg = await asyncio.wait_for(
+                bot.send_photo(
+                    chat_id=candidate,
+                    photo=photo,
+                    caption=caption,
+                    parse_mode=parse_mode,
+                    reply_markup=reply_markup,
+                ),
+                timeout=timeout,
+            )
+            resolved_id = (
+                getattr(getattr(sent_msg, "chat", None), "id", None)
+                or (candidate if isinstance(candidate, int) else None)
+            )
+            return sent_msg, resolved_id
+        except Exception as exc:
+            last_exc = exc
+            migrated_id = getattr(exc, "new_chat_id", None)
+            if migrated_id is not None and migrated_id != candidate:
+                try:
+                    if hasattr(photo, "seek"):
+                        photo.seek(0)
+                    sent_msg = await asyncio.wait_for(
+                        bot.send_photo(
+                            chat_id=int(migrated_id),
+                            photo=photo,
+                            caption=caption,
+                            parse_mode=parse_mode,
+                            reply_markup=reply_markup,
+                        ),
+                        timeout=timeout,
+                    )
+                    return sent_msg, int(migrated_id)
+                except Exception as mig_exc:
+                    last_exc = mig_exc
+            if idx + 1 < len(candidates) and "chat not found" in str(exc or "").lower():
+                continue
+            raise last_exc
+    raise last_exc or RuntimeError(f"Unable to deliver post to channel {raw_chat_token!r}")
+
+
 def _get_anime_channel_ids():
     """Return configured Anime channel ID(s), honoring ANIME_CHANNEL_ID env override."""
+    def _norm(raw_tok):
+        tok = str(raw_tok or "").strip().strip('"').strip("'").strip()
+        if not tok:
+            return ""
+        m_priv = re.match(r"^(?:https?://)?t\.me/c/(\d+)(?:/.*)?$", tok, re.IGNORECASE)
+        if m_priv:
+            return f"-100{m_priv.group(1)}"
+        m_pub = re.match(r"^(?:https?://)?t\.me/([A-Za-z][A-Za-z0-9_]{3,})(?:/.*)?$", tok, re.IGNORECASE)
+        if m_pub and not m_pub.group(1).startswith("+"):
+            return f"@{m_pub.group(1)}"
+        if tok.startswith("@"):
+            return tok
+        try:
+            val = int(tok)
+            digits = str(abs(val))
+            if val > 0 and len(digits) >= 9:
+                return f"-100{digits}"
+            return str(val)
+        except ValueError:
+            return tok
+
     raw = os.environ.get("ANIME_CHANNEL_ID", "").strip()
     if raw:
-        channels = [ch.strip() for ch in raw.split(",") if ch.strip()]
+        channels = [norm for norm in (_norm(ch) for ch in re.split(r"[,;\s]+", raw)) if norm]
         if channels:
             return channels
-    fallback = str(ANIME_CHANNEL_ID or DEFAULT_ANIME_CHANNEL_ID).strip()
+    fallback = _norm(ANIME_CHANNEL_ID or DEFAULT_ANIME_CHANNEL_ID)
     return [fallback] if fallback else []
 
 
 def _get_broadcast_channel_ids():
     """Return configured standard broadcast channel ID(s) from BROADCAST_CHANNELS."""
+    def _norm(raw_tok):
+        tok = str(raw_tok or "").strip().strip('"').strip("'").strip()
+        if not tok:
+            return ""
+        m_priv = re.match(r"^(?:https?://)?t\.me/c/(\d+)(?:/.*)?$", tok, re.IGNORECASE)
+        if m_priv:
+            return f"-100{m_priv.group(1)}"
+        m_pub = re.match(r"^(?:https?://)?t\.me/([A-Za-z][A-Za-z0-9_]{3,})(?:/.*)?$", tok, re.IGNORECASE)
+        if m_pub and not m_pub.group(1).startswith("+"):
+            return f"@{m_pub.group(1)}"
+        if tok.startswith("@"):
+            return tok
+        try:
+            val = int(tok)
+            digits = str(abs(val))
+            if val > 0 and len(digits) >= 9:
+                return f"-100{digits}"
+            return str(val)
+        except ValueError:
+            return tok
+
     raw = os.environ.get("BROADCAST_CHANNELS", "")
-    return [ch.strip() for ch in raw.split(",") if ch.strip()]
+    return [norm for norm in (_norm(ch) for ch in re.split(r"[,;\s]+", raw)) if norm]
 
 
 def _is_anime_post(category="", genre="", language="", content_type=""):
@@ -5766,7 +5913,14 @@ def _fetch_verified_tmdb_snapshot(record, reference_year=None):
             return None, 'unmatched'
         return snapshot, 'success'
     except (requests.RequestException, ValueError, TypeError, KeyError) as exc:
-        logger.warning('TMDb metadata refresh unavailable for catalogue item %s (%s)', record.get('id'), type(exc).__name__)
+        status_code = getattr(getattr(exc, 'response', None), 'status_code', None)
+        status_suffix = f" status={status_code}" if status_code is not None else ""
+        logger.warning(
+            'TMDb metadata refresh unavailable for catalogue item %s (%s%s)',
+            record.get('id'),
+            type(exc).__name__,
+            status_suffix,
+        )
         return None, 'unavailable'
 
 
@@ -6651,7 +6805,7 @@ def _has_compatible_title_candidate(cur, title, year, content_type):
     return False
 
 
-def fetch_movie_metadata(query: str, search_year: str = "", search_lang: str = "", adult_mode: bool = False, hint_category: str = "", include_seasons: bool = True):
+def fetch_movie_metadata(query: str, search_year: str = "", search_lang: str = "", adult_mode: bool = False, hint_category: str = "", include_seasons: bool = True, extra_info: str = ""):
     """
     IMDb से डेटा और TMDb से सिर्फ Lamba (Portrait) पोस्टर निकालने वाला इंजन
     adult_mode=True होने पर TMDb सर्च में include_adult=true भेजेगा और OMDb को बायपास करेगा।
@@ -6926,26 +7080,148 @@ def fetch_movie_metadata(query: str, search_year: str = "", search_lang: str = "
             return None
 
         tmdb_search = f"https://api.themoviedb.org/3/search/multi?api_key={tmdb_api_key}&query={quote(search_query)}"
-        if search_year and str(search_year).strip().isdigit():
-            tmdb_search += f"&year={search_year.strip()}"
-        t_resp = requests.get(tmdb_search, timeout=10).json()
-        
-        if not t_resp.get('results'):
-            # Agar multi mein nahi mila, try TV-only search (agar series hint hai)
-            is_series = "series" in hint_category.lower() if hint_category else False
-            if is_series:
-                tmdb_tv = f"https://api.themoviedb.org/3/search/tv?api_key={tmdb_api_key}&query={quote(search_query)}"
-                if search_year and str(search_year).strip().isdigit():
-                    tmdb_tv += f"&first_air_date_year={search_year.strip()}"
-                t_resp = requests.get(tmdb_tv, timeout=10).json()
-            
-            if not t_resp.get('results'):
-                logger.warning('TMDb metadata search returned no results')
-                return None
+        clean_search_year = str(search_year).strip() if search_year and str(search_year).strip().isdigit() else ""
+        if clean_search_year:
+            tmdb_search += f"&year={clean_search_year}"
+        t_http_resp = requests.get(tmdb_search, timeout=10)
+        if getattr(t_http_resp, "status_code", 200) >= 400:
+            logger.warning("TMDb metadata search HTTP error (status=%s)", t_http_resp.status_code)
+            return None
+        t_resp = t_http_resp.json()
 
         # 🔧 FIX: Smart match — blindly first nahi lega!
-        best_match = _find_best_tmdb_match(t_resp['results'], search_query, search_year, hint_category)
+        best_match = _find_best_tmdb_match(
+            t_resp.get('results') or [], search_query, search_year, hint_category
+        )
+
+        hint_low_pre = str(hint_category or "").strip().lower()
+        from catalog_identity import extract_season_number, pick_tmdb_identity, release_year as _rel_year, title_key as _tkey
+        requested_season = extract_season_number(extra_info)
+        is_series = (
+            any(tok in hint_low_pre for tok in ("series", "tv", "web"))
+            or requested_season is not None
+        )
+        bare_movies_default = (
+            hint_low_pre in ("", "movie", "movies")
+            and requested_season is None
+        )
+
+        # TMDb /search/multi ignores &year= and only returns page 1 across all years/types.
+        # 1) Query the typed endpoint with server-side year filter (strict exact year).
         if not best_match:
+            typed_endpoints = (
+                [("tv", "first_air_date_year")] if is_series else [("movie", "year")]
+            )
+            for ep_type, year_param in typed_endpoints:
+                typed_url = (
+                    f"https://api.themoviedb.org/3/search/{ep_type}"
+                    f"?api_key={tmdb_api_key}&query={quote(search_query)}"
+                )
+                if clean_search_year:
+                    typed_url += f"&{year_param}={clean_search_year}"
+                typed_http = requests.get(typed_url, timeout=10)
+                if getattr(typed_http, "status_code", 200) >= 400:
+                    logger.warning(
+                        "TMDb typed %s search HTTP error (status=%s)",
+                        ep_type,
+                        typed_http.status_code,
+                    )
+                    continue
+                typed_payload = typed_http.json()
+                typed_results = [
+                    {**item, "media_type": ep_type}
+                    for item in (typed_payload.get("results") or [])
+                    if isinstance(item, dict)
+                ]
+                best_match = _find_best_tmdb_match(
+                    typed_results, search_query, search_year, hint_category
+                )
+                if best_match:
+                    break
+
+        # 2) Bare default "Movies" fallback: if no Movie matched at all and year is known,
+        # check whether there is a UNIQUE exact-title + exact-year TV Web Series (e.g. Campus Diaries 2022).
+        if not best_match and bare_movies_default and clean_search_year:
+            tv_exact_url = (
+                f"https://api.themoviedb.org/3/search/tv"
+                f"?api_key={tmdb_api_key}&query={quote(search_query)}&first_air_date_year={clean_search_year}"
+            )
+            tv_exact_http = requests.get(tv_exact_url, timeout=10)
+            if getattr(tv_exact_http, "status_code", 200) < 400:
+                tv_exact_results = [
+                    {**item, "media_type": "tv"}
+                    for item in (tv_exact_http.json().get("results") or [])
+                    if isinstance(item, dict)
+                ]
+                best_match = pick_tmdb_identity(
+                    tv_exact_results, search_query, clean_search_year, "tv", year_tolerance=0
+                )
+
+        # 3) Web Series Season 2+ year resolution (e.g. Euphoria 2022 S02 -> premiere 2019 where S02 aired in 2022).
+        # Verify season air_date directly via TMDb /tv/{id} so we never guess among namesakes.
+        if not best_match and is_series and clean_search_year and (requested_season is not None and requested_season >= 2):
+            tv_any_url = f"https://api.themoviedb.org/3/search/tv?api_key={tmdb_api_key}&query={quote(search_query)}"
+            tv_any_http = requests.get(tv_any_url, timeout=10)
+            if getattr(tv_any_http, "status_code", 200) < 400:
+                q_key = _tkey(search_query)
+                exact_tv_candidates = []
+                for item in (tv_any_http.json().get("results") or []):
+                    if not isinstance(item, dict):
+                        continue
+                    names = (item.get("name"), item.get("original_name"))
+                    if not any(_tkey(n) == q_key for n in names if n):
+                        continue
+                    first_yr = _rel_year(item.get("first_air_date"))
+                    if first_yr and int(first_yr) <= int(clean_search_year):
+                        exact_tv_candidates.append({**item, "media_type": "tv"})
+                if 1 <= len(exact_tv_candidates) <= 3:
+                    verified_season_matches = []
+                    for cand in exact_tv_candidates:
+                        cid = cand.get("id")
+                        if not cid:
+                            continue
+                        try:
+                            det_http = requests.get(
+                                f"https://api.themoviedb.org/3/tv/{cid}?api_key={tmdb_api_key}",
+                                timeout=8,
+                            )
+                            if getattr(det_http, "status_code", 200) >= 400:
+                                continue
+                            det_seasons = det_http.json().get("seasons") or []
+                            for s_obj in det_seasons:
+                                try:
+                                    s_num = int(s_obj.get("season_number") or 0)
+                                except (TypeError, ValueError):
+                                    continue
+                                s_yr = _rel_year(s_obj.get("air_date"))
+                                if s_num == requested_season and s_yr and abs(int(s_yr) - int(clean_search_year)) <= 1:
+                                    verified_season_matches.append(cand)
+                                    break
+                        except Exception:
+                            continue
+                    if len(verified_season_matches) == 1:
+                        best_match = verified_season_matches[0]
+
+        # 4) Conservative ±1 year fallback for Hindi-dub / festival release offsets
+        # (e.g. Escape Room: Tournament of Champions 2022 -> 2021, Relay 2024 -> 2025).
+        # Still requires exact normalized title + exact media type + strict uniqueness (len == 1).
+        if not best_match and clean_search_year:
+            ep_type = "tv" if is_series else "movie"
+            near_url = f"https://api.themoviedb.org/3/search/{ep_type}?api_key={tmdb_api_key}&query={quote(search_query)}"
+            near_http = requests.get(near_url, timeout=10)
+            if getattr(near_http, "status_code", 200) < 400:
+                near_results = [
+                    {**item, "media_type": ep_type}
+                    for item in (near_http.json().get("results") or [])
+                    if isinstance(item, dict)
+                ]
+                best_match = pick_tmdb_identity(
+                    near_results, search_query, clean_search_year, ep_type, year_tolerance=1
+                )
+
+        if not best_match:
+            if not (t_resp.get('results') or []):
+                logger.warning('TMDb metadata search returned no results')
             return None
 
         title = best_match.get('title') or best_match.get('name') or search_query
@@ -13154,16 +13430,39 @@ async def _core_movie_processor(raw_text: str, image_bytes: bytes = None, reconc
     # This ingestion path never consumes seasons_data. Fetching every episode
     # of a long-running series can otherwise take minutes before saving a file.
     metadata = await asyncio.wait_for(
-        run_async(fetch_movie_metadata, movie_name, movie_year, movie_lang, False, gemini_category, False),
+        run_async(fetch_movie_metadata, movie_name, movie_year, movie_lang, False, gemini_category, False, extra_info),
         timeout=40,
     )
     if metadata:
+        from catalog_identity import extract_season_number
         title, year, poster_url, genre, imdb_id, rating, plot, category, seasons_data = metadata
         expected_kind = media_kind(gemini_category, extra_info)
         actual_kind = media_kind(category)
-        if (release_year(movie_year) and release_year(year) != release_year(movie_year)) or (
-            expected_kind and actual_kind and expected_kind != actual_kind
-        ):
+        req_season = extract_season_number(extra_info)
+        bare_movies_default = (
+            str(gemini_category or "").strip().casefold() in {"", "movie", "movies"}
+            and media_kind("", extra_info) != "tv"
+        )
+        file_yr = release_year(movie_year)
+        prov_yr = release_year(year)
+        year_conflict = False
+        if file_yr and prov_yr and file_yr != prov_yr:
+            season_year_ok = (
+                actual_kind == "tv"
+                and req_season is not None
+                and req_season >= 2
+                and int(prov_yr) <= int(file_yr)
+            )
+            near_year_ok = abs(int(prov_yr) - int(file_yr)) <= 1
+            if not (season_year_ok or near_year_ok):
+                year_conflict = True
+        kind_conflict = bool(
+            expected_kind
+            and actual_kind
+            and expected_kind != actual_kind
+            and not (bare_movies_default and actual_kind == "tv")
+        )
+        if year_conflict or kind_conflict:
             raise AmbiguousMovieIdentity("Provider result conflicts with the file year or Movie / Series type; use /batchid <IMDb ID>")
 
     else:
@@ -23400,33 +23699,40 @@ async def channel_inbox_listener(update: Update, context: ContextTypes.DEFAULT_T
     )
 
     repo = _get_ingest_repo(background=False)
+    loop = asyncio.get_running_loop()
+    enqueue_sem = getattr(loop, "_channel_ingest_enqueue_sem", None)
+    if enqueue_sem is None:
+        enqueue_sem = asyncio.Semaphore(2)
+        setattr(loop, "_channel_ingest_enqueue_sem", enqueue_sem)
+
     status = "error"
     inserted_id = None
-    for attempt in range(3):
-        if attempt == 2:
-            # Final attempt: direct psycopg2 fallback so pool exhaustion cannot drop an inbox file
-            from services.channel_ingest import ChannelIngestRepository
+    async with enqueue_sem:
+        for attempt in range(3):
+            if attempt == 2:
+                # Final attempt: direct psycopg2 fallback so pool exhaustion cannot drop an inbox file
+                from services.channel_ingest import ChannelIngestRepository
 
-            def _direct_get():
-                try:
-                    return _open_batch18_direct_connection()
-                except Exception:
-                    return None
-
-            def _direct_close(c):
-                if c:
+                def _direct_get():
                     try:
-                        c.close()
+                        return _open_batch18_direct_connection()
                     except Exception:
-                        pass
+                        return None
 
-            direct_repo = ChannelIngestRepository(_direct_get, _direct_close)
-            status, inserted_id = await run_async(direct_repo.enqueue_channel_file_result, **enqueue_kwargs)
-        else:
-            status, inserted_id = await run_async(repo.enqueue_channel_file_result, **enqueue_kwargs)
-        if status != "error":
-            break
-        await asyncio.sleep(0.35 * (attempt + 1))
+                def _direct_close(c):
+                    if c:
+                        try:
+                            c.close()
+                        except Exception:
+                            pass
+
+                direct_repo = ChannelIngestRepository(_direct_get, _direct_close)
+                status, inserted_id = await run_async(direct_repo.enqueue_channel_file_result, **enqueue_kwargs)
+            else:
+                status, inserted_id = await run_async(repo.enqueue_channel_file_result, **enqueue_kwargs)
+            if status != "error":
+                break
+            await asyncio.sleep(0.35 * (attempt + 1))
 
     if status in ("inserted", "duplicate") and inserted_id is not None:
         logger.info(
@@ -23580,64 +23886,85 @@ async def _ingest_publish_normal_post(
     is_bytes = hasattr(photo_to_send, "read")
     uploaded_file_id = None
     posted_ids = []
+    channel_errors = []
     bot_username = getattr(bot, "username", None) or "FlimfyBoxBot"
 
     for chat_id_str in target_channels:
-        chat_id = int(chat_id_str)
-        sent_msg = None
-        if uploaded_file_id:
-            sent_msg = await asyncio.wait_for(
-                bot.send_photo(
-                    chat_id=chat_id,
-                    photo=uploaded_file_id,
+        try:
+            photo_payload = uploaded_file_id if uploaded_file_id else photo_to_send
+            sender_fn = globals().get("_send_photo_to_broadcast_channel")
+            if callable(sender_fn):
+                sent_msg, resolved_chat_id = await sender_fn(
+                    bot,
+                    chat_id_str,
+                    photo=photo_payload,
                     caption=caption,
                     parse_mode="HTML",
                     reply_markup=post_keyboard,
-                ),
-                timeout=35,
-            )
-        else:
-            if is_bytes:
-                photo_to_send.seek(0)
-            sent_msg = await asyncio.wait_for(
-                bot.send_photo(
-                    chat_id=chat_id,
-                    photo=photo_to_send,
-                    caption=caption,
-                    parse_mode="HTML",
-                    reply_markup=post_keyboard,
-                ),
-                timeout=35,
-            )
-            if sent_msg and sent_msg.photo:
+                    timeout=35,
+                )
+            else:
+                chat_id = int(chat_id_str)
+                if not uploaded_file_id and is_bytes:
+                    photo_to_send.seek(0)
+                sent_msg = await asyncio.wait_for(
+                    bot.send_photo(
+                        chat_id=chat_id,
+                        photo=photo_payload,
+                        caption=caption,
+                        parse_mode="HTML",
+                        reply_markup=post_keyboard,
+                    ),
+                    timeout=35,
+                )
+                resolved_chat_id = chat_id
+            if not uploaded_file_id and sent_msg and sent_msg.photo:
                 uploaded_file_id = sent_msg.photo[-1].file_id
 
-        if sent_msg:
-            posted_ids.append(chat_id)
-            ch_name = sent_msg.chat.title if sent_msg.chat else "Unknown"
-            await asyncio.wait_for(
-                run_async(
-                    save_post_to_db,
-                    movie_id,
-                    chat_id,
-                    sent_msg.message_id,
-                    bot_username,
-                    caption,
-                    uploaded_file_id or poster_url,
-                    "photo",
-                    post_keyboard.to_dict(),
-                    None,
-                    post_content_type,
-                    movie_name=title,
-                    imdb_id=imdb_id,
-                    tmdb_id=None,
-                    channel_name=ch_name,
-                ),
-                timeout=20,
+            if sent_msg:
+                save_chat_id = resolved_chat_id if resolved_chat_id is not None else chat_id_str
+                posted_ids.append(save_chat_id)
+                ch_name = sent_msg.chat.title if sent_msg.chat else "Unknown"
+                await asyncio.wait_for(
+                    run_async(
+                        save_post_to_db,
+                        movie_id,
+                        save_chat_id,
+                        sent_msg.message_id,
+                        bot_username,
+                        caption,
+                        uploaded_file_id or poster_url,
+                        "photo",
+                        post_keyboard.to_dict(),
+                        None,
+                        post_content_type,
+                        movie_name=title,
+                        imdb_id=imdb_id,
+                        tmdb_id=None,
+                        channel_name=ch_name,
+                    ),
+                    timeout=20,
+                )
+                await asyncio.sleep(1.2)
+        except Exception as ch_exc:
+            err_cls = type(ch_exc).__name__
+            err_msg = _sanitize_db_error(ch_exc) or str(ch_exc)[:180]
+            channel_errors.append((chat_id_str, err_cls, err_msg, ch_exc))
+            logger.warning(
+                "⚠️ ChannelIngest broadcast post failed for '%s' on channel=%s (%s): %s",
+                title,
+                chat_id_str,
+                err_cls,
+                err_msg,
             )
-            await asyncio.sleep(1.2)
 
     if not posted_ids:
+        if channel_errors:
+            bad_ch, bad_cls, bad_msg, _ = channel_errors[0]
+            hint = ""
+            if "chat not found" in bad_msg.lower() or "forbidden" in bad_msg.lower():
+                hint = " — verify BROADCAST_CHANNELS (-100...) and add bot as Admin (Post Messages)"
+            return False, [], bad_cls, f"Channel {bad_ch} failed ({bad_msg}){hint}"
         return False, [], "NormalPostEmpty", f"No target channel accepted the post for '{title}'"
     return True, posted_ids, None, None
 
@@ -23801,6 +24128,7 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                     stage="metadata_resolved",
                 )
                 it["movie_id"] = movie_id
+                it["stage"] = "metadata_resolved"
 
         # ── STAGE 2: PER-FILE DEDUPE, ZERO-HOP STORAGE COPY & DB COMMIT ─────
         storage_channels = get_storage_channels()
@@ -24319,6 +24647,11 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
 
             if post_failed_reason is not None:
                 err_cls, err_msg = post_failed_reason
+                post_perm = is_permanent_ingest_error(RuntimeError(err_msg)) or err_cls in (
+                    "Forbidden",
+                    "ChatNotFound",
+                    "Unauthorized",
+                )
                 for it in committed_items:
                     await run_async(
                         repo.mark_item_retry_or_dlq,
@@ -24330,6 +24663,7 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                         error_detail=err_msg,
                         stage="file_db_committed",
                         retry_after=post_retry_after,
+                        force_dlq=post_perm,
                     )
                 failed_count += len(committed_items)
                 return processed_count, failed_count
@@ -24666,6 +25000,217 @@ async def ingest_storage_verify_command(update: Update, context: ContextTypes.DE
         await _safe_batch_reply(msg, f"❌ {exc}")
 
 
+async def _probe_channel_reachability(bot) -> list[dict]:
+    """Run live get_chat health probes on Inbox, Storage, Broadcast, Anime, and Adult channels."""
+    targets = []
+    for cid in sorted(_get_normal_inbox_channels()):
+        targets.append(("Normal Inbox", str(cid), [cid]))
+    for cid in sorted(_get_adult_inbox_channels()):
+        targets.append(("Adult Inbox", str(cid), [cid]))
+    for idx, cid in enumerate(get_storage_channels()):
+        role = "Main DB" if idx == 0 else f"Backup DB #{idx}"
+        targets.append((role, str(cid), [cid]))
+    for cid_str in _get_broadcast_channel_ids():
+        targets.append(("Broadcast", cid_str, _broadcast_chat_candidates(cid_str)))
+    for cid_str in _get_anime_channel_ids():
+        targets.append(("Anime", cid_str, _broadcast_chat_candidates(cid_str)))
+    adult_target, adult_disp, adult_err = _resolve_adult_channel_target()
+    if adult_target is not None:
+        targets.append(("Adult Post", adult_disp, _adult_channel_id_candidates(adult_target)))
+    elif adult_err:
+        targets.append(("Adult Post", adult_disp or "-", []))
+
+    results = []
+    for role, label, candidates in targets:
+        if not candidates:
+            results.append({"role": role, "target": label, "ok": False, "detail": "Not configured / invalid"})
+            continue
+        ok = False
+        detail = ""
+        for cand in candidates:
+            try:
+                chat_obj = await asyncio.wait_for(bot.get_chat(cand), timeout=8)
+                title = getattr(chat_obj, "title", None) or getattr(chat_obj, "username", None) or str(cand)
+                detail = f"OK ({title})"
+                ok = True
+                break
+            except Exception as exc:
+                detail = f"{type(exc).__name__}: {str(exc)[:80]}"
+        results.append({"role": role, "target": label, "ok": ok, "detail": detail})
+    return results
+
+
+async def ingest_reconcile_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """
+    Admin reconciliation & backfill tool for Distributed Channel Ingest:
+      /ingestreconcile
+      /ingestreconcile backfill <from_msg_id> <to_msg_id> [normal|adult]
+    """
+    user = update.effective_user
+    msg = update.effective_message
+    if not user or not msg or not is_admin(user.id):
+        return
+
+    from services.channel_ingest import (
+        compute_ingest_group_identity,
+        format_ingest_reconcile_html,
+        is_ingest_junk_file,
+    )
+
+    args = [str(a).strip() for a in (context.args or []) if str(a).strip()]
+    repo = _get_ingest_repo(background=False)
+
+    if args and args[0].lower() == "backfill":
+        if len(args) < 3:
+            await msg.reply_text(
+                "Usage: <code>/ingestreconcile backfill &lt;from_msg_id&gt; &lt;to_msg_id&gt; [normal|adult]</code>",
+                parse_mode="HTML",
+            )
+            return
+        try:
+            from_id = int(args[1])
+            to_id = int(args[2])
+        except ValueError:
+            await msg.reply_text("❌ <code>from_msg_id</code> and <code>to_msg_id</code> must be integers.", parse_mode="HTML")
+            return
+        lo, hi = min(from_id, to_id), max(from_id, to_id)
+        if lo <= 0 or (hi - lo + 1) > 250:
+            await msg.reply_text(
+                "❌ Range must be positive and at most 250 message IDs per backfill command.",
+                parse_mode="HTML",
+            )
+            return
+        mode = args[3].lower() if len(args) >= 4 else "normal"
+        if mode not in ("normal", "adult"):
+            await msg.reply_text("❌ Mode must be <code>normal</code> or <code>adult</code>.", parse_mode="HTML")
+            return
+        inbox_set = _get_normal_inbox_channels() if mode == "normal" else _get_adult_inbox_channels()
+        if not inbox_set:
+            await msg.reply_text(f"❌ No {mode} inbox channel configured.", parse_mode="HTML")
+            return
+        inbox_chat_id = sorted(inbox_set)[0]
+
+        existing_ids = await run_interactive(repo.get_existing_inbox_message_ids, inbox_chat_id, lo, hi)
+        missing_ids = [mid for mid in range(lo, hi + 1) if mid not in existing_ids]
+        progress_msg = await msg.reply_text(
+            f"🔎 Reconciling <code>{inbox_chat_id}</code> ({mode}) msg <code>{lo}..{hi}</code>: "
+            f"<b>{len(existing_ids)}</b> already queued, probing <b>{len(missing_ids)}</b> missing IDs...",
+            parse_mode="HTML",
+        )
+
+        newly_queued = 0
+        duplicates = 0
+        skipped_non_media = 0
+        skipped_missing = 0
+        errors = 0
+        bot = context.bot
+        bot_username = getattr(bot, "username", "") or ""
+
+        for mid in missing_ids:
+            fwd_msg = None
+            for retry_idx in range(2):
+                try:
+                    fwd_msg = await asyncio.wait_for(
+                        bot.forward_message(
+                            chat_id=user.id,
+                            from_chat_id=inbox_chat_id,
+                            message_id=mid,
+                            disable_notification=True,
+                        ),
+                        timeout=15,
+                    )
+                    break
+                except RetryAfter as flood_exc:
+                    wait_s = flood_exc.retry_after
+                    if isinstance(wait_s, timedelta):
+                        wait_s = wait_s.total_seconds()
+                    await asyncio.sleep(min(float(wait_s) + 1.0, 30.0))
+                except Exception as probe_exc:
+                    low = str(probe_exc or "").lower()
+                    if any(tok in low for tok in ("message to forward not found", "message_id_invalid", "message not found")):
+                        skipped_missing += 1
+                    else:
+                        errors += 1
+                        logger.warning("ChannelIngest backfill probe failed chat=%s msg=%s: %s", inbox_chat_id, mid, probe_exc)
+                    break
+
+            if fwd_msg is None:
+                await asyncio.sleep(0.15)
+                continue
+
+            try:
+                media = getattr(fwd_msg, "document", None) or getattr(fwd_msg, "video", None)
+                if not media:
+                    skipped_non_media += 1
+                else:
+                    media_type = "video" if getattr(fwd_msg, "video", None) is not None and getattr(fwd_msg, "document", None) is None else "document"
+                    file_name = getattr(media, "file_name", None) or f"{media_type}_{mid}"
+                    file_size = int(getattr(media, "file_size", 0) or 0)
+                    file_unique_id = getattr(media, "file_unique_id", None)
+                    file_id = getattr(media, "file_id", None)
+                    mime_type = getattr(media, "mime_type", None) or ""
+                    caption = fwd_msg.caption or ""
+                    is_junk = is_ingest_junk_file(mode, file_name, caption, mime_type)
+                    ident = compute_ingest_group_identity(
+                        mode,
+                        file_name,
+                        caption,
+                        fallback_id=f"{inbox_chat_id}_{mid}",
+                    )
+                    st, _row_id = await run_interactive(
+                        repo.enqueue_channel_file_result,
+                        mode=mode,
+                        inbox_chat_id=inbox_chat_id,
+                        inbox_message_id=mid,
+                        media_type=media_type,
+                        file_unique_id=file_unique_id,
+                        file_id=file_id,
+                        file_name=file_name,
+                        file_size=file_size,
+                        caption=caption,
+                        forward_title="",
+                        group_key=ident["group_key"],
+                        detected_title=ident["title"],
+                        detected_year=ident["year"],
+                        ingested_by_bot=bot_username,
+                        initial_state="skipped_junk" if is_junk else "pending",
+                        initial_stage="completed" if is_junk else "queued",
+                        error_detail="Filtered song/audio/promo junk" if is_junk else None,
+                    )
+                    if st == "inserted":
+                        newly_queued += 1
+                    elif st in ("duplicate", "conflict"):
+                        duplicates += 1
+                    else:
+                        errors += 1
+            finally:
+                try:
+                    await bot.delete_message(chat_id=user.id, message_id=fwd_msg.message_id)
+                except Exception:
+                    pass
+                await asyncio.sleep(0.35)
+
+        summary = (
+            f"✅ <b>Backfill Reconciliation Complete</b>\n"
+            f"📥 Inbox: <code>{inbox_chat_id}</code> [{mode}] (msg <code>{lo}..{hi}</code>)\n"
+            f"• Already in queue: <b>{len(existing_ids)}</b>\n"
+            f"• Newly queued: <b>{newly_queued}</b>\n"
+            f"• Duplicates skipped: <b>{duplicates}</b>\n"
+            f"• Non-media skipped: <b>{skipped_non_media}</b> | Deleted/Missing IDs: <b>{skipped_missing}</b>\n"
+            f"• Probe/DB errors: <b>{errors}</b>"
+        )
+        try:
+            await progress_msg.edit_text(summary, parse_mode="HTML")
+        except Exception:
+            await msg.reply_text(summary, parse_mode="HTML")
+        return
+
+    report = await run_interactive(repo.get_reconciliation_report)
+    health = await _probe_channel_reachability(context.bot)
+    html = format_ingest_reconcile_html(report, channel_health=health)
+    await msg.reply_text(html, parse_mode="HTML")
+
+
 # ==================== MULTI-BOT SETUP (REPLACES OLD MAIN) ====================
 
 def register_handlers(application: Application):
@@ -24815,6 +25360,7 @@ def register_handlers(application: Application):
     application.add_handler(CommandHandler("ingestpause", ingest_pause_command))
     application.add_handler(CommandHandler("ingestresume", ingest_resume_command))
     application.add_handler(CommandHandler("ingeststorageverify", ingest_storage_verify_command))
+    application.add_handler(CommandHandler("ingestreconcile", ingest_reconcile_command))
     application.add_handler(
         MessageHandler(
             (filters.UpdateType.CHANNEL_POST | (filters.ChatType.GROUPS & filters.UpdateType.MESSAGE))

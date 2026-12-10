@@ -1,0 +1,800 @@
+2026-12-10T06:15:27.523594518Z   Created wheel for pyaes: filename=pyaes-1.6.1-py3-none-any.whl size=26422 sha256=4168cf09ef800ef0232e4660adf503f4ad16e229fc500aae6ce9defda2cc57d5
+2026-12-10T06:15:27.523720034Z   Stored in directory: /opt/render/.cache/wheels/d9/43/32/ec313dd557e88e419489b9df40c04dad7b99576bde162496f8
+2026-12-10T06:15:27.525148675Z Successfully built cinemagoer pyaes
+2026-12-10T06:15:27.662082709Z Installing collected packages: pytz, pyaes, fuzzywuzzy, waitress, urllib3, uritemplate, tzlocal, typing-extensions, truststore, tqdm, soupsieve, sniffio, six, redis, rapidfuzz, qrcode, pysocks, pyparsing, pycparser, pyasn1, psycopg2-binary, protobuf, propcache, Pillow, packaging, multidict, markupsafe, jiter, itsdangerous, idna, h11, frozenlist, docstring-parser, distro, click, cinemagoer, charset_normalizer, certifi, blinker, attrs, async-timeout, annotated-types, aiolimiter, aiohappyeyeballs, yarl, werkzeug, typing-inspection, requests, pyrogram, pydantic-core, pyasn1-modules, proto-plus, opentelemetry-api, Levenshtein, jinja2, httplib2, httpcore2, httpcore, grpcio, googleapis-common-protos, cffi, beautifulsoup4, APScheduler, anyio, aiosignal, python-Levenshtein, pydantic, httpx2, httpx, grpcio-status, Flask, cryptography, aiohttp, python-telegram-bot, groq, google-auth, Flask-Cors, anthropic, google-auth-httplib2, google-api-core, google-api-python-client, google-ai-generativelanguage, google-generativeai
+2026-12-10T06:15:35.756623929Z Successfully installed APScheduler-3.10.4 Flask-3.1.3 Flask-Cors-6.0.5 Levenshtein-0.27.5 Pillow-13.0.0 aiohappyeyeballs-2.7.1 aiohttp-3.14.5 aiolimiter-1.1.1 aiosignal-1.4.0 annotated-types-0.8.0 anthropic-2.19.0 anyio-4.16.0 async-timeout-5.0.1 attrs-26.1.0 beautifulsoup4-4.15.0 blinker-1.9.0 certifi-2026.11.20 cffi-2.1.1 charset_normalizer-3.5.3 cinemagoer-2026.11.29 click-8.5.1 cryptography-51.0.1 distro-1.9.0 docstring-parser-0.18.0 frozenlist-1.8.0 fuzzywuzzy-0.18.0 google-ai-generativelanguage-0.6.15 google-api-core-2.33.0 google-api-python-client-2.204.0 google-auth-2.63.4 google-auth-httplib2-0.4.4 google-generativeai-0.8.6 googleapis-common-protos-1.75.0 groq-1.7.0 grpcio-1.86.0 grpcio-status-1.71.2 h11-0.16.0 httpcore-1.0.9 httpcore2-2.18.1 httplib2-0.32.1 httpx-0.25.2 httpx2-2.18.1 idna-3.21 itsdangerous-2.2.0 jinja2-3.1.6 jiter-0.19.0 markupsafe-3.0.4 multidict-7.2.1 opentelemetry-api-1.46.1 packaging-26.4 propcache-0.5.4 proto-plus-1.28.2 protobuf-5.29.6 psycopg2-binary-2.9.13 pyaes-1.6.1 pyasn1-0.6.5 pyasn1-modules-0.4.2 pycparser-3.12 pydantic-2.14.4 pydantic-core-2.50.5 pyparsing-3.3.3 pyrogram-2.0.106 pysocks-1.7.1 python-Levenshtein-0.27.5 python-telegram-bot-20.7 pytz-2026.6 qrcode-8.2 rapidfuzz-3.14.7 redis-8.2.0 requests-2.34.2 six-1.17.0 sniffio-1.3.1 soupsieve-4.1.4 tqdm-4.70.1 truststore-0.10.5 typing-extensions-4.16.0 typing-inspection-0.4.5 tzlocal-5.4.5 uritemplate-4.2.0 urllib3-2.8.0 waitress-3.0.2 werkzeug-3.1.9 yarl-1.25.1
+2026-12-10T06:15:35.884054135Z 
+2026-12-10T06:15:35.884062572Z [notice] A new release of pip is available: 25.0.1 -> 26.3
+2026-12-10T06:15:35.884064324Z [notice] To update, run: pip install --upgrade pip
+2026-12-10T06:15:38.471611265Z ==> Uploading build...
+2026-12-10T06:15:45.322411653Z ==> Uploaded in 4.2s. Compression took 2.7s
+2026-12-10T06:15:45.327513411Z ==> Build successful 🎉
+2026-12-10T06:15:46.613004875Z ==> Deploying...
+2026-12-10T06:15:46.795607993Z ==> Setting WEB_CONCURRENCY=1 by default, based on available CPUs in the instance
+2026-12-10T06:16:12.923024903Z ==> Running 'python main.py'
+2026-12-10T06:16:24.101408588Z 2026-12-10 06:16:24,100 - __main__ - WARNING - Cinemagoer initialization failed: SQLite database does not exist or is not a file: 'cinemagoer.db'
+2026-12-10T06:16:29.702709253Z /opt/render/project/src/main.py:129: FutureWarning: 
+2026-12-10T06:16:29.702732113Z 
+2026-12-10T06:16:29.702739344Z All support for the `google.generativeai` package has ended. It will no longer be receiving 
+2026-12-10T06:16:29.702745113Z updates or bug fixes. Please switch to the `google.genai` package as soon as possible.
+2026-12-10T06:16:29.702751074Z See README for more details:
+2026-12-10T06:16:29.702756164Z 
+2026-12-10T06:16:29.702761434Z https://github.com/google-gemini/deprecated-generative-ai-python/blob/main/README.md
+2026-12-10T06:16:29.702766284Z 
+2026-12-10T06:16:29.702775034Z   import google.generativeai as genai
+2026-12-10T06:16:36.247916108Z 2026-12-10 06:16:36,247 - __main__ - INFO - ✅ Database Connection Pool Created (min=4; max=16; web_reserved=3; bg_cap=2; interactive_bot=13)
+2026-12-10T06:16:36.606382276Z 2026-12-10 06:16:36,606 - __main__ - INFO - 🚀 Starting Multi-Bot System...
+2026-12-10T06:16:36.606808284Z 2026-12-10 06:16:36,606 - __main__ - INFO - 🌐 Flask server started.
+2026-12-10T06:16:36.808994534Z 2026-12-10 06:16:36,808 - __main__ - INFO - 🌐 Mini App HTTP server listening via Waitress on 0.0.0.0:6543
+2026-12-10T06:16:36.896435237Z 2026-12-10 06:16:36,896 - waitress - INFO - Serving on http://0.0.0.0:6543
+2026-12-10T06:16:38.992827469Z 2026-12-10 06:16:38,992 - __main__ - INFO - 🤖 Found 1 tokens. Initializing bots...
+2026-12-10T06:16:38.992865259Z 2026-12-10 06:16:38,992 - __main__ - INFO - 🔹 Initializing Bot 1...
+2026-12-10T06:16:39.204351744Z /opt/render/project/src/main.py:24683: PTBUserWarning: If 'per_message=False', 'CallbackQueryHandler' will not be tracked for every message. Read this FAQ entry to learn more about the per_* settings: https://github.com/python-telegram-bot/python-telegram-bot/wiki/Frequently-Asked-Questions#what-do-the-per_-settings-in-conversationhandler-do.
+2026-12-10T06:16:39.204380145Z   request_conv_handler = ConversationHandler(
+2026-12-10T06:16:40.293606406Z 2026-12-10 06:16:40,293 - apscheduler.scheduler - INFO - Scheduler started
+2026-12-10T06:16:41.906515041Z 2026-12-10 06:16:41,906 - __main__ - INFO - 🛰️ ChannelIngest worker started worker_id=bot_8776289677_82_3b4b4b bot=@FlimfyTestBot modes=normal,adult normal_inbox=[-1006007836184] adult_inbox=[-1005766359869] debounce=90s lease=180s
+2026-12-10T06:16:41.995811799Z 2026-12-10 06:16:41,995 - __main__ - INFO - ✅ Bot 1 Started: @FlimfyTestBot
+2026-12-10T06:16:41.995933841Z 2026-12-10 06:16:41,995 - __main__ - INFO - ✅ Startup complete; service is ready.
+2026-12-10T06:16:41.996587124Z 2026-12-10 06:16:41,996 - __main__ - INFO - Global Chat relay worker started for group -1004327792876
+2026-12-10T06:16:41.99693256Z 2026-12-10 06:16:41,996 - __main__ - INFO - 💓 Mini App keep-alive worker started: http://127.0.0.1:6543/healthz, https://flimfybox-bot-yht0.onrender.com/healthz
+2026-12-10T06:16:41.997821447Z 2026-12-10 06:16:41,997 - __main__ - INFO - Movie metadata refresh worker started (concurrency=1 batch=4 pause=5s).
+2026-12-10T06:16:42.095101025Z 2026-12-10 06:16:42,094 - __main__ - INFO - 📣 Upcoming reminder worker started for @FlimfyTestBot
+2026-12-10T06:16:42.268724478Z 2026-12-10 06:16:42,268 - __main__ - INFO - 🧹 Auto-Delete Worker Started for @FlimfyTestBot
+2026-12-10T06:16:42.591844941Z 2026-12-10 06:16:42,591 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=594 active=2 max=16
+2026-12-10T06:16:42.954013608Z 2026-12-10 06:16:42,953 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=955 active=3 max=16
+2026-12-10T06:16:43.395515866Z 2026-12-10 06:16:43,395 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=1299 active=2 max=16
+2026-12-10T06:16:43.469985251Z ==> Your service is live 🎉
+2026-12-10T06:16:43.769303562Z 2026-12-10 06:16:43,769 - __main__ - WARNING - db_pool_checkout_timeout request_id=- role=background wait_ms=1500 active=2 max=16
+2026-12-10T06:16:43.79919198Z ==> 
+2026-12-10T06:16:43.807590403Z ==> ///////////////////////////////////////////////////////////
+2026-12-10T06:16:43.813050783Z ==> 
+2026-12-10T06:16:43.817398578Z ==> Available at your primary URL https://temp-bj8b.onrender.com
+2026-12-10T06:16:43.823281366Z ==> 
+2026-12-10T06:16:43.830821681Z ==> ///////////////////////////////////////////////////////////
+2026-12-10T06:16:45.272614476Z 2026-12-10 06:16:45,272 - telegram.ext.Updater - ERROR - Error while getting Updates: Conflict: terminated by other getUpdates request; make sure that only one bot instance is running
+2026-12-10T06:16:45.274456721Z 2026-12-10 06:16:45,272 - telegram.ext.Updater - ERROR - Exception happened while polling for updates.
+2026-12-10T06:16:45.274468961Z Traceback (most recent call last):
+2026-12-10T06:16:45.274471991Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/ext/_updater.py", line 688, in _network_loop_retry
+2026-12-10T06:16:45.274474321Z     if not await action_cb():
+2026-12-10T06:16:45.274476271Z            ^^^^^^^^^^^^^^^^^
+2026-12-10T06:16:45.274478351Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/ext/_updater.py", line 384, in polling_action_cb
+2026-12-10T06:16:45.274480391Z     raise exc
+2026-12-10T06:16:45.274482541Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/ext/_updater.py", line 373, in polling_action_cb
+2026-12-10T06:16:45.274484551Z     updates = await self.bot.get_updates(
+2026-12-10T06:16:45.274486771Z               ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:16:45.274488681Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/ext/_extbot.py", line 558, in get_updates
+2026-12-10T06:16:45.274490581Z     updates = await super().get_updates(
+2026-12-10T06:16:45.274495072Z               ^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:16:45.274497081Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/_bot.py", line 525, in decorator
+2026-12-10T06:16:45.274499492Z     result = await func(self, *args, **kwargs)  # skipcq: PYL-E1102
+2026-12-10T06:16:45.274501461Z              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:16:45.274503641Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/_bot.py", line 3584, in get_updates
+2026-12-10T06:16:45.274505902Z     await self._post(
+2026-12-10T06:16:45.274507802Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/_bot.py", line 613, in _post
+2026-12-10T06:16:45.274509692Z     return await self._do_post(
+2026-12-10T06:16:45.274511562Z            ^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:16:45.274513442Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/ext/_extbot.py", line 340, in _do_post
+2026-12-10T06:16:45.274515402Z     return await super()._do_post(
+2026-12-10T06:16:45.274517292Z            ^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:16:45.274519132Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/_bot.py", line 641, in _do_post
+2026-12-10T06:16:45.274531382Z     return await request.post(
+2026-12-10T06:16:45.274533382Z            ^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:16:45.274535282Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/request/_baserequest.py", line 200, in post
+2026-12-10T06:16:45.274537142Z     result = await self._request_wrapper(
+2026-12-10T06:16:45.274539012Z              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:16:45.274541752Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/request/_baserequest.py", line 381, in _request_wrapper
+2026-12-10T06:16:45.274543692Z     raise Conflict(message)
+2026-12-10T06:16:45.274545702Z telegram.error.Conflict: Conflict: terminated by other getUpdates request; make sure that only one bot instance is running
+2026-12-10T06:17:13.759697657Z 2026-12-10 06:17:13,759 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=178 active=2 max=16
+2026-12-10T06:17:45.527101114Z 2026-12-10 06:17:45,526 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=590 active=2 max=16
+2026-12-10T06:18:08.40097165Z 2026-12-10 06:18:08,400 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=358 active=2 max=16
+2026-12-10T06:18:16.620053229Z 2026-12-10 06:18:16,619 - __main__ - WARNING - TMDb metadata refresh unavailable for catalogue item 13011 (HTTPError)
+2026-12-10T06:18:16.911862374Z 2026-12-10 06:18:16,911 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=290 active=2 max=16
+2026-12-10T06:18:17.058459779Z 2026-12-10 06:18:17,058 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=257 active=2 max=16
+2026-12-10T06:18:18.516075345Z 2026-12-10 06:18:18,515 - __main__ - WARNING - TMDb metadata refresh unavailable for catalogue item 16345 (HTTPError)
+2026-12-10T06:18:25.033284667Z 2026-12-10 06:18:25,032 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=212 active=2 max=16
+2026-12-10T06:18:25.437001824Z 2026-12-10 06:18:25,436 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=146 active=2 max=16
+2026-12-10T06:18:42.493002504Z 2026-12-10 06:18:42,492 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=162 active=2 max=16
+2026-12-10T06:19:16.579923415Z 2026-12-10 06:19:16,579 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=290 active=2 max=16
+2026-12-10T06:19:16.748225238Z 2026-12-10 06:19:16,747 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=215 active=2 max=16
+2026-12-10T06:19:47.840113301Z 2026-12-10 06:19:47,839 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=310 active=2 max=16
+2026-12-10T06:19:50.685733856Z 2026-12-10 06:19:50,685 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=251 active=2 max=16
+2026-12-10T06:19:50.766347161Z 2026-12-10 06:19:50,766 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=227 active=2 max=16
+2026-12-10T06:19:51.39148943Z 2026-12-10 06:19:51,391 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=788 active=1 max=16
+2026-12-10T06:20:19.092898651Z 2026-12-10 06:20:19,092 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=175 active=2 max=16
+2026-12-10T06:20:38.65918328Z 2026-12-10 06:20:38,658 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=450 active=2 max=16
+2026-12-10T06:20:39.04174951Z 2026-12-10 06:20:39,041 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=382 active=2 max=16
+2026-12-10T06:20:41.876630483Z 2026-12-10 06:20:41,876 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=121 active=2 max=16
+2026-12-10T06:21:44.068291057Z 2026-12-10 06:21:44,068 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=560 active=2 max=16
+2026-12-10T06:21:46.480679279Z ==> Detected service running on port 6543
+2026-12-10T06:21:46.64533626Z ==> Docs on specifying a port: https://render.com/docs/web-services#port-binding
+2026-12-10T06:22:01.057229078Z 2026-12-10 06:22:01,056 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=116 active=2 max=16
+2026-12-10T06:23:53.682186895Z 2026-12-10 06:23:53,681 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=114 active=2 max=16
+2026-12-10T06:23:54.230889658Z 2026-12-10 06:23:54,230 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=185 active=1 max=16
+2026-12-10T06:24:39.238859472Z 2026-12-10 06:24:39,238 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=527 active=2 max=16
+2026-12-10T06:25:18.318769728Z 2026-12-10 06:25:18,318 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=451 active=2 max=16
+2026-12-10T06:25:18.615981872Z 2026-12-10 06:25:18,615 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=296 active=2 max=16
+2026-12-10T06:25:18.915679623Z 2026-12-10 06:25:18,915 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=315 active=2 max=16
+2026-12-10T06:25:19.22156283Z 2026-12-10 06:25:19,221 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=605 active=2 max=16
+2026-12-10T06:26:06.669115737Z 2026-12-10 06:26:06,668 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=128 active=2 max=16
+2026-12-10T06:26:12.119936401Z 2026-12-10 06:26:12,119 - __main__ - WARNING - TMDb metadata refresh unavailable for catalogue item 16610 (HTTPError)
+2026-12-10T06:26:13.713993227Z 2026-12-10 06:26:13,713 - __main__ - WARNING - TMDb metadata refresh unavailable for catalogue item 16650 (HTTPError)
+2026-12-10T06:26:15.317009171Z 2026-12-10 06:26:15,316 - __main__ - WARNING - TMDb metadata refresh unavailable for catalogue item 16683 (HTTPError)
+2026-12-10T06:26:16.92081359Z 2026-12-10 06:26:16,920 - __main__ - WARNING - TMDb metadata refresh unavailable for catalogue item 16684 (HTTPError)
+2026-12-10T06:27:11.889509915Z 2026-12-10 06:27:11,889 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=248 active=2 max=16
+2026-12-10T06:27:44.094705482Z 2026-12-10 06:27:44,094 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=141 active=2 max=16
+2026-12-10T06:28:01.142257555Z 2026-12-10 06:28:01,138 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=240 active=2 max=16
+2026-12-10T06:28:46.538079154Z 2026-12-10 06:28:46,537 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=383 active=1 max=16
+2026-12-10T06:28:46.564423311Z 2026-12-10 06:28:46,564 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=129 active=2 max=16
+2026-12-10T06:28:47.333570262Z 2026-12-10 06:28:47,333 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=794 active=2 max=16
+2026-12-10T06:29:03.095110097Z 2026-12-10 06:29:03,094 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=178 active=2 max=16
+2026-12-10T06:31:39.747628217Z 2026-12-10 06:31:39,747 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=1242 active=1 max=16
+2026-12-10T06:31:40.934563384Z 2026-12-10 06:31:40,934 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=2428 active=1 max=16
+2026-12-10T06:31:42.146532222Z 2026-12-10 06:31:42,146 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=3640 active=1 max=16
+2026-12-10T06:31:43.341140684Z 2026-12-10 06:31:43,340 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=4542 active=1 max=16
+2026-12-10T06:31:43.341871208Z 2026-12-10 06:31:43,341 - __main__ - INFO - 📥 ChannelIngest queued id=1 status=inserted mode=normal chat=-1006007836184 msg=487 group=euphoria::2022 junk=False
+2026-12-10T06:31:43.342289575Z 2026-12-10 06:31:43,341 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=3324 active=2 max=16
+2026-12-10T06:31:43.342464919Z 2026-12-10 06:31:43,342 - __main__ - INFO - 📥 ChannelIngest queued id=2 status=inserted mode=normal chat=-1006007836184 msg=488 group=euphoria::2022 junk=False
+2026-12-10T06:31:43.342672093Z 2026-12-10 06:31:43,342 - __main__ - INFO - 📥 ChannelIngest queued id=3 status=inserted mode=normal chat=-1006007836184 msg=489 group=panjaa::2011 junk=False
+2026-12-10T06:31:43.342776794Z 2026-12-10 06:31:43,342 - __main__ - INFO - 📥 ChannelIngest queued id=4 status=inserted mode=normal chat=-1006007836184 msg=486 group=euphoria::2022 junk=False
+2026-12-10T06:31:43.342931868Z 2026-12-10 06:31:43,342 - __main__ - INFO - 📥 ChannelIngest queued id=5 status=inserted mode=normal chat=-1006007836184 msg=490 group=panjaa::2011 junk=False
+2026-12-10T06:31:43.343018199Z 2026-12-10 06:31:43,342 - __main__ - INFO - 📥 ChannelIngest queued id=6 status=inserted mode=normal chat=-1006007836184 msg=491 group=panjaa::2011 junk=False
+2026-12-10T06:31:43.343543149Z 2026-12-10 06:31:43,343 - __main__ - INFO - 📥 ChannelIngest queued id=7 status=inserted mode=normal chat=-1006007836184 msg=492 group=panjaa::2011 junk=False
+2026-12-10T06:31:43.418039133Z 2026-12-10 06:31:43,417 - __main__ - WARNING - db_pool_checkout_timeout request_id=- role=background wait_ms=1500 active=2 max=16
+2026-12-10T06:31:43.974229349Z 2026-12-10 06:31:43,973 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=568 active=2 max=16
+2026-12-10T06:31:44.134794666Z 2026-12-10 06:31:44,134 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=716 active=2 max=16
+2026-12-10T06:31:49.471428995Z 2026-12-10 06:31:49,471 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=1275 active=1 max=16
+2026-12-10T06:31:50.725522298Z 2026-12-10 06:31:50,725 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=2528 active=1 max=16
+2026-12-10T06:31:51.938668228Z 2026-12-10 06:31:51,936 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=3739 active=1 max=16
+2026-12-10T06:31:53.138867035Z 2026-12-10 06:31:53,138 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=4941 active=1 max=16
+2026-12-10T06:31:54.387227089Z 2026-12-10 06:31:54,386 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=5411 active=1 max=16
+2026-12-10T06:31:55.571003967Z 2026-12-10 06:31:55,570 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=6592 active=1 max=16
+2026-12-10T06:31:55.571539187Z 2026-12-10 06:31:55,571 - __main__ - INFO - 📥 ChannelIngest queued id=9 status=inserted mode=normal chat=-1006007836184 msg=496 group=campusdiaries::2022 junk=False
+2026-12-10T06:31:55.572063897Z 2026-12-10 06:31:55,571 - __main__ - INFO - 📥 ChannelIngest queued id=8 status=inserted mode=normal chat=-1006007836184 msg=495 group=alligatoriithemutation::1991 junk=False
+2026-12-10T06:31:55.572140068Z 2026-12-10 06:31:55,572 - __main__ - INFO - 📥 ChannelIngest queued id=10 status=inserted mode=normal chat=-1006007836184 msg=494 group=alligatoriithemutation::1991 junk=False
+2026-12-10T06:31:55.57221686Z 2026-12-10 06:31:55,572 - __main__ - INFO - 📥 ChannelIngest queued id=11 status=inserted mode=normal chat=-1006007836184 msg=493 group=alligatoriithemutation::1991 junk=False
+2026-12-10T06:31:55.573108347Z 2026-12-10 06:31:55,573 - __main__ - INFO - 📥 ChannelIngest queued id=12 status=inserted mode=normal chat=-1006007836184 msg=497 group=campusdiaries::2022 junk=False
+2026-12-10T06:31:55.573722748Z 2026-12-10 06:31:55,573 - __main__ - INFO - 📥 ChannelIngest queued id=13 status=inserted mode=normal chat=-1006007836184 msg=498 group=campusdiaries::2022 junk=False
+2026-12-10T06:31:55.574192147Z 2026-12-10 06:31:55,574 - __main__ - INFO - 📥 ChannelIngest queued id=14 status=inserted mode=normal chat=-1006007836184 msg=499 group=campusdiaries::2022 junk=False
+2026-12-10T06:31:55.57490064Z 2026-12-10 06:31:55,574 - __main__ - INFO - 📥 ChannelIngest queued id=15 status=inserted mode=normal chat=-1006007836184 msg=500 group=justice::2024 junk=False
+2026-12-10T06:31:56.841840956Z 2026-12-10 06:31:56,841 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=1268 active=1 max=16
+2026-12-10T06:31:58.09176571Z 2026-12-10 06:31:58,091 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=2517 active=1 max=16
+2026-12-10T06:31:59.283351654Z 2026-12-10 06:31:59,283 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=3708 active=1 max=16
+2026-12-10T06:32:00.463786958Z 2026-12-10 06:32:00,463 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=5422 active=1 max=16
+2026-12-10T06:32:01.009082038Z 2026-12-10 06:32:01,008 - __main__ - WARNING - db_pool_checkout_timeout request_id=- role=background wait_ms=1500 active=1 max=16
+2026-12-10T06:32:01.734943992Z 2026-12-10 06:32:01,734 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=6159 active=1 max=16
+2026-12-10T06:32:01.735686306Z 2026-12-10 06:32:01,735 - __main__ - INFO - 📥 ChannelIngest queued id=17 status=inserted mode=normal chat=-1006007836184 msg=504 group=justice::2024 junk=False
+2026-12-10T06:32:01.735842019Z 2026-12-10 06:32:01,735 - __main__ - INFO - 📥 ChannelIngest queued id=16 status=inserted mode=normal chat=-1006007836184 msg=503 group=justice::2024 junk=False
+2026-12-10T06:32:01.736053303Z 2026-12-10 06:32:01,735 - __main__ - INFO - 📥 ChannelIngest queued id=18 status=inserted mode=normal chat=-1006007836184 msg=502 group=justice::2024 junk=False
+2026-12-10T06:32:01.73697315Z 2026-12-10 06:32:01,736 - __main__ - INFO - 📥 ChannelIngest queued id=19 status=inserted mode=normal chat=-1006007836184 msg=501 group=justice::2024 junk=False
+2026-12-10T06:32:01.737868167Z 2026-12-10 06:32:01,737 - __main__ - INFO - 📥 ChannelIngest queued id=20 status=inserted mode=normal chat=-1006007836184 msg=505 group=trueblood junk=False
+2026-12-10T06:32:01.7385513Z 2026-12-10 06:32:01,738 - __main__ - INFO - 📥 ChannelIngest queued id=21 status=inserted mode=normal chat=-1006007836184 msg=506 group=trueblood junk=False
+2026-12-10T06:32:01.73906065Z 2026-12-10 06:32:01,738 - __main__ - INFO - 📥 ChannelIngest queued id=22 status=inserted mode=normal chat=-1006007836184 msg=507 group=relay::2024 junk=False
+2026-12-10T06:32:01.73961866Z 2026-12-10 06:32:01,739 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=1160 active=2 max=16
+2026-12-10T06:32:02.948288497Z 2026-12-10 06:32:02,948 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=1209 active=1 max=16
+2026-12-10T06:32:04.205189992Z 2026-12-10 06:32:04,204 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=2466 active=1 max=16
+2026-12-10T06:32:05.240644323Z 2026-12-10 06:32:05,239 - __main__ - WARNING - db_pool_checkout_timeout request_id=- role=background wait_ms=1500 active=0 max=16
+2026-12-10T06:32:05.46008827Z 2026-12-10 06:32:05,459 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=3720 active=1 max=16
+2026-12-10T06:32:06.682178629Z 2026-12-10 06:32:06,681 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=4942 active=1 max=16
+2026-12-10T06:32:07.890607611Z 2026-12-10 06:32:07,890 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=6881 active=1 max=16
+2026-12-10T06:32:08.742933129Z 2026-12-10 06:32:08,742 - __main__ - WARNING - db_pool_checkout_timeout request_id=- role=background wait_ms=1500 active=0 max=16
+2026-12-10T06:32:09.124463232Z 2026-12-10 06:32:09,124 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=7384 active=1 max=16
+2026-12-10T06:32:09.125168225Z 2026-12-10 06:32:09,125 - __main__ - INFO - 📥 ChannelIngest queued id=23 status=inserted mode=normal chat=-1006007836184 msg=511 group=relay::2024 junk=False
+2026-12-10T06:32:09.125307018Z 2026-12-10 06:32:09,125 - __main__ - INFO - 📥 ChannelIngest queued id=25 status=inserted mode=normal chat=-1006007836184 msg=510 group=relay::2024 junk=False
+2026-12-10T06:32:09.12540423Z 2026-12-10 06:32:09,125 - __main__ - INFO - 📥 ChannelIngest queued id=24 status=inserted mode=normal chat=-1006007836184 msg=509 group=relay::2024 junk=False
+2026-12-10T06:32:09.126679254Z 2026-12-10 06:32:09,126 - __main__ - INFO - 📥 ChannelIngest queued id=26 status=inserted mode=normal chat=-1006007836184 msg=508 group=relay::2024 junk=False
+2026-12-10T06:32:09.127179243Z 2026-12-10 06:32:09,127 - __main__ - INFO - 📥 ChannelIngest queued id=27 status=inserted mode=normal chat=-1006007836184 msg=512 group=badboysrideordie::2024 junk=False
+2026-12-10T06:32:09.127838036Z 2026-12-10 06:32:09,127 - __main__ - INFO - 📥 ChannelIngest queued id=28 status=inserted mode=normal chat=-1006007836184 msg=513 group=badboysrideordie::2024 junk=False
+2026-12-10T06:32:09.128377326Z 2026-12-10 06:32:09,128 - __main__ - INFO - 📥 ChannelIngest queued id=29 status=inserted mode=normal chat=-1006007836184 msg=514 group=badboysrideordie::2024 junk=False
+2026-12-10T06:32:09.128818054Z 2026-12-10 06:32:09,128 - __main__ - INFO - 📥 ChannelIngest queued id=30 status=inserted mode=normal chat=-1006007836184 msg=515 group=escaperoomtournamentofchampions::2022 junk=False
+2026-12-10T06:32:09.129504877Z 2026-12-10 06:32:09,129 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=386 active=2 max=16
+2026-12-10T06:32:10.376117758Z 2026-12-10 06:32:10,375 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=1248 active=1 max=16
+2026-12-10T06:32:11.570364403Z 2026-12-10 06:32:11,570 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=2442 active=1 max=16
+2026-12-10T06:32:12.245970319Z 2026-12-10 06:32:12,245 - __main__ - WARNING - db_pool_checkout_timeout request_id=- role=background wait_ms=1500 active=1 max=16
+2026-12-10T06:32:12.778124861Z 2026-12-10 06:32:12,777 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=3649 active=1 max=16
+2026-12-10T06:32:14.029091555Z 2026-12-10 06:32:14,028 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=4900 active=1 max=16
+2026-12-10T06:32:15.265891822Z 2026-12-10 06:32:15,265 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=6135 active=1 max=16
+2026-12-10T06:32:15.6312798Z 2026-12-10 06:32:15,629 - __main__ - WARNING - db_pool_checkout_timeout request_id=- role=background wait_ms=1500 active=1 max=16
+2026-12-10T06:32:16.522619634Z 2026-12-10 06:32:16,522 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=7392 active=1 max=16
+2026-12-10T06:32:16.523567662Z 2026-12-10 06:32:16,523 - __main__ - INFO - 📥 ChannelIngest queued id=31 status=inserted mode=normal chat=-1006007836184 msg=517 group=escaperoomtournamentofchampions::2022 junk=False
+2026-12-10T06:32:16.523934049Z 2026-12-10 06:32:16,523 - __main__ - INFO - 📥 ChannelIngest queued id=32 status=inserted mode=normal chat=-1006007836184 msg=516 group=escaperoomtournamentofchampions::2022 junk=False
+2026-12-10T06:32:16.526080749Z 2026-12-10 06:32:16,525 - __main__ - INFO - 📥 ChannelIngest queued id=33 status=inserted mode=normal chat=-1006007836184 msg=518 group=terenaallovehogaya::2012 junk=False
+2026-12-10T06:32:16.526838763Z 2026-12-10 06:32:16,526 - __main__ - INFO - 📥 ChannelIngest queued id=34 status=inserted mode=normal chat=-1006007836184 msg=519 group=terenaallovehogaya::2012 junk=False
+2026-12-10T06:32:16.527835302Z 2026-12-10 06:32:16,527 - __main__ - INFO - 📥 ChannelIngest queued id=35 status=inserted mode=normal chat=-1006007836184 msg=520 group=terenaallovehogaya::2012 junk=False
+2026-12-10T06:32:16.528749249Z 2026-12-10 06:32:16,528 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=898 active=3 max=16
+2026-12-10T06:32:16.529254479Z 2026-12-10 06:32:16,529 - __main__ - INFO - 📥 ChannelIngest queued id=36 status=inserted mode=normal chat=-1006007836184 msg=521 group=terenaallovehogaya::2012 junk=False
+2026-12-10T06:32:16.529561875Z 2026-12-10 06:32:16,529 - __main__ - INFO - 📥 ChannelIngest queued id=38 status=inserted mode=normal chat=-1006007836184 msg=523 group=patalghar::2003 junk=False
+2026-12-10T06:32:16.530235307Z 2026-12-10 06:32:16,530 - __main__ - INFO - 📥 ChannelIngest queued id=37 status=inserted mode=normal chat=-1006007836184 msg=522 group=patalghar::2003 junk=False
+2026-12-10T06:32:17.787573261Z 2026-12-10 06:32:17,787 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=1255 active=1 max=16
+2026-12-10T06:32:18.993257341Z 2026-12-10 06:32:18,993 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=2460 active=1 max=16
+2026-12-10T06:32:19.476954639Z 2026-12-10 06:32:19,476 - __main__ - WARNING - db_pool_checkout_timeout request_id=- role=background wait_ms=1500 active=1 max=16
+2026-12-10T06:32:20.204959404Z 2026-12-10 06:32:20,204 - __main__ - INFO - db_pool_checkout_wait request_id=- role=bot wait_ms=3672 active=1 max=16
+2026-12-10T06:32:20.205365192Z 2026-12-10 06:32:20,205 - __main__ - INFO - 📥 ChannelIngest queued id=39 status=inserted mode=normal chat=-1006007836184 msg=527 group=citizenofakind::2024 junk=False
+2026-12-10T06:32:20.206085035Z 2026-12-10 06:32:20,205 - __main__ - INFO - 📥 ChannelIngest queued id=41 status=inserted mode=normal chat=-1006007836184 msg=526 group=citizenofakind::2024 junk=False
+2026-12-10T06:32:20.206275299Z 2026-12-10 06:32:20,206 - __main__ - INFO - 📥 ChannelIngest queued id=40 status=inserted mode=normal chat=-1006007836184 msg=528 group=citizenofakind::2024 junk=False
+2026-12-10T06:32:20.206738678Z 2026-12-10 06:32:20,206 - __main__ - INFO - 📥 ChannelIngest queued id=42 status=inserted mode=normal chat=-1006007836184 msg=524 group=patalghar::2003 junk=False
+2026-12-10T06:32:20.207341299Z 2026-12-10 06:32:20,207 - __main__ - INFO - 📥 ChannelIngest queued id=43 status=inserted mode=normal chat=-1006007836184 msg=525 group=patalghar::2003 junk=False
+2026-12-10T06:32:20.207892169Z 2026-12-10 06:32:20,207 - __main__ - INFO - 📥 ChannelIngest queued id=44 status=inserted mode=normal chat=-1006007836184 msg=529 group=manjhithemountainman::2015 junk=False
+2026-12-10T06:32:20.208169234Z 2026-12-10 06:32:20,208 - __main__ - INFO - 📥 ChannelIngest queued id=45 status=inserted mode=normal chat=-1006007836184 msg=530 group=manjhithemountainman::2015 junk=False
+2026-12-10T06:32:20.208496731Z 2026-12-10 06:32:20,208 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=731 active=4 max=16
+2026-12-10T06:32:21.004521308Z 2026-12-10 06:32:21,004 - __main__ - INFO - 📥 ChannelIngest queued id=46 status=inserted mode=normal chat=-1006007836184 msg=533 group=jigra::2024 junk=False
+2026-12-10T06:32:21.010698214Z 2026-12-10 06:32:21,010 - __main__ - INFO - 📥 ChannelIngest queued id=47 status=inserted mode=normal chat=-1006007836184 msg=531 group=manjhithemountainman::2015 junk=False
+2026-12-10T06:32:21.0295746Z 2026-12-10 06:32:21,029 - __main__ - INFO - 📥 ChannelIngest queued id=48 status=inserted mode=normal chat=-1006007836184 msg=532 group=manjhithemountainman::2015 junk=False
+2026-12-10T06:33:06.695646362Z 2026-12-10 06:33:06,695 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=356 active=1 max=16
+2026-12-10T06:33:06.824772326Z 2026-12-10 06:33:06,824 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=128 active=2 max=16
+2026-12-10T06:33:07.291639068Z 2026-12-10 06:33:07,291 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=466 active=2 max=16
+2026-12-10T06:33:07.631716849Z 2026-12-10 06:33:07,631 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=634 active=2 max=16
+2026-12-10T06:33:08.088128063Z 2026-12-10 06:33:08,087 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=455 active=2 max=16
+2026-12-10T06:33:18.123826235Z 2026-12-10 06:33:18,123 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=190 active=2 max=16
+2026-12-10T06:33:24.779050577Z 2026-12-10 06:33:24,778 - __main__ - INFO - ⚙️ ChannelIngest claimed group=normal:euphoria::2022 items=3 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:33:25.385572711Z 2026-12-10 06:33:25,385 - __main__ - INFO - ✅ Web Series Fallback: 'Euphoria' | Year: 2022 | Lang:  | Extra: S02 E01-04 COMBINED | Cat: Web Series
+2026-12-10T06:33:25.385642973Z 2026-12-10 06:33:25,385 - __main__ - INFO - ✅ Web Series Fallback: 'Euphoria' | Year: 2022 | Lang:  | Extra: S02 E01-04 COMBINED | Cat: Web Series
+2026-12-10T06:33:25.386348916Z 2026-12-10 06:33:25,386 - __main__ - INFO - Evidence: forward_title='', caption_title='Euphoria', filename_title='Euphoria'
+2026-12-10T06:33:33.321192161Z 2026-12-10 06:33:33,321 - __main__ - INFO - ✅ Evidence reconciliation success. Final identity: 'Euphoria' (2022)
+2026-12-10T06:33:33.321252142Z 2026-12-10 06:33:33,321 - __main__ - INFO - batch_event=IDENTITY_RECONCILIATION_COMPLETED duration_ms=7934 outcome=provider
+2026-12-10T06:33:34.13691981Z 2026-12-10 06:33:34,136 - __main__ - INFO - metadata_search_started query_length=8 year=2022 category_hint=Web Series
+2026-12-10T06:33:34.364387198Z 2026-12-10 06:33:34,363 - __main__ - INFO - OMDb metadata miss; trying TMDb smart search
+2026-12-10T06:33:34.52153056Z 2026-12-10 06:33:34,521 - __main__ - WARNING - ⚠️ ChannelIngest metadata lookup failed for normal:euphoria::2022 (AmbiguousMovieIdentity): AmbiguousMovieIdentity: No unique provider match. File retained for identity review; use /batchstatus and /batchresolve.
+2026-12-10T06:33:37.341732906Z 2026-12-10 06:33:37,341 - __main__ - INFO - ✅ ChannelIngest finished group=normal:euphoria::2022 processed=0 failed=3 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:33:40.727268859Z 2026-12-10 06:33:40,726 - __main__ - INFO - ⚙️ ChannelIngest claimed group=normal:panjaa::2011 items=4 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:33:41.32517402Z 2026-12-10 06:33:41,324 - __main__ - INFO - ✅ Movie Fallback: 'Panjaa' | Year: 2011 | Lang: Dual Audio | Extra: UNCUT | Cat: Movies
+2026-12-10T06:33:41.325341824Z 2026-12-10 06:33:41,325 - __main__ - INFO - ✅ Movie Fallback: 'Panjaa' | Year: 2011 | Lang: Dual Audio | Extra: UNCUT | Cat: Movies
+2026-12-10T06:33:41.325657169Z 2026-12-10 06:33:41,325 - __main__ - INFO - Evidence: forward_title='', caption_title='Panjaa', filename_title='Panjaa'
+2026-12-10T06:33:46.08492632Z 2026-12-10 06:33:46,084 - __main__ - INFO - ✅ Evidence reconciliation success. Final identity: 'Panjaa' (2011)
+2026-12-10T06:33:46.084949981Z 2026-12-10 06:33:46,084 - __main__ - INFO - batch_event=IDENTITY_RECONCILIATION_COMPLETED duration_ms=4759 outcome=provider
+2026-12-10T06:33:47.492904502Z 2026-12-10 06:33:47,492 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=597 active=2 max=16
+2026-12-10T06:33:47.662190723Z 2026-12-10 06:33:47,661 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=168 active=2 max=16
+2026-12-10T06:33:49.500808124Z 2026-12-10 06:33:49,500 - __main__ - INFO - ✅ Movie Fallback: 'Panjaa' | Year: 2011 | Lang: Dual Audio | Extra: UNCUT | Cat: Movies
+2026-12-10T06:33:49.500905676Z 2026-12-10 06:33:49,500 - __main__ - INFO - ✅ Movie Fallback: 'Panjaa' | Year: 2011 | Lang: Dual Audio | Extra: UNCUT | Cat: Movies
+2026-12-10T06:33:50.343513119Z 2026-12-10 06:33:50,343 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=192 active=2 max=16
+2026-12-10T06:33:51.122140108Z 2026-12-10 06:33:51,121 - __main__ - INFO - ✅ Movie Fallback: 'Panjaa' | Year: 2011 | Lang: Dual Audio | Extra: UNCUT | Cat: Movies
+2026-12-10T06:33:51.122177558Z 2026-12-10 06:33:51,122 - __main__ - INFO - ✅ Movie Fallback: 'Panjaa' | Year: 2011 | Lang: Dual Audio | Extra: UNCUT | Cat: Movies
+2026-12-10T06:33:52.731894344Z 2026-12-10 06:33:52,731 - __main__ - INFO - ✅ Movie Fallback: 'Panjaa' | Year: 2011 | Lang: Dual Audio | Extra: UNCUT | Cat: Movies
+2026-12-10T06:33:52.731987056Z 2026-12-10 06:33:52,731 - __main__ - INFO - ✅ Movie Fallback: 'Panjaa' | Year: 2011 | Lang: Dual Audio | Extra: UNCUT | Cat: Movies
+2026-12-10T06:33:54.345065135Z 2026-12-10 06:33:54,344 - __main__ - INFO - ✅ Movie Fallback: 'Panjaa' | Year: 2011 | Lang: Dual Audio | Extra: UNCUT | Cat: Movies
+2026-12-10T06:33:54.345099016Z 2026-12-10 06:33:54,345 - __main__ - INFO - ✅ Movie Fallback: 'Panjaa' | Year: 2011 | Lang: Dual Audio | Extra: UNCUT | Cat: Movies
+2026-12-10T06:33:56.962300275Z 2026-12-10 06:33:56,962 - __main__ - INFO - ✅ ChannelIngest finished group=normal:panjaa::2011 processed=4 failed=0 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:34:00.388734229Z 2026-12-10 06:34:00,388 - __main__ - INFO - ⚙️ ChannelIngest claimed group=normal:alligatoriithemutation::1991 items=3 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:34:00.995429896Z 2026-12-10 06:34:00,995 - __main__ - INFO - ✅ Movie Fallback: 'Alligator II: The Mutation' | Year: 1991 | Lang:  | Extra:  | Cat: Movies
+2026-12-10T06:34:00.995509968Z 2026-12-10 06:34:00,995 - __main__ - INFO - ✅ Movie Fallback: 'Alligator II: The Mutation' | Year: 1991 | Lang:  | Extra:  | Cat: Movies
+2026-12-10T06:34:00.995800923Z 2026-12-10 06:34:00,995 - __main__ - INFO - Evidence: forward_title='', caption_title='Alligator II: The Mutation', filename_title='Alligator II: The Mutation'
+2026-12-10T06:34:03.195277377Z 2026-12-10 06:34:03,195 - __main__ - WARNING - TMDb metadata refresh unavailable for catalogue item 5189 (HTTPError)
+2026-12-10T06:34:04.817779743Z 2026-12-10 06:34:04,817 - __main__ - WARNING - TMDb metadata refresh unavailable for catalogue item 8716 (HTTPError)
+2026-12-10T06:34:06.139286046Z 2026-12-10 06:34:06,137 - __main__ - INFO - ✅ Evidence reconciliation success. Final identity: 'Alligator II: The Mutation' (1991)
+2026-12-10T06:34:06.139316276Z 2026-12-10 06:34:06,138 - __main__ - INFO - batch_event=IDENTITY_RECONCILIATION_COMPLETED duration_ms=5142 outcome=provider
+2026-12-10T06:34:08.739195758Z 2026-12-10 06:34:08,738 - __main__ - INFO - ✅ Movie Fallback: 'Alligator II: The Mutation' | Year: 1991 | Lang:  | Extra:  | Cat: Movies
+2026-12-10T06:34:08.73932234Z 2026-12-10 06:34:08,739 - __main__ - INFO - ✅ Movie Fallback: 'Alligator II: The Mutation' | Year: 1991 | Lang:  | Extra:  | Cat: Movies
+2026-12-10T06:34:10.334791977Z 2026-12-10 06:34:10,334 - __main__ - INFO - ✅ Movie Fallback: 'Alligator II: The Mutation' | Year: 1991 | Lang:  | Extra:  | Cat: Movies
+2026-12-10T06:34:10.334812387Z 2026-12-10 06:34:10,334 - __main__ - INFO - ✅ Movie Fallback: 'Alligator II: The Mutation' | Year: 1991 | Lang:  | Extra:  | Cat: Movies
+2026-12-10T06:34:11.932420084Z 2026-12-10 06:34:11,931 - __main__ - INFO - ✅ Movie Fallback: 'Alligator II: The Mutation' | Year: 1991 | Lang:  | Extra:  | Cat: Movies
+2026-12-10T06:34:11.932466065Z 2026-12-10 06:34:11,931 - __main__ - INFO - ✅ Movie Fallback: 'Alligator II: The Mutation' | Year: 1991 | Lang:  | Extra:  | Cat: Movies
+2026-12-10T06:34:14.535598298Z 2026-12-10 06:34:14,535 - __main__ - INFO - ✅ ChannelIngest finished group=normal:alligatoriithemutation::1991 processed=3 failed=0 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:34:17.92638953Z 2026-12-10 06:34:17,926 - __main__ - INFO - ⚙️ ChannelIngest claimed group=normal:campusdiaries::2022 items=4 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:34:18.524375852Z 2026-12-10 06:34:18,524 - __main__ - INFO - ✅ Movie Fallback: 'Campus Diaries' | Year: 2022 | Lang: Hindi | Extra:  | Cat: Movies
+2026-12-10T06:34:18.524493694Z 2026-12-10 06:34:18,524 - __main__ - INFO - ✅ Movie Fallback: 'Campus Diaries' | Year: 2022 | Lang: Hindi | Extra:  | Cat: Movies
+2026-12-10T06:34:18.524728909Z 2026-12-10 06:34:18,524 - __main__ - INFO - Evidence: forward_title='', caption_title='Campus Diaries', filename_title='Campus Diaries'
+2026-12-10T06:34:27.044663171Z 2026-12-10 06:34:27,044 - __main__ - WARNING - Evidence Gemini attempt 1 failed with DeadlineExceeded
+2026-12-10T06:34:27.58196627Z 2026-12-10 06:34:27,581 - __main__ - WARNING - Evidence Gemini attempt 2 quota exhausted; trying next configured key
+2026-12-10T06:34:29.542356667Z 2026-12-10 06:34:29,542 - __main__ - WARNING - Evidence Gemini attempt 3 failed with ServiceUnavailable
+2026-12-10T06:34:29.790610557Z 2026-12-10 06:34:29,790 - __main__ - ERROR - Evidence Engine reconciliation failed after bounded attempts; last_error_class=ServiceUnavailable outcome=local_fallback
+2026-12-10T06:34:29.790636537Z 2026-12-10 06:34:29,790 - __main__ - INFO - batch_event=IDENTITY_RECONCILIATION_COMPLETED outcome=local_fallback
+2026-12-10T06:34:30.605372476Z 2026-12-10 06:34:30,605 - __main__ - INFO - metadata_search_started query_length=14 year=2022 category_hint=Movies
+2026-12-10T06:34:30.838749786Z 2026-12-10 06:34:30,838 - __main__ - INFO - OMDb metadata miss; trying TMDb smart search
+2026-12-10T06:34:30.996873076Z 2026-12-10 06:34:30,996 - __main__ - WARNING - ⚠️ ChannelIngest metadata lookup failed for normal:campusdiaries::2022 (AmbiguousMovieIdentity): AmbiguousMovieIdentity: No unique provider match. File retained for identity review; use /batchstatus and /batchresolve.
+2026-12-10T06:34:34.387081287Z 2026-12-10 06:34:34,386 - __main__ - INFO - ✅ ChannelIngest finished group=normal:campusdiaries::2022 processed=0 failed=4 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:34:37.772643239Z 2026-12-10 06:34:37,772 - __main__ - INFO - ⚙️ ChannelIngest claimed group=normal:justice::2024 items=5 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:34:38.370964159Z 2026-12-10 06:34:38,370 - __main__ - INFO - ✅ Movie Fallback: 'Justice' | Year: 2024 | Lang:  | Extra:  | Cat: Movies
+2026-12-10T06:34:38.371147102Z 2026-12-10 06:34:38,371 - __main__ - INFO - ✅ Movie Fallback: 'Justice' | Year: 2024 | Lang:  | Extra:  | Cat: Movies
+2026-12-10T06:34:38.371402587Z 2026-12-10 06:34:38,371 - __main__ - INFO - Evidence: forward_title='', caption_title='Justice', filename_title='Justice'
+2026-12-10T06:34:48.342709509Z 2026-12-10 06:34:48,342 - __main__ - WARNING - Evidence Gemini attempt 1 failed with DeadlineExceeded
+2026-12-10T06:34:48.900589005Z 2026-12-10 06:34:48,900 - __main__ - WARNING - Evidence Gemini attempt 2 quota exhausted; trying next configured key
+2026-12-10T06:34:51.128136197Z 2026-12-10 06:34:51,127 - __main__ - WARNING - Evidence Gemini attempt 3 failed with ServiceUnavailable
+2026-12-10T06:34:51.364527453Z 2026-12-10 06:34:51,364 - __main__ - ERROR - Evidence Engine reconciliation failed after bounded attempts; last_error_class=ServiceUnavailable outcome=local_fallback
+2026-12-10T06:34:51.364581434Z 2026-12-10 06:34:51,364 - __main__ - INFO - batch_event=IDENTITY_RECONCILIATION_COMPLETED outcome=local_fallback
+2026-12-10T06:34:52.177718683Z 2026-12-10 06:34:52,177 - __main__ - INFO - metadata_search_started query_length=7 year=2024 category_hint=Movies
+2026-12-10T06:34:52.347677987Z 2026-12-10 06:34:52,347 - __main__ - INFO - OMDb metadata miss; trying TMDb smart search
+2026-12-10T06:34:52.516694163Z 2026-12-10 06:34:52,516 - __main__ - WARNING - ⚠️ ChannelIngest metadata lookup failed for normal:justice::2024 (AmbiguousMovieIdentity): AmbiguousMovieIdentity: No unique provider match. File retained for identity review; use /batchstatus and /batchresolve.
+2026-12-10T06:34:56.587742387Z 2026-12-10 06:34:56,587 - __main__ - INFO - ✅ ChannelIngest finished group=normal:justice::2024 processed=0 failed=5 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:35:00.006677868Z 2026-12-10 06:35:00,006 - __main__ - INFO - ⚙️ ChannelIngest claimed group=normal:trueblood items=2 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:35:00.611017731Z 2026-12-10 06:35:00,610 - __main__ - INFO - ✅ Web Series Fallback: 'True Blood' | Year:  | Lang:  | Extra: S07 EP01-05 | Cat: Web Series
+2026-12-10T06:35:00.611246305Z 2026-12-10 06:35:00,611 - __main__ - INFO - ✅ Web Series Fallback: 'True Blood' | Year:  | Lang:  | Extra: S07 EP01-05 | Cat: Web Series
+2026-12-10T06:35:00.611487029Z 2026-12-10 06:35:00,611 - __main__ - INFO - Evidence: forward_title='', caption_title='True Blood', filename_title='True Blood'
+2026-12-10T06:35:10.013969347Z 2026-12-10 06:35:10,013 - __main__ - WARNING - Evidence Gemini attempt 1 failed with DeadlineExceeded
+2026-12-10T06:35:19.425027815Z 2026-12-10 06:35:19,424 - __main__ - WARNING - Evidence Gemini attempt 2 failed with InternalServerError
+2026-12-10T06:35:20.32441667Z 2026-12-10 06:35:20,324 - __main__ - WARNING - Evidence Gemini attempt 3 quota exhausted; trying next configured key
+2026-12-10T06:35:20.542149934Z 2026-12-10 06:35:20,541 - __main__ - ERROR - Evidence Engine reconciliation failed after bounded attempts; last_error_class=ResourceExhausted outcome=local_fallback
+2026-12-10T06:35:20.542169244Z 2026-12-10 06:35:20,542 - __main__ - INFO - batch_event=IDENTITY_RECONCILIATION_COMPLETED outcome=local_fallback
+2026-12-10T06:35:22.569742756Z 2026-12-10 06:35:22,569 - __main__ - INFO - ✅ Web Series Fallback: 'True Blood' | Year:  | Lang:  | Extra: S07 EP01-05 | Cat: Web Series
+2026-12-10T06:35:22.56992493Z 2026-12-10 06:35:22,569 - __main__ - INFO - ✅ Web Series Fallback: 'True Blood' | Year:  | Lang:  | Extra: S07 EP01-05 | Cat: Web Series
+2026-12-10T06:35:24.180891868Z 2026-12-10 06:35:24,180 - __main__ - INFO - ✅ Web Series Fallback: 'True Blood' | Year:  | Lang:  | Extra: S07 EP06-10 | Cat: Web Series
+2026-12-10T06:35:24.181050871Z 2026-12-10 06:35:24,180 - __main__ - INFO - ✅ Web Series Fallback: 'True Blood' | Year:  | Lang:  | Extra: S07 EP06-10 | Cat: Web Series
+2026-12-10T06:35:26.804810932Z 2026-12-10 06:35:26,804 - __main__ - INFO - ✅ ChannelIngest finished group=normal:trueblood processed=2 failed=0 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:35:27.066183949Z 2026-12-10 06:35:27,065 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=261 active=2 max=16
+2026-12-10T06:35:27.40680224Z 2026-12-10 06:35:27,406 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=340 active=2 max=16
+2026-12-10T06:35:28.211780754Z 2026-12-10 06:35:28,211 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=438 active=2 max=16
+2026-12-10T06:35:30.438270216Z 2026-12-10 06:35:30,437 - __main__ - INFO - ⚙️ ChannelIngest claimed group=normal:relay::2024 items=5 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:35:31.032376485Z 2026-12-10 06:35:31,031 - __main__ - INFO - ✅ Movie Fallback: 'Relay' | Year: 2024 | Lang: English, Hindi | Extra:  | Cat: Movies
+2026-12-10T06:35:31.032463967Z 2026-12-10 06:35:31,032 - __main__ - INFO - ✅ Movie Fallback: 'Relay' | Year: 2024 | Lang: English, Hindi | Extra:  | Cat: Movies
+2026-12-10T06:35:31.032744112Z 2026-12-10 06:35:31,032 - __main__ - INFO - Evidence: forward_title='', caption_title='Relay', filename_title='Relay'
+2026-12-10T06:35:37.563002373Z 2026-12-10 06:35:37,562 - __main__ - INFO - ✅ Evidence reconciliation success. Final identity: 'Relay' (2024)
+2026-12-10T06:35:37.563035124Z 2026-12-10 06:35:37,562 - __main__ - INFO - batch_event=IDENTITY_RECONCILIATION_COMPLETED duration_ms=6530 outcome=provider
+2026-12-10T06:35:38.379141368Z 2026-12-10 06:35:38,378 - __main__ - INFO - metadata_search_started query_length=5 year=2024 category_hint=Movies
+2026-12-10T06:35:38.550226613Z 2026-12-10 06:35:38,549 - __main__ - INFO - OMDb metadata miss; trying TMDb smart search
+2026-12-10T06:35:38.723492269Z 2026-12-10 06:35:38,723 - __main__ - WARNING - ⚠️ ChannelIngest metadata lookup failed for normal:relay::2024 (AmbiguousMovieIdentity): AmbiguousMovieIdentity: No unique provider match. File retained for identity review; use /batchstatus and /batchresolve.
+2026-12-10T06:35:42.669249691Z 2026-12-10 06:35:42,668 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=427 active=2 max=16
+2026-12-10T06:35:42.669456015Z 2026-12-10 06:35:42,669 - __main__ - INFO - ✅ ChannelIngest finished group=normal:relay::2024 processed=0 failed=5 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:35:42.850742372Z 2026-12-10 06:35:42,850 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=180 active=2 max=16
+2026-12-10T06:35:46.274608935Z 2026-12-10 06:35:46,274 - __main__ - INFO - ⚙️ ChannelIngest claimed group=normal:badboysrideordie::2024 items=3 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:35:46.878884576Z 2026-12-10 06:35:46,878 - __main__ - INFO - ✅ Movie Fallback: 'Bad Boys Ride or Die' | Year: 2024 | Lang:  | Extra:  | Cat: Movies
+2026-12-10T06:35:46.87905968Z 2026-12-10 06:35:46,878 - __main__ - INFO - ✅ Movie Fallback: 'Bad Boys Ride or Die' | Year: 2024 | Lang:  | Extra:  | Cat: Movies
+2026-12-10T06:35:46.879394006Z 2026-12-10 06:35:46,879 - __main__ - INFO - Evidence: forward_title='', caption_title='Bad Boys Ride or Die', filename_title='Bad Boys Ride or Die'
+2026-12-10T06:35:52.703550886Z 2026-12-10 06:35:52,703 - __main__ - INFO - ✅ Evidence reconciliation success. Final identity: 'Bad Boys Ride or Die' (2024)
+2026-12-10T06:35:52.703584587Z 2026-12-10 06:35:52,703 - __main__ - INFO - batch_event=IDENTITY_RECONCILIATION_COMPLETED duration_ms=5824 outcome=provider
+2026-12-10T06:35:53.50055644Z 2026-12-10 06:35:53,500 - __main__ - INFO - metadata_search_started query_length=20 year=2024 category_hint=Movies
+2026-12-10T06:35:54.210222518Z 2026-12-10 06:35:54,209 - __main__ - INFO - ✅ OMDb Success: 'Bad Boys: Ride or Die' (2024) [Hollywood]
+2026-12-10T06:35:57.879847403Z 2026-12-10 06:35:57,879 - __main__ - INFO - ✅ Movie Fallback: 'Bad Boys Ride or Die' | Year: 2024 | Lang:  | Extra:  | Cat: Movies
+2026-12-10T06:35:57.879941285Z 2026-12-10 06:35:57,879 - __main__ - INFO - ✅ Movie Fallback: 'Bad Boys Ride or Die' | Year: 2024 | Lang:  | Extra:  | Cat: Movies
+2026-12-10T06:35:59.459898189Z 2026-12-10 06:35:59,459 - __main__ - INFO - ✅ Movie Fallback: 'Bad Boys Ride or Die' | Year: 2024 | Lang:  | Extra:  | Cat: Movies
+2026-12-10T06:35:59.460013831Z 2026-12-10 06:35:59,459 - __main__ - INFO - ✅ Movie Fallback: 'Bad Boys Ride or Die' | Year: 2024 | Lang:  | Extra:  | Cat: Movies
+2026-12-10T06:36:01.038848054Z 2026-12-10 06:36:01,038 - __main__ - INFO - ✅ Movie Fallback: 'Bad Boys Ride or Die' | Year: 2024 | Lang:  | Extra:  | Cat: Movies
+2026-12-10T06:36:01.03917954Z 2026-12-10 06:36:01,038 - __main__ - INFO - ✅ Movie Fallback: 'Bad Boys Ride or Die' | Year: 2024 | Lang:  | Extra:  | Cat: Movies
+2026-12-10T06:36:03.603244144Z 2026-12-10 06:36:03,602 - __main__ - INFO - ✅ ChannelIngest finished group=normal:badboysrideordie::2024 processed=3 failed=0 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:36:06.956539296Z 2026-12-10 06:36:06,956 - __main__ - INFO - ⚙️ ChannelIngest claimed group=normal:escaperoomtournamentofchampions::2022 items=3 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:36:07.547882363Z 2026-12-10 06:36:07,547 - __main__ - INFO - ✅ Movie Fallback: 'Escape Room: Tournament of Champions' | Year: 2022 | Lang: Hindi, Dual Audio | Extra:  | Cat: Movies
+2026-12-10T06:36:07.547998596Z 2026-12-10 06:36:07,547 - __main__ - INFO - ✅ Movie Fallback: 'Escape Room: Tournament of Champions' | Year: 2022 | Lang: Hindi, Dual Audio | Extra:  | Cat: Movies
+2026-12-10T06:36:07.54823607Z 2026-12-10 06:36:07,548 - __main__ - INFO - Evidence: forward_title='', caption_title='Escape Room: Tournament of Champions', filename_title='Escape Room: Tournament of Champions'
+2026-12-10T06:36:15.272036469Z 2026-12-10 06:36:15,271 - __main__ - INFO - ✅ Evidence reconciliation success. Final identity: 'Escape Room: Tournament of Champions' (2022)
+2026-12-10T06:36:15.272314705Z 2026-12-10 06:36:15,272 - __main__ - INFO - batch_event=IDENTITY_RECONCILIATION_COMPLETED duration_ms=7723 outcome=provider
+2026-12-10T06:36:16.074489876Z 2026-12-10 06:36:16,074 - __main__ - INFO - metadata_search_started query_length=36 year=2022 category_hint=Movies
+2026-12-10T06:36:16.241416723Z 2026-12-10 06:36:16,240 - __main__ - INFO - OMDb metadata miss; trying TMDb smart search
+2026-12-10T06:36:16.40889452Z 2026-12-10 06:36:16,408 - __main__ - WARNING - ⚠️ ChannelIngest metadata lookup failed for normal:escaperoomtournamentofchampions::2022 (AmbiguousMovieIdentity): AmbiguousMovieIdentity: No unique provider match. File retained for identity review; use /batchstatus and /batchresolve.
+2026-12-10T06:36:19.166919941Z 2026-12-10 06:36:19,166 - __main__ - INFO - ✅ ChannelIngest finished group=normal:escaperoomtournamentofchampions::2022 processed=0 failed=3 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:36:22.525967551Z 2026-12-10 06:36:22,525 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=417 active=2 max=16
+2026-12-10T06:36:22.526225696Z 2026-12-10 06:36:22,526 - __main__ - INFO - ⚙️ ChannelIngest claimed group=normal:terenaallovehogaya::2012 items=4 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:36:22.931942094Z 2026-12-10 06:36:22,931 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=405 active=2 max=16
+2026-12-10T06:36:23.312571389Z 2026-12-10 06:36:23,312 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=412 active=2 max=16
+2026-12-10T06:36:23.55719055Z 2026-12-10 06:36:23,557 - __main__ - INFO - ✅ Movie Fallback: 'Tere Naal Love Ho Gaya' | Year: 2012 | Lang: Hindi | Extra:  | Cat: Movies
+2026-12-10T06:36:23.557360203Z 2026-12-10 06:36:23,557 - __main__ - INFO - ✅ Movie Fallback: 'Tere Naal Love Ho Gaya' | Year: 2012 | Lang: Hindi | Extra:  | Cat: Movies
+2026-12-10T06:36:23.557640778Z 2026-12-10 06:36:23,557 - __main__ - INFO - Evidence: forward_title='', caption_title='Tere Naal Love Ho Gaya', filename_title='Tere Naal Love Ho Gaya'
+2026-12-10T06:36:29.31934383Z 2026-12-10 06:36:29,319 - __main__ - WARNING - Evidence Gemini attempt 1 failed with ServiceUnavailable
+2026-12-10T06:36:29.861774645Z 2026-12-10 06:36:29,861 - __main__ - WARNING - Evidence Gemini attempt 2 quota exhausted; trying next configured key
+2026-12-10T06:36:30.74527961Z 2026-12-10 06:36:30,745 - __main__ - WARNING - Evidence Gemini attempt 3 quota exhausted; trying next configured key
+2026-12-10T06:36:30.942037578Z 2026-12-10 06:36:30,941 - __main__ - ERROR - Evidence Engine reconciliation failed after bounded attempts; last_error_class=ResourceExhausted outcome=local_fallback
+2026-12-10T06:36:30.94209897Z 2026-12-10 06:36:30,941 - __main__ - INFO - batch_event=IDENTITY_RECONCILIATION_COMPLETED outcome=local_fallback
+2026-12-10T06:36:34.286710547Z 2026-12-10 06:36:34,286 - __main__ - INFO - ✅ Movie Fallback: 'Tere Naal Love Ho Gaya' | Year: 2012 | Lang: Hindi | Extra:  | Cat: Movies
+2026-12-10T06:36:34.286772328Z 2026-12-10 06:36:34,286 - __main__ - INFO - ✅ Movie Fallback: 'Tere Naal Love Ho Gaya' | Year: 2012 | Lang: Hindi | Extra:  | Cat: Movies
+2026-12-10T06:36:35.954749091Z 2026-12-10 06:36:35,954 - __main__ - INFO - ✅ Movie Fallback: 'Tere Naal Love Ho Gaya' | Year: 2012 | Lang: Hindi | Extra:  | Cat: Movies
+2026-12-10T06:36:35.954837282Z 2026-12-10 06:36:35,954 - __main__ - INFO - ✅ Movie Fallback: 'Tere Naal Love Ho Gaya' | Year: 2012 | Lang: Hindi | Extra:  | Cat: Movies
+2026-12-10T06:36:37.625411284Z 2026-12-10 06:36:37,625 - __main__ - INFO - ✅ Movie Fallback: 'Tere Naal Love Ho Gaya' | Year: 2012 | Lang: Hindi | Extra:  | Cat: Movies
+2026-12-10T06:36:37.625552786Z 2026-12-10 06:36:37,625 - __main__ - INFO - ✅ Movie Fallback: 'Tere Naal Love Ho Gaya' | Year: 2012 | Lang: Hindi | Extra:  | Cat: Movies
+2026-12-10T06:36:39.295160839Z 2026-12-10 06:36:39,294 - __main__ - INFO - ✅ Movie Fallback: 'Tere Naal Love Ho Gaya' | Year: 2012 | Lang: Hindi | Extra:  | Cat: Movies
+2026-12-10T06:36:39.295445835Z 2026-12-10 06:36:39,295 - __main__ - INFO - ✅ Movie Fallback: 'Tere Naal Love Ho Gaya' | Year: 2012 | Lang: Hindi | Extra:  | Cat: Movies
+2026-12-10T06:36:42.005923799Z 2026-12-10 06:36:42,005 - __main__ - INFO - ✅ ChannelIngest finished group=normal:terenaallovehogaya::2012 processed=4 failed=0 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:36:45.563090433Z 2026-12-10 06:36:45,562 - __main__ - INFO - ⚙️ ChannelIngest claimed group=normal:patalghar::2003 items=4 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:36:46.188520023Z 2026-12-10 06:36:46,188 - __main__ - INFO - ✅ Movie Fallback: 'Patalghar' | Year: 2003 | Lang:  | Extra:  | Cat: Movies
+2026-12-10T06:36:46.188547784Z 2026-12-10 06:36:46,188 - __main__ - INFO - ✅ Movie Fallback: 'Patalghar' | Year: 2003 | Lang:  | Extra:  | Cat: Movies
+2026-12-10T06:36:46.188793678Z 2026-12-10 06:36:46,188 - __main__ - INFO - Evidence: forward_title='', caption_title='Patalghar', filename_title='Patalghar'
+2026-12-10T06:36:52.903592296Z 2026-12-10 06:36:52,903 - __main__ - INFO - ✅ Evidence reconciliation success. Final identity: 'Patalghar' (2003)
+2026-12-10T06:36:52.903633346Z 2026-12-10 06:36:52,903 - __main__ - INFO - batch_event=IDENTITY_RECONCILIATION_COMPLETED duration_ms=6714 outcome=provider
+2026-12-10T06:36:54.110510296Z 2026-12-10 06:36:54,110 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=359 active=2 max=16
+2026-12-10T06:36:56.257193602Z 2026-12-10 06:36:56,256 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=144 active=2 max=16
+2026-12-10T06:36:56.25764147Z 2026-12-10 06:36:56,257 - __main__ - INFO - ✅ Movie Fallback: 'Patalghar' | Year: 2003 | Lang:  | Extra:  | Cat: Movies
+2026-12-10T06:36:56.257773633Z 2026-12-10 06:36:56,257 - __main__ - INFO - ✅ Movie Fallback: 'Patalghar' | Year: 2003 | Lang:  | Extra:  | Cat: Movies
+2026-12-10T06:36:57.089513432Z 2026-12-10 06:36:57,089 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=150 active=2 max=16
+2026-12-10T06:36:57.870351051Z 2026-12-10 06:36:57,870 - __main__ - INFO - ✅ Movie Fallback: 'Patalghar' | Year: 2003 | Lang:  | Extra:  | Cat: Movies
+2026-12-10T06:36:57.870439292Z 2026-12-10 06:36:57,870 - __main__ - INFO - ✅ Movie Fallback: 'Patalghar' | Year: 2003 | Lang:  | Extra:  | Cat: Movies
+2026-12-10T06:36:59.48033278Z 2026-12-10 06:36:59,480 - __main__ - INFO - ✅ Movie Fallback: 'Patalghar' | Year: 2003 | Lang:  | Extra:  | Cat: Movies
+2026-12-10T06:36:59.480446912Z 2026-12-10 06:36:59,480 - __main__ - INFO - ✅ Movie Fallback: 'Patalghar' | Year: 2003 | Lang:  | Extra:  | Cat: Movies
+2026-12-10T06:37:01.092122592Z 2026-12-10 06:37:01,091 - __main__ - INFO - ✅ Movie Fallback: 'Patalghar' | Year: 2003 | Lang:  | Extra:  | Cat: Movies
+2026-12-10T06:37:01.092177633Z 2026-12-10 06:37:01,092 - __main__ - INFO - ✅ Movie Fallback: 'Patalghar' | Year: 2003 | Lang:  | Extra:  | Cat: Movies
+2026-12-10T06:37:03.729474907Z 2026-12-10 06:37:03,729 - __main__ - INFO - ✅ ChannelIngest finished group=normal:patalghar::2003 processed=4 failed=0 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:37:07.151675957Z 2026-12-10 06:37:07,151 - __main__ - INFO - ⚙️ ChannelIngest claimed group=normal:citizenofakind::2024 items=3 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:37:07.755857946Z 2026-12-10 06:37:07,755 - __main__ - INFO - ✅ Movie Fallback: 'Citizen of a Kind' | Year: 2024 | Lang: Hindi, Korean | Extra:  | Cat: Movies
+2026-12-10T06:37:07.755956618Z 2026-12-10 06:37:07,755 - __main__ - INFO - ✅ Movie Fallback: 'Citizen of a Kind' | Year: 2024 | Lang: Hindi, Korean | Extra:  | Cat: Movies
+2026-12-10T06:37:07.75604965Z 2026-12-10 06:37:07,755 - __main__ - INFO - Evidence: forward_title='', caption_title='Citizen of a Kind', filename_title='Citizen of a Kind'
+2026-12-10T06:37:07.850548251Z 2026-12-10 06:37:07,850 - __main__ - WARNING - Evidence Gemini attempt 1 quota exhausted; trying next configured key
+2026-12-10T06:37:10.032583233Z 2026-12-10 06:37:10,032 - __main__ - WARNING - Evidence Gemini attempt 2 failed with ServiceUnavailable
+2026-12-10T06:37:10.920066582Z 2026-12-10 06:37:10,919 - __main__ - WARNING - Evidence Gemini attempt 3 quota exhausted; trying next configured key
+2026-12-10T06:37:11.171160156Z 2026-12-10 06:37:11,170 - __main__ - ERROR - Evidence Engine reconciliation failed after bounded attempts; last_error_class=ResourceExhausted outcome=local_fallback
+2026-12-10T06:37:11.171182636Z 2026-12-10 06:37:11,171 - __main__ - INFO - batch_event=IDENTITY_RECONCILIATION_COMPLETED outcome=local_fallback
+2026-12-10T06:37:13.922198384Z 2026-12-10 06:37:13,921 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=218 active=2 max=16
+2026-12-10T06:37:13.922729084Z 2026-12-10 06:37:13,922 - __main__ - INFO - ✅ Movie Fallback: 'Citizen of a Kind' | Year: 2024 | Lang: Hindi, Korean | Extra:  | Cat: Movies
+2026-12-10T06:37:13.922890387Z 2026-12-10 06:37:13,922 - __main__ - INFO - ✅ Movie Fallback: 'Citizen of a Kind' | Year: 2024 | Lang: Hindi, Korean | Extra:  | Cat: Movies
+2026-12-10T06:37:15.499782272Z 2026-12-10 06:37:15,499 - __main__ - INFO - ✅ Movie Fallback: 'Citizen of a Kind' | Year: 2024 | Lang: Hindi, Korean | Extra:  | Cat: Movies
+2026-12-10T06:37:15.499821583Z 2026-12-10 06:37:15,499 - __main__ - INFO - ✅ Movie Fallback: 'Citizen of a Kind' | Year: 2024 | Lang: Hindi, Korean | Extra:  | Cat: Movies
+2026-12-10T06:37:17.075748179Z 2026-12-10 06:37:17,075 - __main__ - INFO - ✅ Movie Fallback: 'Citizen of a Kind' | Year: 2024 | Lang: Hindi | Extra:  | Cat: Movies
+2026-12-10T06:37:17.07579091Z 2026-12-10 06:37:17,075 - __main__ - INFO - ✅ Movie Fallback: 'Citizen of a Kind' | Year: 2024 | Lang: Hindi | Extra:  | Cat: Movies
+2026-12-10T06:37:19.670612723Z 2026-12-10 06:37:19,670 - __main__ - INFO - ✅ ChannelIngest finished group=normal:citizenofakind::2024 processed=3 failed=0 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:37:23.03431668Z 2026-12-10 06:37:23,034 - __main__ - INFO - ⚙️ ChannelIngest claimed group=normal:manjhithemountainman::2015 items=4 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:37:23.626069574Z 2026-12-10 06:37:23,625 - __main__ - INFO - ✅ Movie Fallback: 'Manjhi The Mountain Man' | Year: 2015 | Lang: Hindi | Extra:  | Cat: Movies
+2026-12-10T06:37:23.626243758Z 2026-12-10 06:37:23,626 - __main__ - INFO - ✅ Movie Fallback: 'Manjhi The Mountain Man' | Year: 2015 | Lang: Hindi | Extra:  | Cat: Movies
+2026-12-10T06:37:23.626539243Z 2026-12-10 06:37:23,626 - __main__ - INFO - Evidence: forward_title='', caption_title='Manjhi The Mountain Man', filename_title='Manjhi The Mountain Man'
+2026-12-10T06:37:27.64868262Z 2026-12-10 06:37:27,648 - __main__ - WARNING - Replaced filename-metadata title with clean title: 'Manjhi - The Mountain Man' -> 'Manjhi The Mountain Man'
+2026-12-10T06:37:27.648713701Z 2026-12-10 06:37:27,648 - __main__ - INFO - ✅ Evidence reconciliation success. Final identity: 'Manjhi The Mountain Man' (2015)
+2026-12-10T06:37:27.648746821Z 2026-12-10 06:37:27,648 - __main__ - INFO - batch_event=IDENTITY_RECONCILIATION_COMPLETED duration_ms=4022 outcome=provider
+2026-12-10T06:37:28.495081745Z 2026-12-10 06:37:28,494 - __main__ - INFO - metadata_search_started query_length=23 year=2015 category_hint=Movies
+2026-12-10T06:37:29.212551439Z 2026-12-10 06:37:29,212 - __main__ - INFO - ✅ OMDb Success: 'Manjhi: The Mountain Man' (2015) [Bollywood]
+2026-12-10T06:37:33.579451596Z 2026-12-10 06:37:33,579 - __main__ - INFO - ✅ Movie Fallback: 'Manjhi The Mountain Man' | Year: 2015 | Lang: Hindi | Extra:  | Cat: Movies
+2026-12-10T06:37:33.579563378Z 2026-12-10 06:37:33,579 - __main__ - INFO - ✅ Movie Fallback: 'Manjhi The Mountain Man' | Year: 2015 | Lang: Hindi | Extra:  | Cat: Movies
+2026-12-10T06:37:34.571892855Z 2026-12-10 06:37:34,571 - __main__ - WARNING - ⚠️ ChannelIngest item processing failed id=44 (normal:manjhithemountainman::2015) stage=queued (ValueError): ValueError: Telegram file is already attached to a different movie
+2026-12-10T06:37:35.163619959Z 2026-12-10 06:37:35,163 - __main__ - INFO - ✅ Movie Fallback: 'Manjhi The Mountain Man' | Year: 2015 | Lang: Hindi | Extra:  | Cat: Movies
+2026-12-10T06:37:35.163695511Z 2026-12-10 06:37:35,163 - __main__ - INFO - ✅ Movie Fallback: 'Manjhi The Mountain Man' | Year: 2015 | Lang: Hindi | Extra:  | Cat: Movies
+2026-12-10T06:37:36.742675884Z 2026-12-10 06:37:36,742 - __main__ - INFO - ✅ Movie Fallback: 'Manjhi The Mountain Man' | Year: 2015 | Lang: Hindi | Extra:  | Cat: Movies
+2026-12-10T06:37:36.742765866Z 2026-12-10 06:37:36,742 - __main__ - INFO - ✅ Movie Fallback: 'Manjhi The Mountain Man' | Year: 2015 | Lang: Hindi | Extra:  | Cat: Movies
+2026-12-10T06:37:38.320066829Z 2026-12-10 06:37:38,319 - __main__ - INFO - ✅ Movie Fallback: 'Manjhi The Mountain Man' | Year: 2015 | Lang: Hindi | Extra:  | Cat: Movies
+2026-12-10T06:37:38.320114139Z 2026-12-10 06:37:38,320 - __main__ - INFO - ✅ Movie Fallback: 'Manjhi The Mountain Man' | Year: 2015 | Lang: Hindi | Extra:  | Cat: Movies
+2026-12-10T06:37:40.882700065Z 2026-12-10 06:37:40,882 - __main__ - INFO - ✅ ChannelIngest finished group=normal:manjhithemountainman::2015 processed=3 failed=1 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:37:44.233308934Z 2026-12-10 06:37:44,233 - __main__ - INFO - ⚙️ ChannelIngest claimed group=normal:jigra::2024 items=1 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:37:44.826168259Z 2026-12-10 06:37:44,825 - __main__ - INFO - ✅ Movie Fallback: 'Jigra' | Year: 2024 | Lang: Hindi | Extra:  | Cat: Movies
+2026-12-10T06:37:44.826359503Z 2026-12-10 06:37:44,826 - __main__ - INFO - ✅ Movie Fallback: 'Jigra' | Year: 2024 | Lang: Hindi | Extra:  | Cat: Movies
+2026-12-10T06:37:44.826534316Z 2026-12-10 06:37:44,826 - __main__ - INFO - Evidence: forward_title='', caption_title='Jigra', filename_title='Jigra'
+2026-12-10T06:37:47.677805065Z 2026-12-10 06:37:47,677 - __main__ - WARNING - Evidence Gemini attempt 1 failed with ServiceUnavailable
+2026-12-10T06:37:48.220228559Z 2026-12-10 06:37:48,220 - __main__ - WARNING - Evidence Gemini attempt 2 quota exhausted; trying next configured key
+2026-12-10T06:37:49.087765932Z 2026-12-10 06:37:49,087 - __main__ - WARNING - Evidence Gemini attempt 3 quota exhausted; trying next configured key
+2026-12-10T06:37:49.248750017Z 2026-12-10 06:37:49,248 - __main__ - ERROR - Evidence Engine reconciliation failed after bounded attempts; last_error_class=ResourceExhausted outcome=local_fallback
+2026-12-10T06:37:49.248803138Z 2026-12-10 06:37:49,248 - __main__ - INFO - batch_event=IDENTITY_RECONCILIATION_COMPLETED outcome=local_fallback
+2026-12-10T06:37:50.637414154Z 2026-12-10 06:37:50,637 - __main__ - INFO - ✅ Movie Fallback: 'Jigra' | Year: 2024 | Lang: Hindi | Extra:  | Cat: Movies
+2026-12-10T06:37:50.637548646Z 2026-12-10 06:37:50,637 - __main__ - INFO - ✅ Movie Fallback: 'Jigra' | Year: 2024 | Lang: Hindi | Extra:  | Cat: Movies
+2026-12-10T06:37:53.201334895Z 2026-12-10 06:37:53,201 - __main__ - INFO - ✅ ChannelIngest finished group=normal:jigra::2024 processed=1 failed=0 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:37:56.553657936Z 2026-12-10 06:37:56,553 - __main__ - INFO - ⚙️ ChannelIngest claimed group=normal:euphoria::2022 items=3 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:37:57.145133125Z 2026-12-10 06:37:57,144 - __main__ - INFO - ✅ Web Series Fallback: 'Euphoria' | Year: 2022 | Lang:  | Extra: S02 E01-04 COMBINED | Cat: Web Series
+2026-12-10T06:37:57.145334469Z 2026-12-10 06:37:57,145 - __main__ - INFO - ✅ Web Series Fallback: 'Euphoria' | Year: 2022 | Lang:  | Extra: S02 E01-04 COMBINED | Cat: Web Series
+2026-12-10T06:37:57.145588804Z 2026-12-10 06:37:57,145 - __main__ - INFO - Evidence: forward_title='', caption_title='Euphoria', filename_title='Euphoria'
+2026-12-10T06:38:01.166032599Z 2026-12-10 06:38:01,165 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=185 active=2 max=16
+2026-12-10T06:38:01.519176516Z 2026-12-10 06:38:01,518 - __main__ - WARNING - TMDb metadata refresh unavailable for catalogue item 6000 (HTTPError)
+2026-12-10T06:38:01.688322694Z 2026-12-10 06:38:01,688 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=163 active=2 max=16
+2026-12-10T06:38:06.528095024Z 2026-12-10 06:38:06,527 - __main__ - WARNING - Evidence Gemini attempt 1 failed with DeadlineExceeded
+2026-12-10T06:38:07.015640784Z 2026-12-10 06:38:07,015 - __main__ - WARNING - Evidence Gemini attempt 2 quota exhausted; trying next configured key
+2026-12-10T06:38:11.67333579Z 2026-12-10 06:38:11,673 - telegram.ext.Updater - ERROR - Error while getting Updates: httpx.ReadError: 
+2026-12-10T06:38:11.684165835Z 2026-12-10 06:38:11,673 - telegram.ext.Updater - ERROR - Exception happened while polling for updates.
+2026-12-10T06:38:11.684191715Z Traceback (most recent call last):
+2026-12-10T06:38:11.684214076Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/httpx/_transports/default.py", line 66, in map_httpcore_exceptions
+2026-12-10T06:38:11.684223566Z     yield
+2026-12-10T06:38:11.684229936Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/httpx/_transports/default.py", line 366, in handle_async_request
+2026-12-10T06:38:11.684236706Z     resp = await self._pool.handle_async_request(req)
+2026-12-10T06:38:11.684242566Z            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:38:11.684246416Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/httpcore/_async/connection_pool.py", line 256, in handle_async_request
+2026-12-10T06:38:11.684253367Z     raise exc from None
+2026-12-10T06:38:11.684259396Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/httpcore/_async/connection_pool.py", line 236, in handle_async_request
+2026-12-10T06:38:11.684265537Z     response = await connection.handle_async_request(
+2026-12-10T06:38:11.684271417Z                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:38:11.684297617Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/httpcore/_async/connection.py", line 103, in handle_async_request
+2026-12-10T06:38:11.684312637Z     return await self._connection.handle_async_request(request)
+2026-12-10T06:38:11.684316478Z            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:38:11.684321598Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/httpcore/_async/http11.py", line 136, in handle_async_request
+2026-12-10T06:38:11.684325178Z     raise exc
+2026-12-10T06:38:11.684329218Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/httpcore/_async/http11.py", line 106, in handle_async_request
+2026-12-10T06:38:11.684332628Z     ) = await self._receive_response_headers(**kwargs)
+2026-12-10T06:38:11.684336918Z         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:38:11.684340808Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/httpcore/_async/http11.py", line 177, in _receive_response_headers
+2026-12-10T06:38:11.684344488Z     event = await self._receive_event(timeout=timeout)
+2026-12-10T06:38:11.684347928Z             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:38:11.684351568Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/httpcore/_async/http11.py", line 217, in _receive_event
+2026-12-10T06:38:11.684355198Z     data = await self._network_stream.read(
+2026-12-10T06:38:11.684359049Z            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:38:11.684362569Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/httpcore/_backends/anyio.py", line 32, in read
+2026-12-10T06:38:11.684414019Z     with map_exceptions(exc_map):
+2026-12-10T06:38:11.684419079Z          ^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:38:11.68442271Z   File "/opt/render/project/python/Python-3.12.10/lib/python3.12/contextlib.py", line 158, in __exit__
+2026-12-10T06:38:11.68442576Z     self.gen.throw(value)
+2026-12-10T06:38:11.68442848Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/httpcore/_exceptions.py", line 14, in map_exceptions
+2026-12-10T06:38:11.68443122Z     raise to_exc(exc) from exc
+2026-12-10T06:38:11.68443402Z httpcore.ReadError
+2026-12-10T06:38:11.68443699Z 
+2026-12-10T06:38:11.68444369Z The above exception was the direct cause of the following exception:
+2026-12-10T06:38:11.68444644Z 
+2026-12-10T06:38:11.68444966Z Traceback (most recent call last):
+2026-12-10T06:38:11.68445295Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/request/_httpxrequest.py", line 268, in do_request
+2026-12-10T06:38:11.68445603Z     res = await self._client.request(
+2026-12-10T06:38:11.684459Z           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:38:11.68446241Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/httpx/_client.py", line 1530, in request
+2026-12-10T06:38:11.684466Z     return await self.send(request, auth=auth, follow_redirects=follow_redirects)
+2026-12-10T06:38:11.68446892Z            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:38:11.684471991Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/httpx/_client.py", line 1617, in send
+2026-12-10T06:38:11.684474911Z     response = await self._send_handling_auth(
+2026-12-10T06:38:11.684477521Z                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:38:11.684480531Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/httpx/_client.py", line 1645, in _send_handling_auth
+2026-12-10T06:38:11.684483181Z     response = await self._send_handling_redirects(
+2026-12-10T06:38:11.684486391Z                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:38:11.684496621Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/httpx/_client.py", line 1682, in _send_handling_redirects
+2026-12-10T06:38:11.684500551Z     response = await self._send_single_request(request)
+2026-12-10T06:38:11.684503381Z                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:38:11.684506291Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/httpx/_client.py", line 1719, in _send_single_request
+2026-12-10T06:38:11.684509441Z     response = await transport.handle_async_request(request)
+2026-12-10T06:38:11.684512311Z                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:38:11.684533852Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/httpx/_transports/default.py", line 365, in handle_async_request
+2026-12-10T06:38:11.684537772Z     with map_httpcore_exceptions():
+2026-12-10T06:38:11.684540452Z          ^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:38:11.684543202Z   File "/opt/render/project/python/Python-3.12.10/lib/python3.12/contextlib.py", line 158, in __exit__
+2026-12-10T06:38:11.684545742Z     self.gen.throw(value)
+2026-12-10T06:38:11.684548472Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/httpx/_transports/default.py", line 83, in map_httpcore_exceptions
+2026-12-10T06:38:11.684551472Z     raise mapped_exc(message) from exc
+2026-12-10T06:38:11.684554362Z httpx.ReadError
+2026-12-10T06:38:11.684557232Z 
+2026-12-10T06:38:11.684560672Z The above exception was the direct cause of the following exception:
+2026-12-10T06:38:11.684562872Z 
+2026-12-10T06:38:11.684564902Z Traceback (most recent call last):
+2026-12-10T06:38:11.684566872Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/ext/_updater.py", line 688, in _network_loop_retry
+2026-12-10T06:38:11.684569442Z     if not await action_cb():
+2026-12-10T06:38:11.684572642Z            ^^^^^^^^^^^^^^^^^
+2026-12-10T06:38:11.684575842Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/ext/_updater.py", line 384, in polling_action_cb
+2026-12-10T06:38:11.684578673Z     raise exc
+2026-12-10T06:38:11.684581563Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/ext/_updater.py", line 373, in polling_action_cb
+2026-12-10T06:38:11.684584653Z     updates = await self.bot.get_updates(
+2026-12-10T06:38:11.684587653Z               ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:38:11.684590633Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/ext/_extbot.py", line 558, in get_updates
+2026-12-10T06:38:11.684593823Z     updates = await super().get_updates(
+2026-12-10T06:38:11.684596333Z               ^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:38:11.684599323Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/_bot.py", line 525, in decorator
+2026-12-10T06:38:11.684605693Z     result = await func(self, *args, **kwargs)  # skipcq: PYL-E1102
+2026-12-10T06:38:11.684608213Z              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:38:11.684610973Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/_bot.py", line 3584, in get_updates
+2026-12-10T06:38:11.684613613Z     await self._post(
+2026-12-10T06:38:11.684616203Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/_bot.py", line 613, in _post
+2026-12-10T06:38:11.684618583Z     return await self._do_post(
+2026-12-10T06:38:11.684621113Z            ^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:38:11.684623763Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/ext/_extbot.py", line 340, in _do_post
+2026-12-10T06:38:11.684626143Z     return await super()._do_post(
+2026-12-10T06:38:11.684638694Z            ^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:38:11.684641634Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/_bot.py", line 641, in _do_post
+2026-12-10T06:38:11.684644294Z     return await request.post(
+2026-12-10T06:38:11.684646884Z            ^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:38:11.684649634Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/request/_baserequest.py", line 200, in post
+2026-12-10T06:38:11.684652414Z     result = await self._request_wrapper(
+2026-12-10T06:38:11.684654774Z              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:38:11.684657934Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/request/_baserequest.py", line 340, in _request_wrapper
+2026-12-10T06:38:11.684660884Z     raise exc
+2026-12-10T06:38:11.684663814Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/request/_baserequest.py", line 330, in _request_wrapper
+2026-12-10T06:38:11.684666604Z     code, payload = await self.do_request(
+2026-12-10T06:38:11.684669154Z                     ^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:38:11.684671994Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/request/_httpxrequest.py", line 292, in do_request
+2026-12-10T06:38:11.684674784Z     raise NetworkError(f"httpx.{err.__class__.__name__}: {err}") from err
+2026-12-10T06:38:11.684677335Z telegram.error.NetworkError: httpx.ReadError: 
+2026-12-10T06:38:16.521535589Z 2026-12-10 06:38:16,521 - __main__ - WARNING - Evidence Gemini attempt 3 failed with DeadlineExceeded
+2026-12-10T06:38:16.6472854Z 2026-12-10 06:38:16,647 - __main__ - ERROR - Evidence Engine reconciliation failed after bounded attempts; last_error_class=DeadlineExceeded outcome=local_fallback
+2026-12-10T06:38:16.64732017Z 2026-12-10 06:38:16,647 - __main__ - INFO - batch_event=IDENTITY_RECONCILIATION_COMPLETED outcome=local_fallback
+2026-12-10T06:38:17.44417072Z 2026-12-10 06:38:17,443 - __main__ - INFO - metadata_search_started query_length=8 year=2022 category_hint=Web Series
+2026-12-10T06:38:17.640139754Z 2026-12-10 06:38:17,639 - __main__ - INFO - OMDb metadata miss; trying TMDb smart search
+2026-12-10T06:38:17.805777817Z 2026-12-10 06:38:17,805 - __main__ - WARNING - ⚠️ ChannelIngest metadata lookup failed for normal:euphoria::2022 (AmbiguousMovieIdentity): AmbiguousMovieIdentity: No unique provider match. File retained for identity review; use /batchstatus and /batchresolve.
+2026-12-10T06:38:20.568620716Z 2026-12-10 06:38:20,568 - __main__ - INFO - ✅ ChannelIngest finished group=normal:euphoria::2022 processed=0 failed=3 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:38:23.921867724Z 2026-12-10 06:38:23,921 - __main__ - INFO - ⚙️ ChannelIngest claimed group=normal:campusdiaries::2022 items=4 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:38:24.514663588Z 2026-12-10 06:38:24,514 - __main__ - INFO - ✅ Movie Fallback: 'Campus Diaries' | Year: 2022 | Lang: Hindi | Extra:  | Cat: Movies
+2026-12-10T06:38:24.514787411Z 2026-12-10 06:38:24,514 - __main__ - INFO - ✅ Movie Fallback: 'Campus Diaries' | Year: 2022 | Lang: Hindi | Extra:  | Cat: Movies
+2026-12-10T06:38:24.514999134Z 2026-12-10 06:38:24,514 - __main__ - INFO - Evidence: forward_title='', caption_title='Campus Diaries', filename_title='Campus Diaries'
+2026-12-10T06:38:33.1285744Z 2026-12-10 06:38:33,126 - __main__ - INFO - ✅ Evidence reconciliation success. Final identity: 'Campus Diaries' (2022)
+2026-12-10T06:38:33.12860371Z 2026-12-10 06:38:33,126 - __main__ - INFO - batch_event=IDENTITY_RECONCILIATION_COMPLETED duration_ms=8611 outcome=provider
+2026-12-10T06:38:33.969027822Z 2026-12-10 06:38:33,968 - __main__ - INFO - metadata_search_started query_length=14 year=2022 category_hint=Movies
+2026-12-10T06:38:34.147333253Z 2026-12-10 06:38:34,146 - __main__ - INFO - OMDb metadata miss; trying TMDb smart search
+2026-12-10T06:38:34.302405276Z 2026-12-10 06:38:34,302 - __main__ - WARNING - ⚠️ ChannelIngest metadata lookup failed for normal:campusdiaries::2022 (AmbiguousMovieIdentity): AmbiguousMovieIdentity: No unique provider match. File retained for identity review; use /batchstatus and /batchresolve.
+2026-12-10T06:38:34.599555058Z 2026-12-10 06:38:34,599 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=242 active=2 max=16
+2026-12-10T06:38:37.843972965Z 2026-12-10 06:38:37,843 - __main__ - INFO - ✅ ChannelIngest finished group=normal:campusdiaries::2022 processed=0 failed=4 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:38:38.17266636Z 2026-12-10 06:38:38,172 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=173 active=2 max=16
+2026-12-10T06:38:41.386628553Z 2026-12-10 06:38:41,386 - __main__ - INFO - ⚙️ ChannelIngest claimed group=normal:justice::2024 items=5 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:38:42.011787097Z 2026-12-10 06:38:42,011 - __main__ - INFO - ✅ Movie Fallback: 'Justice' | Year: 2024 | Lang:  | Extra:  | Cat: Movies
+2026-12-10T06:38:42.011987291Z 2026-12-10 06:38:42,011 - __main__ - INFO - ✅ Movie Fallback: 'Justice' | Year: 2024 | Lang:  | Extra:  | Cat: Movies
+2026-12-10T06:38:42.012218875Z 2026-12-10 06:38:42,012 - __main__ - INFO - Evidence: forward_title='', caption_title='Justice', filename_title='Justice'
+2026-12-10T06:38:42.090792607Z 2026-12-10 06:38:42,090 - __main__ - WARNING - Evidence Gemini attempt 1 quota exhausted; trying next configured key
+2026-12-10T06:38:42.567068304Z 2026-12-10 06:38:42,566 - __main__ - WARNING - Evidence Gemini attempt 2 quota exhausted; trying next configured key
+2026-12-10T06:38:43.450075249Z 2026-12-10 06:38:43,449 - __main__ - WARNING - Evidence Gemini attempt 3 quota exhausted; trying next configured key
+2026-12-10T06:38:43.63742248Z 2026-12-10 06:38:43,637 - __main__ - ERROR - Evidence Engine reconciliation failed after bounded attempts; last_error_class=ResourceExhausted outcome=local_fallback
+2026-12-10T06:38:43.637459781Z 2026-12-10 06:38:43,637 - __main__ - INFO - batch_event=IDENTITY_RECONCILIATION_COMPLETED outcome=local_fallback
+2026-12-10T06:38:44.43373773Z 2026-12-10 06:38:44,433 - __main__ - INFO - metadata_search_started query_length=7 year=2024 category_hint=Movies
+2026-12-10T06:38:44.649742482Z 2026-12-10 06:38:44,649 - __main__ - INFO - OMDb metadata miss; trying TMDb smart search
+2026-12-10T06:38:44.911354783Z 2026-12-10 06:38:44,911 - __main__ - WARNING - ⚠️ ChannelIngest metadata lookup failed for normal:justice::2024 (AmbiguousMovieIdentity): AmbiguousMovieIdentity: No unique provider match. File retained for identity review; use /batchstatus and /batchresolve.
+2026-12-10T06:38:48.85339283Z 2026-12-10 06:38:48,848 - __main__ - INFO - ✅ ChannelIngest finished group=normal:justice::2024 processed=0 failed=5 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:38:52.199243968Z 2026-12-10 06:38:52,198 - __main__ - INFO - ⚙️ ChannelIngest claimed group=normal:relay::2024 items=5 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:38:52.790172887Z 2026-12-10 06:38:52,789 - __main__ - INFO - ✅ Movie Fallback: 'Relay' | Year: 2024 | Lang: English, Hindi | Extra:  | Cat: Movies
+2026-12-10T06:38:52.790229368Z 2026-12-10 06:38:52,790 - __main__ - INFO - ✅ Movie Fallback: 'Relay' | Year: 2024 | Lang: English, Hindi | Extra:  | Cat: Movies
+2026-12-10T06:38:52.790425212Z 2026-12-10 06:38:52,790 - __main__ - INFO - Evidence: forward_title='', caption_title='Relay', filename_title='Relay'
+2026-12-10T06:38:52.854318156Z 2026-12-10 06:38:52,854 - __main__ - WARNING - Evidence Gemini attempt 1 quota exhausted; trying next configured key
+2026-12-10T06:38:53.325635841Z 2026-12-10 06:38:53,325 - __main__ - WARNING - Evidence Gemini attempt 2 quota exhausted; trying next configured key
+2026-12-10T06:39:03.570991773Z 2026-12-10 06:39:03,570 - __main__ - WARNING - Evidence Gemini attempt 3 failed with DeadlineExceeded
+2026-12-10T06:39:03.749364085Z 2026-12-10 06:39:03,749 - __main__ - ERROR - Evidence Engine reconciliation failed after bounded attempts; last_error_class=DeadlineExceeded outcome=local_fallback
+2026-12-10T06:39:03.749381695Z 2026-12-10 06:39:03,749 - __main__ - INFO - batch_event=IDENTITY_RECONCILIATION_COMPLETED outcome=local_fallback
+2026-12-10T06:39:04.545304818Z 2026-12-10 06:39:04,545 - __main__ - INFO - metadata_search_started query_length=5 year=2024 category_hint=Movies
+2026-12-10T06:39:04.799976389Z 2026-12-10 06:39:04,799 - __main__ - INFO - OMDb metadata miss; trying TMDb smart search
+2026-12-10T06:39:05.099916762Z 2026-12-10 06:39:05,099 - __main__ - WARNING - ⚠️ ChannelIngest metadata lookup failed for normal:relay::2024 (AmbiguousMovieIdentity): AmbiguousMovieIdentity: No unique provider match. File retained for identity review; use /batchstatus and /batchresolve.
+2026-12-10T06:39:09.036804721Z 2026-12-10 06:39:09,036 - __main__ - INFO - ✅ ChannelIngest finished group=normal:relay::2024 processed=0 failed=5 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:39:12.379857016Z 2026-12-10 06:39:12,379 - __main__ - INFO - ⚙️ ChannelIngest claimed group=normal:escaperoomtournamentofchampions::2022 items=3 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:39:12.970415738Z 2026-12-10 06:39:12,970 - __main__ - INFO - ✅ Movie Fallback: 'Escape Room: Tournament of Champions' | Year: 2022 | Lang: Hindi, Dual Audio | Extra:  | Cat: Movies
+2026-12-10T06:39:12.970596791Z 2026-12-10 06:39:12,970 - __main__ - INFO - ✅ Movie Fallback: 'Escape Room: Tournament of Champions' | Year: 2022 | Lang: Hindi, Dual Audio | Extra:  | Cat: Movies
+2026-12-10T06:39:12.970848836Z 2026-12-10 06:39:12,970 - __main__ - INFO - Evidence: forward_title='', caption_title='Escape Room: Tournament of Champions', filename_title='Escape Room: Tournament of Champions'
+2026-12-10T06:39:13.044748029Z 2026-12-10 06:39:13,044 - __main__ - WARNING - Evidence Gemini attempt 1 quota exhausted; trying next configured key
+2026-12-10T06:39:13.512405464Z 2026-12-10 06:39:13,512 - __main__ - WARNING - Evidence Gemini attempt 2 quota exhausted; trying next configured key
+2026-12-10T06:39:14.385788906Z 2026-12-10 06:39:14,385 - __main__ - WARNING - Evidence Gemini attempt 3 quota exhausted; trying next configured key
+2026-12-10T06:39:14.54301318Z 2026-12-10 06:39:14,542 - __main__ - ERROR - Evidence Engine reconciliation failed after bounded attempts; last_error_class=ResourceExhausted outcome=local_fallback
+2026-12-10T06:39:14.543041581Z 2026-12-10 06:39:14,542 - __main__ - INFO - batch_event=IDENTITY_RECONCILIATION_COMPLETED outcome=local_fallback
+2026-12-10T06:39:15.340333589Z 2026-12-10 06:39:15,340 - __main__ - INFO - metadata_search_started query_length=36 year=2022 category_hint=Movies
+2026-12-10T06:39:15.559083653Z 2026-12-10 06:39:15,558 - __main__ - INFO - OMDb metadata miss; trying TMDb smart search
+2026-12-10T06:39:15.803074272Z 2026-12-10 06:39:15,802 - __main__ - WARNING - ⚠️ ChannelIngest metadata lookup failed for normal:escaperoomtournamentofchampions::2022 (AmbiguousMovieIdentity): AmbiguousMovieIdentity: No unique provider match. File retained for identity review; use /batchstatus and /batchresolve.
+2026-12-10T06:39:18.565190796Z 2026-12-10 06:39:18,564 - __main__ - INFO - ✅ ChannelIngest finished group=normal:escaperoomtournamentofchampions::2022 processed=0 failed=3 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:39:19.745322041Z 2026-12-10 06:39:19,745 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=144 active=2 max=16
+2026-12-10T06:39:20.077540244Z 2026-12-10 06:39:20,077 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=331 active=2 max=16
+2026-12-10T06:39:22.244857596Z 2026-12-10 06:39:22,244 - __main__ - INFO - ⚙️ ChannelIngest claimed group=normal:manjhithemountainman::2015 items=1 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:39:24.019175281Z 2026-12-10 06:39:24,018 - __main__ - INFO - ✅ Movie Fallback: 'Manjhi The Mountain Man' | Year: 2015 | Lang: Hindi | Extra:  | Cat: Movies
+2026-12-10T06:39:24.019314294Z 2026-12-10 06:39:24,019 - __main__ - INFO - ✅ Movie Fallback: 'Manjhi The Mountain Man' | Year: 2015 | Lang: Hindi | Extra:  | Cat: Movies
+2026-12-10T06:39:25.002721381Z 2026-12-10 06:39:25,002 - __main__ - WARNING - ⚠️ ChannelIngest item processing failed id=44 (normal:manjhithemountainman::2015) stage=queued (ValueError): ValueError: Telegram file is already attached to a different movie
+2026-12-10T06:39:26.57938723Z 2026-12-10 06:39:26,579 - __main__ - INFO - ✅ ChannelIngest finished group=normal:manjhithemountainman::2015 processed=0 failed=1 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:40:07.111020304Z 2026-12-10 06:40:07,110 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=336 active=2 max=16
+2026-12-10T06:40:07.47208233Z 2026-12-10 06:40:07,471 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=360 active=2 max=16
+2026-12-10T06:40:07.904700895Z 2026-12-10 06:40:07,904 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=234 active=2 max=16
+2026-12-10T06:40:33.321310067Z 2026-12-10 06:40:33,321 - __main__ - INFO - ⚙️ ChannelIngest claimed group=normal:euphoria::2022 items=3 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:40:33.91252291Z 2026-12-10 06:40:33,912 - __main__ - INFO - ✅ Web Series Fallback: 'Euphoria' | Year: 2022 | Lang:  | Extra: S02 E01-04 COMBINED | Cat: Web Series
+2026-12-10T06:40:33.912653063Z 2026-12-10 06:40:33,912 - __main__ - INFO - ✅ Web Series Fallback: 'Euphoria' | Year: 2022 | Lang:  | Extra: S02 E01-04 COMBINED | Cat: Web Series
+2026-12-10T06:40:33.912831086Z 2026-12-10 06:40:33,912 - __main__ - INFO - Evidence: forward_title='', caption_title='Euphoria', filename_title='Euphoria'
+2026-12-10T06:40:33.989745006Z 2026-12-10 06:40:33,989 - __main__ - WARNING - Evidence Gemini attempt 1 quota exhausted; trying next configured key
+2026-12-10T06:40:34.53372137Z 2026-12-10 06:40:34,533 - __main__ - WARNING - Evidence Gemini attempt 2 quota exhausted; trying next configured key
+2026-12-10T06:40:35.415307177Z 2026-12-10 06:40:35,415 - __main__ - WARNING - Evidence Gemini attempt 3 quota exhausted; trying next configured key
+2026-12-10T06:40:35.595088185Z 2026-12-10 06:40:35,594 - __main__ - ERROR - Evidence Engine reconciliation failed after bounded attempts; last_error_class=ResourceExhausted outcome=local_fallback
+2026-12-10T06:40:35.595122766Z 2026-12-10 06:40:35,594 - __main__ - INFO - batch_event=IDENTITY_RECONCILIATION_COMPLETED outcome=local_fallback
+2026-12-10T06:40:36.399966437Z 2026-12-10 06:40:36,399 - __main__ - INFO - metadata_search_started query_length=8 year=2022 category_hint=Web Series
+2026-12-10T06:40:36.65057417Z 2026-12-10 06:40:36,649 - __main__ - INFO - OMDb metadata miss; trying TMDb smart search
+2026-12-10T06:40:36.895008207Z 2026-12-10 06:40:36,894 - __main__ - WARNING - ⚠️ ChannelIngest metadata lookup failed for normal:euphoria::2022 (AmbiguousMovieIdentity): AmbiguousMovieIdentity: No unique provider match. File retained for identity review; use /batchstatus and /batchresolve.
+2026-12-10T06:40:38.682336617Z 2026-12-10 06:40:38,682 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=536 active=2 max=16
+2026-12-10T06:40:40.275456366Z 2026-12-10 06:40:40,275 - __main__ - INFO - ✅ ChannelIngest finished group=normal:euphoria::2022 processed=0 failed=3 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:40:43.663701391Z 2026-12-10 06:40:43,663 - __main__ - INFO - ⚙️ ChannelIngest claimed group=normal:campusdiaries::2022 items=4 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:40:44.260565711Z 2026-12-10 06:40:44,260 - __main__ - INFO - ✅ Movie Fallback: 'Campus Diaries' | Year: 2022 | Lang: Hindi | Extra:  | Cat: Movies
+2026-12-10T06:40:44.260678893Z 2026-12-10 06:40:44,260 - __main__ - INFO - ✅ Movie Fallback: 'Campus Diaries' | Year: 2022 | Lang: Hindi | Extra:  | Cat: Movies
+2026-12-10T06:40:44.260918938Z 2026-12-10 06:40:44,260 - __main__ - INFO - Evidence: forward_title='', caption_title='Campus Diaries', filename_title='Campus Diaries'
+2026-12-10T06:40:53.983895246Z 2026-12-10 06:40:53,983 - __main__ - WARNING - Evidence Gemini attempt 1 failed with DeadlineExceeded
+2026-12-10T06:40:54.492681976Z 2026-12-10 06:40:54,492 - __main__ - WARNING - Evidence Gemini attempt 2 quota exhausted; trying next configured key
+2026-12-10T06:40:56.438546423Z 2026-12-10 06:40:56,438 - __main__ - WARNING - Evidence Gemini attempt 3 failed with ServiceUnavailable
+2026-12-10T06:40:56.595669385Z 2026-12-10 06:40:56,595 - __main__ - ERROR - Evidence Engine reconciliation failed after bounded attempts; last_error_class=ServiceUnavailable outcome=local_fallback
+2026-12-10T06:40:56.595700116Z 2026-12-10 06:40:56,595 - __main__ - INFO - batch_event=IDENTITY_RECONCILIATION_COMPLETED outcome=local_fallback
+2026-12-10T06:40:57.400192989Z 2026-12-10 06:40:57,399 - __main__ - INFO - metadata_search_started query_length=14 year=2022 category_hint=Movies
+2026-12-10T06:40:57.595909188Z 2026-12-10 06:40:57,595 - __main__ - INFO - OMDb metadata miss; trying TMDb smart search
+2026-12-10T06:40:57.799957904Z 2026-12-10 06:40:57,799 - __main__ - WARNING - ⚠️ ChannelIngest metadata lookup failed for normal:campusdiaries::2022 (AmbiguousMovieIdentity): AmbiguousMovieIdentity: No unique provider match. File retained for identity review; use /batchstatus and /batchresolve.
+2026-12-10T06:41:01.415103406Z 2026-12-10 06:41:01,414 - __main__ - INFO - ✅ ChannelIngest finished group=normal:campusdiaries::2022 processed=0 failed=4 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:41:05.036838682Z 2026-12-10 06:41:05,036 - __main__ - INFO - ⚙️ ChannelIngest claimed group=normal:justice::2024 items=5 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:41:05.664431561Z 2026-12-10 06:41:05,664 - __main__ - INFO - ✅ Movie Fallback: 'Justice' | Year: 2024 | Lang:  | Extra:  | Cat: Movies
+2026-12-10T06:41:05.664579484Z 2026-12-10 06:41:05,664 - __main__ - INFO - ✅ Movie Fallback: 'Justice' | Year: 2024 | Lang:  | Extra:  | Cat: Movies
+2026-12-10T06:41:05.664777178Z 2026-12-10 06:41:05,664 - __main__ - INFO - Evidence: forward_title='', caption_title='Justice', filename_title='Justice'
+2026-12-10T06:41:05.745277445Z 2026-12-10 06:41:05,745 - __main__ - WARNING - Evidence Gemini attempt 1 quota exhausted; trying next configured key
+2026-12-10T06:41:06.222239655Z 2026-12-10 06:41:06,221 - __main__ - WARNING - Evidence Gemini attempt 2 quota exhausted; trying next configured key
+2026-12-10T06:41:07.094958735Z 2026-12-10 06:41:07,094 - __main__ - WARNING - Evidence Gemini attempt 3 quota exhausted; trying next configured key
+2026-12-10T06:41:07.344182442Z 2026-12-10 06:41:07,343 - __main__ - ERROR - Evidence Engine reconciliation failed after bounded attempts; last_error_class=ResourceExhausted outcome=local_fallback
+2026-12-10T06:41:07.344257204Z 2026-12-10 06:41:07,344 - __main__ - INFO - batch_event=IDENTITY_RECONCILIATION_COMPLETED outcome=local_fallback
+2026-12-10T06:41:08.207729559Z 2026-12-10 06:41:08,207 - __main__ - INFO - metadata_search_started query_length=7 year=2024 category_hint=Movies
+2026-12-10T06:41:08.439720982Z 2026-12-10 06:41:08,439 - __main__ - INFO - OMDb metadata miss; trying TMDb smart search
+2026-12-10T06:41:08.609152776Z 2026-12-10 06:41:08,608 - __main__ - WARNING - ⚠️ ChannelIngest metadata lookup failed for normal:justice::2024 (AmbiguousMovieIdentity): AmbiguousMovieIdentity: No unique provider match. File retained for identity review; use /batchstatus and /batchresolve.
+2026-12-10T06:41:09.877099025Z 2026-12-10 06:41:09,876 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=224 active=2 max=16
+2026-12-10T06:41:10.478197574Z 2026-12-10 06:41:10,477 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=600 active=1 max=16
+2026-12-10T06:41:13.277322335Z 2026-12-10 06:41:13,277 - __main__ - INFO - ✅ ChannelIngest finished group=normal:justice::2024 processed=0 failed=5 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:41:16.681856976Z 2026-12-10 06:41:16,681 - __main__ - INFO - ⚙️ ChannelIngest claimed group=normal:relay::2024 items=5 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:41:17.278558973Z 2026-12-10 06:41:17,278 - __main__ - INFO - ✅ Movie Fallback: 'Relay' | Year: 2024 | Lang: English, Hindi | Extra:  | Cat: Movies
+2026-12-10T06:41:17.278678666Z 2026-12-10 06:41:17,278 - __main__ - INFO - ✅ Movie Fallback: 'Relay' | Year: 2024 | Lang: English, Hindi | Extra:  | Cat: Movies
+2026-12-10T06:41:17.278887569Z 2026-12-10 06:41:17,278 - __main__ - INFO - Evidence: forward_title='', caption_title='Relay', filename_title='Relay'
+2026-12-10T06:41:17.360184112Z 2026-12-10 06:41:17,359 - __main__ - WARNING - Evidence Gemini attempt 1 quota exhausted; trying next configured key
+2026-12-10T06:41:17.842276869Z 2026-12-10 06:41:17,842 - __main__ - WARNING - Evidence Gemini attempt 2 quota exhausted; trying next configured key
+2026-12-10T06:41:18.723248134Z 2026-12-10 06:41:18,723 - __main__ - WARNING - Evidence Gemini attempt 3 quota exhausted; trying next configured key
+2026-12-10T06:41:18.848922423Z 2026-12-10 06:41:18,848 - __main__ - ERROR - Evidence Engine reconciliation failed after bounded attempts; last_error_class=ResourceExhausted outcome=local_fallback
+2026-12-10T06:41:18.848947003Z 2026-12-10 06:41:18,848 - __main__ - INFO - batch_event=IDENTITY_RECONCILIATION_COMPLETED outcome=local_fallback
+2026-12-10T06:41:19.668141984Z 2026-12-10 06:41:19,667 - __main__ - INFO - metadata_search_started query_length=5 year=2024 category_hint=Movies
+2026-12-10T06:41:19.856124117Z 2026-12-10 06:41:19,853 - __main__ - INFO - OMDb metadata miss; trying TMDb smart search
+2026-12-10T06:41:20.100911101Z 2026-12-10 06:41:20,100 - __main__ - WARNING - ⚠️ ChannelIngest metadata lookup failed for normal:relay::2024 (AmbiguousMovieIdentity): AmbiguousMovieIdentity: No unique provider match. File retained for identity review; use /batchstatus and /batchresolve.
+2026-12-10T06:41:24.086928982Z 2026-12-10 06:41:24,086 - __main__ - INFO - ✅ ChannelIngest finished group=normal:relay::2024 processed=0 failed=5 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:41:27.500976562Z 2026-12-10 06:41:27,500 - __main__ - INFO - ⚙️ ChannelIngest claimed group=normal:escaperoomtournamentofchampions::2022 items=3 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:41:28.098640457Z 2026-12-10 06:41:28,098 - __main__ - INFO - ✅ Movie Fallback: 'Escape Room: Tournament of Champions' | Year: 2022 | Lang: Hindi, Dual Audio | Extra:  | Cat: Movies
+2026-12-10T06:41:28.098761089Z 2026-12-10 06:41:28,098 - __main__ - INFO - ✅ Movie Fallback: 'Escape Room: Tournament of Champions' | Year: 2022 | Lang: Hindi, Dual Audio | Extra:  | Cat: Movies
+2026-12-10T06:41:28.098969433Z 2026-12-10 06:41:28,098 - __main__ - INFO - Evidence: forward_title='', caption_title='Escape Room: Tournament of Champions', filename_title='Escape Room: Tournament of Champions'
+2026-12-10T06:41:28.194933362Z 2026-12-10 06:41:28,194 - __main__ - WARNING - Evidence Gemini attempt 1 quota exhausted; trying next configured key
+2026-12-10T06:41:29.645061025Z 2026-12-10 06:41:29,644 - __main__ - WARNING - Evidence Gemini attempt 2 failed with ServiceUnavailable
+2026-12-10T06:41:30.529643769Z 2026-12-10 06:41:30,529 - __main__ - WARNING - Evidence Gemini attempt 3 quota exhausted; trying next configured key
+2026-12-10T06:41:30.738699219Z 2026-12-10 06:41:30,738 - __main__ - ERROR - Evidence Engine reconciliation failed after bounded attempts; last_error_class=ResourceExhausted outcome=local_fallback
+2026-12-10T06:41:30.73873934Z 2026-12-10 06:41:30,738 - __main__ - INFO - batch_event=IDENTITY_RECONCILIATION_COMPLETED outcome=local_fallback
+2026-12-10T06:41:31.600052614Z 2026-12-10 06:41:31,599 - __main__ - INFO - metadata_search_started query_length=36 year=2022 category_hint=Movies
+2026-12-10T06:41:31.849486356Z 2026-12-10 06:41:31,848 - __main__ - INFO - OMDb metadata miss; trying TMDb smart search
+2026-12-10T06:41:32.013339854Z 2026-12-10 06:41:32,013 - __main__ - WARNING - ⚠️ ChannelIngest metadata lookup failed for normal:escaperoomtournamentofchampions::2022 (AmbiguousMovieIdentity): AmbiguousMovieIdentity: No unique provider match. File retained for identity review; use /batchstatus and /batchresolve.
+2026-12-10T06:41:35.033822057Z 2026-12-10 06:41:35,033 - __main__ - INFO - ✅ ChannelIngest finished group=normal:escaperoomtournamentofchampions::2022 processed=0 failed=3 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:41:38.606268214Z 2026-12-10 06:41:38,603 - __main__ - INFO - ⚙️ ChannelIngest claimed group=normal:manjhithemountainman::2015 items=1 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:41:40.492992766Z 2026-12-10 06:41:40,492 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=568 active=2 max=16
+2026-12-10T06:41:40.493979655Z 2026-12-10 06:41:40,493 - __main__ - INFO - ✅ Movie Fallback: 'Manjhi The Mountain Man' | Year: 2015 | Lang: Hindi | Extra:  | Cat: Movies
+2026-12-10T06:41:40.493993545Z 2026-12-10 06:41:40,493 - __main__ - INFO - ✅ Movie Fallback: 'Manjhi The Mountain Man' | Year: 2015 | Lang: Hindi | Extra:  | Cat: Movies
+2026-12-10T06:41:41.488558091Z 2026-12-10 06:41:41,488 - __main__ - WARNING - ⚠️ ChannelIngest item processing failed id=44 (normal:manjhithemountainman::2015) stage=queued (ValueError): ValueError: Telegram file is already attached to a different movie
+2026-12-10T06:41:41.998264438Z 2026-12-10 06:41:41,998 - __main__ - INFO - db_pool_checkout_wait request_id=- role=background wait_ms=509 active=2 max=16
+2026-12-10T06:41:43.591447668Z 2026-12-10 06:41:43,591 - __main__ - INFO - ✅ ChannelIngest finished group=normal:manjhithemountainman::2015 processed=0 failed=1 worker=bot_8776289677_82_3b4b4b
+2026-12-10T06:42:14.951071019Z 2026-12-10 06:42:14,950 - telegram.ext.Updater - ERROR - Error while getting Updates: httpx.ReadError: 
+2026-12-10T06:42:14.952764661Z 2026-12-10 06:42:14,951 - telegram.ext.Updater - ERROR - Exception happened while polling for updates.
+2026-12-10T06:42:14.952777042Z Traceback (most recent call last):
+2026-12-10T06:42:14.952782082Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/httpx/_transports/default.py", line 66, in map_httpcore_exceptions
+2026-12-10T06:42:14.952786262Z     yield
+2026-12-10T06:42:14.952790372Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/httpx/_transports/default.py", line 366, in handle_async_request
+2026-12-10T06:42:14.952795682Z     resp = await self._pool.handle_async_request(req)
+2026-12-10T06:42:14.952802042Z            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:42:14.952808262Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/httpcore/_async/connection_pool.py", line 256, in handle_async_request
+2026-12-10T06:42:14.952815192Z     raise exc from None
+2026-12-10T06:42:14.952821432Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/httpcore/_async/connection_pool.py", line 236, in handle_async_request
+2026-12-10T06:42:14.952838453Z     response = await connection.handle_async_request(
+2026-12-10T06:42:14.952841073Z                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:42:14.952843573Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/httpcore/_async/connection.py", line 103, in handle_async_request
+2026-12-10T06:42:14.952846113Z     return await self._connection.handle_async_request(request)
+2026-12-10T06:42:14.952848433Z            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:42:14.952851303Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/httpcore/_async/http11.py", line 136, in handle_async_request
+2026-12-10T06:42:14.952853693Z     raise exc
+2026-12-10T06:42:14.952856143Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/httpcore/_async/http11.py", line 106, in handle_async_request
+2026-12-10T06:42:14.952858583Z     ) = await self._receive_response_headers(**kwargs)
+2026-12-10T06:42:14.952860993Z         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:42:14.952863473Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/httpcore/_async/http11.py", line 177, in _receive_response_headers
+2026-12-10T06:42:14.952865923Z     event = await self._receive_event(timeout=timeout)
+2026-12-10T06:42:14.952868213Z             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:42:14.952870603Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/httpcore/_async/http11.py", line 217, in _receive_event
+2026-12-10T06:42:14.952873033Z     data = await self._network_stream.read(
+2026-12-10T06:42:14.952875364Z            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:42:14.952877713Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/httpcore/_backends/anyio.py", line 32, in read
+2026-12-10T06:42:14.952880053Z     with map_exceptions(exc_map):
+2026-12-10T06:42:14.952882944Z          ^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:42:14.952885324Z   File "/opt/render/project/python/Python-3.12.10/lib/python3.12/contextlib.py", line 158, in __exit__
+2026-12-10T06:42:14.952887674Z     self.gen.throw(value)
+2026-12-10T06:42:14.952890024Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/httpcore/_exceptions.py", line 14, in map_exceptions
+2026-12-10T06:42:14.952892344Z     raise to_exc(exc) from exc
+2026-12-10T06:42:14.952894674Z httpcore.ReadError
+2026-12-10T06:42:14.952896954Z 
+2026-12-10T06:42:14.952899954Z The above exception was the direct cause of the following exception:
+2026-12-10T06:42:14.952902254Z 
+2026-12-10T06:42:14.952904604Z Traceback (most recent call last):
+2026-12-10T06:42:14.952906974Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/request/_httpxrequest.py", line 268, in do_request
+2026-12-10T06:42:14.952909344Z     res = await self._client.request(
+2026-12-10T06:42:14.952911654Z           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:42:14.952913974Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/httpx/_client.py", line 1530, in request
+2026-12-10T06:42:14.952917074Z     return await self.send(request, auth=auth, follow_redirects=follow_redirects)
+2026-12-10T06:42:14.952919404Z            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:42:14.952921844Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/httpx/_client.py", line 1617, in send
+2026-12-10T06:42:14.952924194Z     response = await self._send_handling_auth(
+2026-12-10T06:42:14.952926574Z                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:42:14.952928925Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/httpx/_client.py", line 1645, in _send_handling_auth
+2026-12-10T06:42:14.952934945Z     response = await self._send_handling_redirects(
+2026-12-10T06:42:14.952937325Z                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:42:14.952939695Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/httpx/_client.py", line 1682, in _send_handling_redirects
+2026-12-10T06:42:14.952941995Z     response = await self._send_single_request(request)
+2026-12-10T06:42:14.952944665Z                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:42:14.952947045Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/httpx/_client.py", line 1719, in _send_single_request
+2026-12-10T06:42:14.952949385Z     response = await transport.handle_async_request(request)
+2026-12-10T06:42:14.952951745Z                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:42:14.952966495Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/httpx/_transports/default.py", line 365, in handle_async_request
+2026-12-10T06:42:14.952969445Z     with map_httpcore_exceptions():
+2026-12-10T06:42:14.952971885Z          ^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:42:14.952974355Z   File "/opt/render/project/python/Python-3.12.10/lib/python3.12/contextlib.py", line 158, in __exit__
+2026-12-10T06:42:14.952976726Z     self.gen.throw(value)
+2026-12-10T06:42:14.952979166Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/httpx/_transports/default.py", line 83, in map_httpcore_exceptions
+2026-12-10T06:42:14.952981566Z     raise mapped_exc(message) from exc
+2026-12-10T06:42:14.952984026Z httpx.ReadError
+2026-12-10T06:42:14.952986275Z 
+2026-12-10T06:42:14.952988726Z The above exception was the direct cause of the following exception:
+2026-12-10T06:42:14.952991006Z 
+2026-12-10T06:42:14.952993356Z Traceback (most recent call last):
+2026-12-10T06:42:14.952995766Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/ext/_updater.py", line 688, in _network_loop_retry
+2026-12-10T06:42:14.952998116Z     if not await action_cb():
+2026-12-10T06:42:14.953000406Z            ^^^^^^^^^^^^^^^^^
+2026-12-10T06:42:14.953002816Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/ext/_updater.py", line 384, in polling_action_cb
+2026-12-10T06:42:14.953005106Z     raise exc
+2026-12-10T06:42:14.953007476Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/ext/_updater.py", line 373, in polling_action_cb
+2026-12-10T06:42:14.953009786Z     updates = await self.bot.get_updates(
+2026-12-10T06:42:14.953012176Z               ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:42:14.953014546Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/ext/_extbot.py", line 558, in get_updates
+2026-12-10T06:42:14.953017136Z     updates = await super().get_updates(
+2026-12-10T06:42:14.953019496Z               ^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:42:14.953021836Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/_bot.py", line 525, in decorator
+2026-12-10T06:42:14.953024246Z     result = await func(self, *args, **kwargs)  # skipcq: PYL-E1102
+2026-12-10T06:42:14.953026576Z              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:42:14.953028906Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/_bot.py", line 3584, in get_updates
+2026-12-10T06:42:14.953031287Z     await self._post(
+2026-12-10T06:42:14.953033656Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/_bot.py", line 613, in _post
+2026-12-10T06:42:14.953035996Z     return await self._do_post(
+2026-12-10T06:42:14.953038327Z            ^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:42:14.953044597Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/ext/_extbot.py", line 340, in _do_post
+2026-12-10T06:42:14.953047007Z     return await super()._do_post(
+2026-12-10T06:42:14.953049347Z            ^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:42:14.953051717Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/_bot.py", line 641, in _do_post
+2026-12-10T06:42:14.953054077Z     return await request.post(
+2026-12-10T06:42:14.953056397Z            ^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:42:14.953058757Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/request/_baserequest.py", line 200, in post
+2026-12-10T06:42:14.953061097Z     result = await self._request_wrapper(
+2026-12-10T06:42:14.953063437Z              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:42:14.953065797Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/request/_baserequest.py", line 340, in _request_wrapper
+2026-12-10T06:42:14.953068147Z     raise exc
+2026-12-10T06:42:14.953070547Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/request/_baserequest.py", line 330, in _request_wrapper
+2026-12-10T06:42:14.953072887Z     code, payload = await self.do_request(
+2026-12-10T06:42:14.953075227Z                     ^^^^^^^^^^^^^^^^^^^^^^
+2026-12-10T06:42:14.953077977Z   File "/opt/render/project/src/.venv/lib/python3.12/site-packages/telegram/request/_httpxrequest.py", line 292, in do_request
+2026-12-10T06:42:14.953080347Z     raise NetworkError(f"httpx.{err.__class__.__name__}: {err}") from err
+2026-12-10T06:42:14.953082677Z telegram.error.NetworkError: httpx.ReadError: 
