@@ -23280,6 +23280,7 @@ def _get_normal_inbox_channels():
     return parse_channel_id_set(
         os.environ.get("NORMAL_INBOX_CHANNEL_ID"),
         os.environ.get("NORMAL_INBOX_CHANNELS"),
+        os.environ.get("NORMAL_INBOX_CHANNEL"),
     )
 
 
@@ -23288,6 +23289,7 @@ def _get_adult_inbox_channels():
     return parse_channel_id_set(
         os.environ.get("ADULT_INBOX_CHANNEL_ID"),
         os.environ.get("ADULT_INBOX_CHANNELS"),
+        os.environ.get("ADULT_INBOX_CHANNEL"),
     )
 
 
@@ -23313,7 +23315,8 @@ async def channel_inbox_listener(update: Update, context: ContextTypes.DEFAULT_T
     Any bot that is Admin in NORMAL_INBOX_CHANNEL_ID or ADULT_INBOX_CHANNEL_ID
     idempotently records incoming videos/documents into PostgreSQL `channel_ingest_queue`.
     """
-    msg = getattr(update, "channel_post", None)
+    channel_post = getattr(update, "channel_post", None)
+    msg = channel_post or getattr(update, "message", None)
     if not msg or not getattr(msg, "chat", None):
         return
     media = getattr(msg, "document", None) or getattr(msg, "video", None)
@@ -23329,10 +23332,24 @@ async def channel_inbox_listener(update: Update, context: ContextTypes.DEFAULT_T
     normal_ids = _get_normal_inbox_channels()
     adult_ids = _get_adult_inbox_channels()
     if not normal_ids and not adult_ids:
+        if channel_post is not None:
+            logger.info(
+                "⏭️ ChannelIngest ignored channel_post chat=%s msg=%s (no NORMAL_INBOX_CHANNEL_ID/ADULT_INBOX_CHANNEL_ID configured)",
+                msg.chat.id,
+                msg.message_id,
+            )
         return
 
     mode = resolve_inbox_mode(msg.chat.id, normal_ids, adult_ids)
     if not mode:
+        if channel_post is not None:
+            logger.info(
+                "⏭️ ChannelIngest ignored channel_post chat=%s msg=%s (configured normal=%s adult=%s)",
+                msg.chat.id,
+                msg.message_id,
+                sorted(normal_ids),
+                sorted(adult_ids),
+            )
         return
 
     media_type = "video" if getattr(msg, "video", None) is not None and getattr(msg, "document", None) is None else "document"
@@ -23421,6 +23438,14 @@ async def channel_inbox_listener(update: Update, context: ContextTypes.DEFAULT_T
             msg.message_id,
             ident["group_key"],
             is_junk,
+        )
+    elif status == "conflict":
+        logger.info(
+            "🔁 ChannelIngest already queued (conflict) mode=%s chat=%s msg=%s group=%s",
+            mode,
+            msg.chat.id,
+            msg.message_id,
+            ident["group_key"],
         )
     elif status == "error":
         logger.error(
@@ -23737,6 +23762,13 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                 _assert_lease_alive()
                 err_cls = type(meta_exc).__name__
                 err_msg = _sanitize_db_error(meta_exc) or str(meta_exc)[:240]
+                logger.warning(
+                    "⚠️ ChannelIngest metadata lookup failed for %s:%s (%s): %s",
+                    mode,
+                    group_key,
+                    err_cls,
+                    err_msg,
+                )
                 retry_after = getattr(meta_exc, "retry_after", None)
                 if isinstance(retry_after, timedelta):
                     retry_after = retry_after.total_seconds()
@@ -24189,6 +24221,15 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                 _assert_lease_alive()
                 err_cls = type(item_exc).__name__
                 err_msg = _sanitize_db_error(item_exc) or str(item_exc)[:240]
+                logger.warning(
+                    "⚠️ ChannelIngest item processing failed id=%s (%s:%s) stage=%s (%s): %s",
+                    item_id,
+                    mode,
+                    group_key,
+                    it.get("stage") or "storage_copying",
+                    err_cls,
+                    err_msg,
+                )
                 retry_after = getattr(item_exc, "retry_after", None)
                 if isinstance(retry_after, timedelta):
                     retry_after = retry_after.total_seconds()
@@ -24356,10 +24397,12 @@ async def channel_ingest_worker(app):
     repo = _get_ingest_repo(background=True)
 
     logger.info(
-        "🛰️ ChannelIngest worker started worker_id=%s bot=@%s modes=%s debounce=%ss lease=%ss",
+        "🛰️ ChannelIngest worker started worker_id=%s bot=@%s modes=%s normal_inbox=%s adult_inbox=%s debounce=%ss lease=%ss",
         worker_id,
         bot_username,
         ",".join(modes),
+        sorted(_get_normal_inbox_channels()),
+        sorted(_get_adult_inbox_channels()),
         debounce_seconds,
         lease_seconds,
     )
@@ -24409,6 +24452,12 @@ async def channel_ingest_worker(app):
                     continue
 
                 group_label = f"{claimed['mode']}:{claimed['group_key']}"
+                logger.info(
+                    "⚙️ ChannelIngest claimed group=%s items=%s worker=%s",
+                    group_label,
+                    len(claimed.get("items") or []),
+                    worker_id,
+                )
                 await run_async(
                     repo.upsert_worker_heartbeat,
                     worker_id=worker_id,
@@ -24420,6 +24469,13 @@ async def channel_ingest_worker(app):
                 )
                 proc_delta, fail_delta = await _process_channel_ingest_group(
                     app, repo, worker_id, claimed, lease_seconds=lease_seconds
+                )
+                logger.info(
+                    "✅ ChannelIngest finished group=%s processed=%s failed=%s worker=%s",
+                    group_label,
+                    proc_delta,
+                    fail_delta,
+                    worker_id,
                 )
                 await run_async(
                     repo.upsert_worker_heartbeat,
@@ -24761,7 +24817,8 @@ def register_handlers(application: Application):
     application.add_handler(CommandHandler("ingeststorageverify", ingest_storage_verify_command))
     application.add_handler(
         MessageHandler(
-            filters.UpdateType.CHANNEL_POST & (filters.Document.ALL | filters.VIDEO),
+            (filters.UpdateType.CHANNEL_POST | (filters.ChatType.GROUPS & filters.UpdateType.MESSAGE))
+            & (filters.Document.ALL | filters.VIDEO),
             channel_inbox_listener,
         ),
         group=3,
@@ -25009,7 +25066,10 @@ async def main():
             startup_stage = "interrupted batch recovery"
             await _recover_interrupted_batches(app)
             startup_stage = "Telegram polling startup"
-            await app.updater.start_polling(drop_pending_updates=False)
+            await app.updater.start_polling(
+                drop_pending_updates=False,
+                allowed_updates=Update.ALL_TYPES,
+            )
             worker_tasks.append(asyncio.create_task(auto_delete_worker(app)))
             worker_tasks.append(asyncio.create_task(_batch_recovery_loop(app)))
             worker_tasks.append(asyncio.create_task(channel_ingest_worker(app)))
