@@ -534,6 +534,9 @@ def _env_int_clamped(name: str, default: int, minimum: int, maximum: int) -> int
     return max(minimum, min(value, maximum))
 
 DB_POOL_MAX_CONNECTIONS = _env_int_clamped('DB_POOL_MAX_CONNECTIONS', 16, 8, 32)
+DB_POOL_MIN_CONNECTIONS = _env_int_clamped(
+    'DB_POOL_MIN_CONNECTIONS', 4, 1, min(8, DB_POOL_MAX_CONNECTIONS)
+)
 DB_POOL_WEB_RESERVED_CONNECTIONS = _env_int_clamped(
     'DB_POOL_WEB_RESERVED_CONNECTIONS', 3, 1, max(1, DB_POOL_MAX_CONNECTIONS - 4)
 )
@@ -604,11 +607,13 @@ def _ensure_db_pool(force: bool = False):
             return None
         _db_pool_last_init_attempt = now
         try:
-            # Start with minconn=1 so idle/test instances do not hold multiple
-            # dead sockets open, and enable TCP keepalives to detect dropped peers.
+            # Keep enough warm pooled sockets for concurrent background + bot/web
+            # checkouts so psycopg2's putconn() does not immediately close every
+            # 2nd connection and force ~1.2s WAN TCP/TLS handshakes under _lock.
+            min_conns = globals().get('DB_POOL_MIN_CONNECTIONS', min(4, DB_POOL_MAX_CONNECTIONS))
             try:
                 pool_obj = psycopg2.pool.ThreadedConnectionPool(
-                    1, DB_POOL_MAX_CONNECTIONS,
+                    min_conns, DB_POOL_MAX_CONNECTIONS,
                     dsn=pool_url,
                     connect_timeout=10,
                     keepalives=1,
@@ -618,14 +623,15 @@ def _ensure_db_pool(force: bool = False):
                 )
             except TypeError:
                 pool_obj = psycopg2.pool.ThreadedConnectionPool(
-                    1, DB_POOL_MAX_CONNECTIONS,
+                    min_conns, DB_POOL_MAX_CONNECTIONS,
                     dsn=pool_url,
                     connect_timeout=10,
                 )
             db_pool = pool_obj
             _db_pool_last_init_error = ""
             logger.info(
-                "✅ Database Connection Pool Created (max=%s; web_reserved=%s; bg_cap=%s; interactive_bot=%s)",
+                "✅ Database Connection Pool Created (min=%s; max=%s; web_reserved=%s; bg_cap=%s; interactive_bot=%s)",
+                min_conns,
                 DB_POOL_MAX_CONNECTIONS,
                 DB_POOL_WEB_RESERVED_CONNECTIONS,
                 DB_POOL_BG_MAX_CONNECTIONS,

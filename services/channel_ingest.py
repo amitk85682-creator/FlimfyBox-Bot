@@ -783,8 +783,8 @@ class ChannelIngestRepository:
                     FROM channel_ingest_queue q
                     WHERE q.mode = ANY(%s)
                       AND q.state IN ('pending', 'retry_wait')
-                      AND COALESCE(q.stage, '') NOT LIKE 'storage_copy_pending:%'
-                      AND COALESCE(q.stage, '') NOT LIKE 'storage_review_required:%'
+                      AND COALESCE(q.stage, '') NOT LIKE 'storage_copy_pending:%%'
+                      AND COALESCE(q.stage, '') NOT LIKE 'storage_review_required:%%'
                       AND q.next_retry_at <= CURRENT_TIMESTAMP
                       AND NOT EXISTS (
                           SELECT 1 FROM channel_ingest_locks l
@@ -842,8 +842,8 @@ class ChannelIngestRepository:
                     WHERE mode = %s
                       AND group_key = %s
                       AND state IN ('pending', 'retry_wait')
-                      AND COALESCE(stage, '') NOT LIKE 'storage_copy_pending:%'
-                      AND COALESCE(stage, '') NOT LIKE 'storage_review_required:%'
+                      AND COALESCE(stage, '') NOT LIKE 'storage_copy_pending:%%'
+                      AND COALESCE(stage, '') NOT LIKE 'storage_review_required:%%'
                       AND next_retry_at <= CURRENT_TIMESTAMP
                     ORDER BY id ASC
                     FOR UPDATE SKIP LOCKED
@@ -1182,7 +1182,7 @@ class ChannelIngestRepository:
                         UPDATE channel_ingest_queue
                         SET state = 'dead_letter',
                             stage = CASE
-                                WHEN COALESCE(stage, '') LIKE 'storage_copy_pending:%'
+                                WHEN COALESCE(stage, '') LIKE 'storage_copy_pending:%%'
                                     THEN 'storage_review_required:' || SUBSTRING(stage FROM LENGTH('storage_copy_pending:') + 1)
                                 ELSE stage
                             END,
@@ -1197,8 +1197,8 @@ class ChannelIngestRepository:
                           AND state = 'claimed'
                           AND lease_token = %s
                           AND (
-                              COALESCE(stage, '') LIKE 'storage_copy_pending:%'
-                              OR COALESCE(stage, '') LIKE 'storage_review_required:%'
+                              COALESCE(stage, '') LIKE 'storage_copy_pending:%%'
+                              OR COALESCE(stage, '') LIKE 'storage_review_required:%%'
                           )
                         """,
                         (list(item_ids), lease_token),
@@ -1216,8 +1216,8 @@ class ChannelIngestRepository:
                         WHERE id = ANY(%s)
                           AND state = 'claimed'
                           AND lease_token = %s
-                          AND COALESCE(stage, '') NOT LIKE 'storage_copy_pending:%'
-                          AND COALESCE(stage, '') NOT LIKE 'storage_review_required:%'
+                          AND COALESCE(stage, '') NOT LIKE 'storage_copy_pending:%%'
+                          AND COALESCE(stage, '') NOT LIKE 'storage_review_required:%%'
                         """,
                         (next_state, float(max(0.0, retry_delay_seconds)), list(item_ids), lease_token),
                     )
@@ -1367,8 +1367,8 @@ class ChannelIngestRepository:
         try:
             where = [
                 "state IN ('dead_letter', 'retry_wait')",
-                "COALESCE(stage, '') NOT LIKE 'storage_copy_pending:%'",
-                "COALESCE(stage, '') NOT LIKE 'storage_review_required:%'",
+                "COALESCE(stage, '') NOT LIKE 'storage_copy_pending:%%'",
+                "COALESCE(stage, '') NOT LIKE 'storage_review_required:%%'",
             ]
             params: List[Any] = []
             if item_id is not None:
@@ -1394,7 +1394,7 @@ class ChannelIngestRepository:
                     WHERE {' AND '.join(where)}
                     RETURNING id
                     """,
-                    params,
+                    tuple(params),
                 )
                 count = len(cur.fetchall() or [])
             conn.commit()
@@ -1529,7 +1529,7 @@ class ChannelIngestRepository:
         try:
             where = [
                 "state NOT IN ('completed', 'duplicate', 'downgrade_blocked', 'skipped_junk', 'cancelled')",
-                "(COALESCE(stage, '') LIKE 'storage_review_required:%' OR COALESCE(stage, '') LIKE 'storage_copy_pending:%')",
+                "(COALESCE(stage, '') LIKE 'storage_review_required:%%' OR COALESCE(stage, '') LIKE 'storage_copy_pending:%%')",
             ]
             params: List[Any] = []
             if mode in VALID_MODES:

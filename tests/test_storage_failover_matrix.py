@@ -1391,12 +1391,12 @@ class TestChannelIngestStorageFailoverMatrix(unittest.TestCase):
         cur.queries.clear()
         repo_sql.release_group_lease([301], "lock-1", "lease-1", requeue_unfinished=True)
         self.assertIn("storage_review_required:", cur.queries[0][0])
-        self.assertIn("NOT LIKE 'storage_copy_pending:%'", cur.queries[1][0])
+        self.assertIn("NOT LIKE 'storage_copy_pending:%%'", cur.queries[1][0])
 
         cur.queries.clear()
         repo_sql.retry_dead_letters()
-        self.assertIn("NOT LIKE 'storage_copy_pending:%'", cur.queries[0][0])
-        self.assertIn("NOT LIKE 'storage_review_required:%'", cur.queries[0][0])
+        self.assertIn("NOT LIKE 'storage_copy_pending:%%'", cur.queries[0][0])
+        self.assertIn("NOT LIKE 'storage_review_required:%%'", cur.queries[0][0])
 
         # 2) Worker A: pre-copy checkpoint persists `storage_copy_pending:<MAIN_DB>`,
         #    Main DB copy succeeds (505), then post-copy storage_map checkpoint fails (DB outage).
@@ -2900,6 +2900,131 @@ class TestChannelIngestAmbiguousStorageAndAdminRecovery(unittest.TestCase):
         self.assertEqual(calls_b, [BACKUP_DB])
         self.assertEqual(shared_db["item"]["state"], "completed")
         self.assertEqual(shared_db["item"]["storage_map"], {str(MAIN_DB): 505, str(BACKUP_DB): 606})
+
+    def test_channel_ingest_repository_psycopg2_percent_escaping(self):
+        """
+        Verify every parameterized ChannelIngestRepository SQL query passes exact
+        psycopg2 %-formatting without raising `tuple index out of range` / TypeError,
+        and that unparameterized queries keep single `%` for PostgreSQL LIKE.
+        """
+        from services.channel_ingest import ChannelIngestRepository
+
+        rendered_queries = []
+
+        class _Psycopg2StrictCur:
+            def __init__(self, fetchone_seq=None, fetchall_seq=None):
+                self._fetchone_seq = list(fetchone_seq or [])
+                self._fetchall_seq = list(fetchall_seq or [])
+                self.rowcount = 1
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def execute(self, sql, params=None):
+                if params is not None:
+                    # Mirrors psycopg2 _mogrify: fails on any unescaped % in parameterized SQL!
+                    rendered = sql % tuple(repr(p) for p in params)
+                else:
+                    rendered = sql
+                rendered_queries.append((rendered, params))
+
+            def fetchone(self):
+                return self._fetchone_seq.pop(0) if self._fetchone_seq else None
+
+            def fetchall(self):
+                return self._fetchall_seq.pop(0) if self._fetchall_seq else []
+
+        class _StrictConn:
+            def __init__(self, cur):
+                self._cur = cur
+
+            def cursor(self):
+                return self._cur
+
+            def commit(self):
+                pass
+
+            def rollback(self):
+                pass
+
+        # 1) claim_next_ready_group (both group-select query AND FOR UPDATE SKIP LOCKED query)
+        cur_claim = _Psycopg2StrictCur(
+            fetchone_seq=[
+                None,                  # not paused
+                ("normal", "alpha"),   # group selected
+                ("group:normal:alpha",),  # lock acquired
+            ],
+            fetchall_seq=[
+                [(101,)],              # item_ids selected
+                [                      # UPDATE ... RETURNING rows
+                    (
+                        101, "normal", -1001, 55, "document", "u1", "f1",
+                        "Alpha.mkv", 1024, "", "", "alpha", "Alpha", "2026",
+                        "queued", 1, 6, None, None, {}, [],
+                    )
+                ],
+            ],
+        )
+        repo_claim = ChannelIngestRepository(lambda: _StrictConn(cur_claim), lambda c: None)
+        claimed = repo_claim.claim_next_ready_group(worker_id="w1")
+        self.assertIsNotNone(claimed)
+        self.assertEqual(claimed["group_key"], "alpha")
+        # Rendered SQL sent to PostgreSQL must have single % (not %%!)
+        group_select_rendered = rendered_queries[1][0]
+        self.assertIn("NOT LIKE 'storage_copy_pending:%'", group_select_rendered)
+        self.assertIn("NOT LIKE 'storage_review_required:%'", group_select_rendered)
+        self.assertNotIn("%%", group_select_rendered)
+        item_select_rendered = rendered_queries[3][0]
+        self.assertIn("NOT LIKE 'storage_copy_pending:%'", item_select_rendered)
+        self.assertIn("NOT LIKE 'storage_review_required:%'", item_select_rendered)
+        self.assertNotIn("%%", item_select_rendered)
+
+        # 2) release_group_lease
+        rendered_queries.clear()
+        cur_rel = _Psycopg2StrictCur()
+        ChannelIngestRepository(lambda: _StrictConn(cur_rel), lambda c: None).release_group_lease(
+            [101], "group:normal:alpha", "tok-1", requeue_unfinished=True
+        )
+        self.assertIn("LIKE 'storage_copy_pending:%'", rendered_queries[0][0])
+        self.assertNotIn("%%", rendered_queries[0][0])
+        self.assertIn("NOT LIKE 'storage_copy_pending:%'", rendered_queries[1][0])
+        self.assertNotIn("%%", rendered_queries[1][0])
+
+        # 3) retry_dead_letters (both unfiltered empty-params AND filtered params)
+        rendered_queries.clear()
+        cur_dlq = _Psycopg2StrictCur(fetchall_seq=[[(101,)], [(101,)]])
+        repo_dlq = ChannelIngestRepository(lambda: _StrictConn(cur_dlq), lambda c: None)
+        self.assertEqual(repo_dlq.retry_dead_letters(), 1)
+        self.assertEqual(repo_dlq.retry_dead_letters(item_id=101, mode="normal"), 1)
+        for sql_out, _ in rendered_queries:
+            self.assertIn("NOT LIKE 'storage_copy_pending:%'", sql_out)
+            self.assertIn("NOT LIKE 'storage_review_required:%'", sql_out)
+            self.assertNotIn("%%", sql_out)
+
+        # 4) list_storage_review_items (both unfiltered and mode-filtered)
+        rendered_queries.clear()
+        cur_list = _Psycopg2StrictCur(fetchall_seq=[[], []])
+        repo_list = ChannelIngestRepository(lambda: _StrictConn(cur_list), lambda c: None)
+        self.assertEqual(repo_list.list_storage_review_items(), [])
+        self.assertEqual(repo_list.list_storage_review_items(mode="adult"), [])
+        for sql_out, _ in rendered_queries:
+            self.assertIn("LIKE 'storage_review_required:%'", sql_out)
+            self.assertIn("LIKE 'storage_copy_pending:%'", sql_out)
+            self.assertNotIn("%%", sql_out)
+
+        # 5) reclaim_expired_leases (unparameterized UPDATE keeps single %)
+        rendered_queries.clear()
+        cur_rec = _Psycopg2StrictCur(fetchall_seq=[[(101,)]])
+        self.assertEqual(
+            ChannelIngestRepository(lambda: _StrictConn(cur_rec), lambda c: None).reclaim_expired_leases(),
+            1,
+        )
+        self.assertIsNone(rendered_queries[1][1])
+        self.assertIn("LIKE 'storage_copy_pending:%'", rendered_queries[1][0])
+        self.assertNotIn("%%", rendered_queries[1][0])
 
 
 if __name__ == "__main__":

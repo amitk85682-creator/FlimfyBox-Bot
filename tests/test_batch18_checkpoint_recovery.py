@@ -343,6 +343,22 @@ class TestBatch18CheckpointRecovery(unittest.TestCase):
         self.assertEqual(direct_conn.closed_calls, 1)
         self.assertTrue(any("INSERT INTO batch18_job_items" in q for q, _ in direct_conn.queries))
 
+    def test_ensure_db_pool_keeps_warm_min_connections(self):
+        ns = _load_runtime()
+        seen = {}
+
+        def _pool_factory(minconn, maxconn, **kwargs):
+            seen["minconn"] = minconn
+            seen["maxconn"] = maxconn
+            return _FakePool([_FakeConn()])
+
+        ns["DB_POOL_MIN_CONNECTIONS"] = 4
+        ns["psycopg2"].pool.ThreadedConnectionPool = _pool_factory
+        pool = ns["_ensure_db_pool"](force=True)
+        self.assertIsNotNone(pool)
+        self.assertEqual(seen["minconn"], 4)
+        self.assertEqual(seen["maxconn"], 16)
+
 
 if __name__ == "__main__":
     unittest.main()
