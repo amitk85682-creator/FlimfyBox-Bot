@@ -910,6 +910,8 @@ app.get('/api/browse/surprise', (req: Request, res: Response) => {
 
 // ---------- Catalogue Pagination & Movie Details ----------
 
+const catalogPageInFlight = new Map<string, Promise<{ movies: CatalogMovie[]; total: number } | null>>();
+
 app.get('/api/movies', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const page = Number(req.query.page ?? 1);
@@ -927,16 +929,36 @@ app.get('/api/movies', async (req: Request, res: Response, next: NextFunction) =
 
     if (isDatabaseActive()) {
       const dbAvailability = availability === 'request' ? 'unavailable' : availability;
-      const dbPage = await fetchCatalogPageFromDb({
-        page,
-        limit,
-        availability: dbAvailability,
-      });
+      const cacheKey = `db-catalog-page:v1:${page}:${limit}:${dbAvailability}`;
+      const cachedPage = getCached<{ movies: Record<string, unknown>[]; has_more: boolean }>(cacheKey);
+      if (cachedPage) {
+        sendApiSuccess(res, {
+          movies: cachedPage.movies,
+          has_more: cachedPage.has_more,
+          data_mode: 'production',
+        });
+        return;
+      }
+      let pending = catalogPageInFlight.get(cacheKey);
+      if (!pending) {
+        pending = fetchCatalogPageFromDb({
+          page,
+          limit,
+          availability: dbAvailability,
+        }).finally(() => {
+          catalogPageInFlight.delete(cacheKey);
+        });
+        catalogPageInFlight.set(cacheKey, pending);
+      }
+      const dbPage = await pending;
       if (dbPage) {
         const offset = (page - 1) * limit;
+        const serializedMovies = dbPage.movies.map(serializeMovieCard);
+        const hasMore = offset + limit < dbPage.total;
+        setCached(cacheKey, { movies: serializedMovies, has_more: hasMore }, 15_000);
         sendApiSuccess(res, {
-          movies: dbPage.movies.map(serializeMovieCard),
-          has_more: offset + limit < dbPage.total,
+          movies: serializedMovies,
+          has_more: hasMore,
           data_mode: 'production',
         });
         return;

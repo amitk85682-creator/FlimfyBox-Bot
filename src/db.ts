@@ -38,9 +38,9 @@ export function initDatabasePool(): Pool | null {
   pool = new Pool({
     connectionString,
     max: Number(process.env.NODE_DB_POOL_MAX || '10'),
-    idleTimeoutMillis: 60_000,
-    connectionTimeoutMillis: 8_000,
-    query_timeout: 8_000,
+    idleTimeoutMillis: 30_000,
+    connectionTimeoutMillis: 5_000,
+    query_timeout: 6_000,
     keepAlive: true,
     ssl: requiresSsl ? { rejectUnauthorized: false } : undefined,
   });
@@ -292,9 +292,7 @@ export async function fetchCatalogPageFromDb(options: {
   const offset = (options.page - 1) * options.limit;
   params.push(options.limit + 1, offset);
 
-  try {
-    const listRes = await pool.query(
-      `SELECT m.id, m.tmdb_id, m.imdb_id, m.title, m.year, m.poster_url, m.backdrop_poster_url,
+  const sql = `SELECT m.id, m.tmdb_id, m.imdb_id, m.title, m.year, m.poster_url, m.backdrop_poster_url,
               m.rating, m.genre, m.category, m.language, m.content_type, m.description,
               m."cast" AS cast_list, m.trailer_key, m.seasons_data, m.created_at,
               m.is_unreleased,
@@ -302,24 +300,31 @@ export async function fetchCatalogPageFromDb(options: {
        FROM movies m
        ${whereSql}
        ORDER BY m.id DESC
-       LIMIT $${params.length - 1} OFFSET $${params.length}`,
-      params,
-    );
+       LIMIT $${params.length - 1} OFFSET $${params.length}`;
 
-    const hasMore = listRes.rows.length > options.limit;
-    const pageRows = hasMore ? listRes.rows.slice(0, options.limit) : listRes.rows;
-    const movies: CatalogMovie[] = pageRows.map((row: Record<string, unknown>) =>
-      mapMovieRowToCatalogMovie(row, [], Boolean(row.has_files)),
-    );
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const listRes = await pool.query(sql, params);
+      const hasMore = listRes.rows.length > options.limit;
+      const pageRows = hasMore ? listRes.rows.slice(0, options.limit) : listRes.rows;
+      const movies: CatalogMovie[] = pageRows.map((row: Record<string, unknown>) =>
+        mapMovieRowToCatalogMovie(row, [], Boolean(row.has_files)),
+      );
 
-    return {
-      movies,
-      total: offset + movies.length + (hasMore ? 1 : 0),
-    };
-  } catch (err) {
-    logEvent('warn', 'db_catalog_page_failed', { error: err, page: options.page, limit: options.limit });
-    return null;
+      return {
+        movies,
+        total: offset + movies.length + (hasMore ? 1 : 0),
+      };
+    } catch (err) {
+      if (attempt === 0) {
+        logEvent('warn', 'db_catalog_page_retry', { error: err, page: options.page, limit: options.limit });
+        continue;
+      }
+      logEvent('warn', 'db_catalog_page_failed', { error: err, page: options.page, limit: options.limit });
+      return null;
+    }
   }
+  return null;
 }
 
 export async function searchCatalogInDb(options: {

@@ -782,7 +782,19 @@ const tg = window.Telegram?.WebApp || {
             const maxAttempts = isSafeGet ? 2 : 1;
 
             for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-                const response = await fetchWithTimeout(url, { ...options, headers: mergedHeaders });
+                let response;
+                try {
+                    response = await fetchWithTimeout(url, { ...options, headers: mergedHeaders });
+                } catch (fetchError) {
+                    if (isAbortError(fetchError) || options.signal?.aborted) {
+                        throw fetchError;
+                    }
+                    if (attempt < maxAttempts) {
+                        await new Promise(resolve => setTimeout(resolve, 400));
+                        continue;
+                    }
+                    throw fetchError;
+                }
                 let data;
                 try {
                     data = await response.json();
@@ -797,6 +809,10 @@ const tg = window.Telegram?.WebApp || {
                     throw new Error(response.ok ? 'The server returned an invalid response.' : 'The server is temporarily unavailable.');
                 }
                 if (!response.ok || (data && data.status === 'error')) {
+                    if (attempt < maxAttempts && response.status >= 500) {
+                        await new Promise(resolve => setTimeout(resolve, 400));
+                        continue;
+                    }
                     throw new Error(data?.message || 'The request could not be completed.');
                 }
                 return data;
