@@ -266,13 +266,141 @@ def compute_ingest_retry_delay(attempts: int, retry_after: Optional[float] = Non
     return schedule[idx]
 
 
+STORAGE_COPY_PENDING_PREFIX = "storage_copy_pending:"
+STORAGE_REVIEW_REQUIRED_PREFIX = "storage_review_required:"
+
+
+def parse_storage_review_chat(stage: Optional[str]) -> Optional[int]:
+    """Extract the target storage chat_id from storage_copy_pending:<chat> or storage_review_required:<chat>."""
+    raw = str(stage or "").strip()
+    for prefix in (STORAGE_REVIEW_REQUIRED_PREFIX, STORAGE_COPY_PENDING_PREFIX):
+        if raw.startswith(prefix):
+            chat_part = raw[len(prefix):].strip()
+            try:
+                return int(chat_part)
+            except (TypeError, ValueError):
+                return None
+    return None
+
+
+def is_safe_floodwait_error(exc: BaseException) -> bool:
+    """Return True when Telegram explicitly rejected the call with HTTP 429 RetryAfter/FloodWait."""
+    if type(exc).__name__ == "RetryAfter":
+        return True
+    if getattr(exc, "retry_after", None) is not None:
+        return True
+    return False
+
+
+def is_definite_not_copied_storage_error(exc: BaseException) -> bool:
+    """
+    Return True ONLY when the error proves Telegram did NOT perform the copy:
+      - Explicit RetryAfter / FloodWait response (HTTP 429)
+      - Definite permanent Telegram channel/permission/request rejection
+        (Forbidden, ChatNotFound, ChatMigrated, Unauthorized, BadRequest,
+        UnsupportedMedia, InvalidToken, ValueError, or explicit Telegram rejection messages)
+
+    Returns False for TimedOut, NetworkError, ConnectionError, asyncio.TimeoutError,
+    OSError, HTTP transport errors, 5xx gateway errors, and any unclassified exception.
+    """
+    if is_safe_floodwait_error(exc):
+        return True
+
+    if isinstance(exc, (TimeoutError, ConnectionError, OSError)):
+        return False
+
+    cls_name = type(exc).__name__
+    cls_lower = cls_name.lower()
+    if any(
+        tok in cls_lower
+        for tok in (
+            "timedout",
+            "timeout",
+            "networkerror",
+            "connection",
+            "readerror",
+            "writeerror",
+            "protocolerror",
+            "sslerror",
+            "brokenpipe",
+            "incompleteread",
+            "serverdisconnected",
+            "badgateway",
+            "serviceunavailable",
+            "gatewaytimeout",
+        )
+    ):
+        return False
+
+    if cls_name in (
+        "Forbidden",
+        "ChatNotFound",
+        "ChatMigrated",
+        "Unauthorized",
+        "BadRequest",
+        "UnsupportedMedia",
+        "InvalidToken",
+        "ValueError",
+    ):
+        return True
+
+    msg = str(exc or "").lower()
+    if any(
+        tok in msg
+        for tok in (
+            "chat not found",
+            "not enough rights",
+            "have no rights",
+            "chat_write_forbidden",
+            "channel_private",
+            "bot was kicked",
+            "bot is not a member",
+            "forbidden",
+            "peer_id_invalid",
+            "chat_admin_required",
+            "invalid chat",
+            "message to copy not found",
+            "message_id_invalid",
+            "message can't be copied",
+            "bad request:",
+        )
+    ):
+        return True
+
+    return False
+
+
+def is_ambiguous_storage_copy_error(exc: BaseException) -> bool:
+    """
+    Return True when a Telegram storage copy outcome is uncertain (TimedOut, NetworkError,
+    ConnectionError, asyncio.TimeoutError, or any error not proven to mean Telegram did not copy).
+    """
+    return not is_definite_not_copied_storage_error(exc)
+
+
 def is_permanent_ingest_error(exc: Exception) -> bool:
     """Identify errors where retrying will never succeed so items move to DLQ immediately."""
     name = type(exc).__name__
     msg = str(exc or "").lower()
-    if name in ("UnsupportedMedia",):
+    if name in ("UnsupportedMedia", "Forbidden", "ChatNotFound", "ChatMigrated", "Unauthorized"):
         return True
-    if "message to copy not found" in msg or "message_id_invalid" in msg or "chat not found" in msg:
+    if any(
+        tok in msg
+        for tok in (
+            "message to copy not found",
+            "message_id_invalid",
+            "chat not found",
+            "not enough rights",
+            "have no rights",
+            "chat_write_forbidden",
+            "channel_private",
+            "bot was kicked",
+            "bot is not a member",
+            "forbidden",
+            "peer_id_invalid",
+            "chat_admin_required",
+        )
+    ):
         return True
     return False
 
@@ -576,15 +704,17 @@ class ChannelIngestRepository:
                         next_retry_at = CURRENT_TIMESTAMP,
                         error_class = CASE
                             WHEN COALESCE(stage, '') LIKE 'storage_copy_pending:%'
-                              OR COALESCE(stage, '') LIKE 'storage_review_required:%'
                                 THEN 'StorageCopyCheckpointFailed'
+                            WHEN COALESCE(stage, '') LIKE 'storage_review_required:%'
+                                THEN COALESCE(error_class, 'StorageCopyCheckpointFailed')
                             WHEN attempts >= max_attempts THEN COALESCE(error_class, 'LeaseExpiredMaxAttempts')
                             ELSE 'LeaseReclaimed'
                         END,
                         error_detail = CASE
                             WHEN COALESCE(stage, '') LIKE 'storage_copy_pending:%'
-                              OR COALESCE(stage, '') LIKE 'storage_review_required:%'
                                 THEN 'Telegram copy may have succeeded before storage_map checkpoint failed; verify storage channel before retrying'
+                            WHEN COALESCE(stage, '') LIKE 'storage_review_required:%'
+                                THEN COALESCE(error_detail, 'Telegram copy outcome uncertain; verify storage channel before retrying')
                             WHEN attempts >= max_attempts THEN COALESCE(error_detail, 'Worker crashed repeatedly before completion')
                             ELSE 'Reclaimed after worker lease expired; resuming from last checkpoint'
                         END,
@@ -653,6 +783,8 @@ class ChannelIngestRepository:
                     FROM channel_ingest_queue q
                     WHERE q.mode = ANY(%s)
                       AND q.state IN ('pending', 'retry_wait')
+                      AND COALESCE(q.stage, '') NOT LIKE 'storage_copy_pending:%'
+                      AND COALESCE(q.stage, '') NOT LIKE 'storage_review_required:%'
                       AND q.next_retry_at <= CURRENT_TIMESTAMP
                       AND NOT EXISTS (
                           SELECT 1 FROM channel_ingest_locks l
@@ -710,6 +842,8 @@ class ChannelIngestRepository:
                     WHERE mode = %s
                       AND group_key = %s
                       AND state IN ('pending', 'retry_wait')
+                      AND COALESCE(stage, '') NOT LIKE 'storage_copy_pending:%'
+                      AND COALESCE(stage, '') NOT LIKE 'storage_review_required:%'
                       AND next_retry_at <= CURRENT_TIMESTAMP
                     ORDER BY id ASC
                     FOR UPDATE SKIP LOCKED
@@ -1377,3 +1511,194 @@ class ChannelIngestRepository:
             return {"paused": False, "state_counts": {}, "workers": [], "recent_dead_letters": []}
         finally:
             self._close_conn(conn)
+
+    def list_storage_review_items(
+        self,
+        *,
+        mode: Optional[str] = None,
+        limit: int = 25,
+    ) -> List[Dict[str, Any]]:
+        """
+        Return Distributed Channel Ingest items requiring operator storage verification,
+        including items left in `claimed` (processing) or `dead_letter` after a DB outage
+        or ambiguous Telegram copy failure.
+        """
+        conn = self._get_conn()
+        if not conn:
+            raise RuntimeError("Database unavailable while inspecting ChannelIngest storage review items")
+        try:
+            where = [
+                "state NOT IN ('completed', 'duplicate', 'downgrade_blocked', 'skipped_junk', 'cancelled')",
+                "(COALESCE(stage, '') LIKE 'storage_review_required:%' OR COALESCE(stage, '') LIKE 'storage_copy_pending:%')",
+            ]
+            params: List[Any] = []
+            if mode in VALID_MODES:
+                where.append("mode = %s")
+                params.append(mode)
+            params.append(int(max(1, min(limit, 100))))
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"""
+                    SELECT id, mode, group_key, detected_title, file_name,
+                           state, stage, storage_map, error_class, error_detail
+                    FROM channel_ingest_queue
+                    WHERE {' AND '.join(where)}
+                    ORDER BY id ASC
+                    LIMIT %s
+                    """,
+                    params,
+                )
+                rows = cur.fetchall() or []
+            results: List[Dict[str, Any]] = []
+            for r in rows:
+                smap = r[7]
+                if isinstance(smap, str):
+                    try:
+                        smap = json.loads(smap)
+                    except Exception:
+                        smap = {}
+                stage_val = str(r[6] or "")
+                results.append({
+                    "id": int(r[0]),
+                    "mode": r[1],
+                    "group_key": r[2] or "",
+                    "detected_title": r[3] or "",
+                    "file_name": r[4] or "",
+                    "state": r[5],
+                    "stage": stage_val,
+                    "pending_chat": parse_storage_review_chat(stage_val),
+                    "storage_map": dict(smap) if isinstance(smap, dict) else {},
+                    "error_class": r[8],
+                    "error_detail": r[9],
+                })
+            return results
+        finally:
+            self._close_conn(conn)
+
+    def resolve_storage_review(
+        self,
+        item_id: int,
+        *,
+        verification: str,
+        confirmed_message_id: Optional[int] = None,
+        expected_chat_id: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """
+        Operator-verified recovery for a ChannelIngest `storage_review_required:<chat>` or
+        `storage_copy_pending:<chat>` item (including rows left in `claimed` or `dead_letter`
+        after a DB outage).
+
+        Requires explicit verification ('present' with positive confirmed_message_id, or 'absent')
+        and exact channel matching before clearing the marker and requeuing to `pending`.
+        Preserves all previously confirmed `storage_map` entries.
+        """
+        ver = str(verification or "").strip().lower()
+        if ver not in ("present", "absent"):
+            raise ValueError("Verification must be explicitly 'present' (with message_id) or 'absent'.")
+        if ver == "present":
+            if confirmed_message_id is None or int(confirmed_message_id) <= 0:
+                raise ValueError("Verification 'present' requires a positive confirmed_message_id from the channel.")
+            confirmed_message_id = int(confirmed_message_id)
+        else:
+            if confirmed_message_id is not None:
+                raise ValueError("Do not pass confirmed_message_id when verification is 'absent'.")
+        if expected_chat_id is None:
+            raise ValueError("Exact target storage chat_id is required to verify a ChannelIngest storage review item.")
+        expected_chat_int = int(expected_chat_id)
+
+        conn = self._get_conn()
+        if not conn:
+            raise RuntimeError("Database unavailable while resolving ChannelIngest storage review item")
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT id, mode, group_key, state, stage, storage_map, lease_token
+                    FROM channel_ingest_queue
+                    WHERE id = %s
+                    FOR UPDATE
+                    """,
+                    (int(item_id),),
+                )
+                row = cur.fetchone()
+                if not row:
+                    raise ValueError(f"ChannelIngest item {item_id} not found.")
+                _, mode, group_key, cur_state, cur_stage, raw_smap, cur_lease_token = row
+                if cur_state in ("completed", "duplicate", "downgrade_blocked", "skipped_junk", "cancelled"):
+                    raise ValueError(
+                        f"ChannelIngest item {item_id} is already in terminal state '{cur_state}'."
+                    )
+                pending_chat = parse_storage_review_chat(cur_stage)
+                if pending_chat is None:
+                    raise ValueError(
+                        f"ChannelIngest item {item_id} is not awaiting storage verification (stage='{cur_stage}')."
+                    )
+                if expected_chat_int != pending_chat:
+                    raise ValueError(
+                        f"Storage chat mismatch for ChannelIngest item {item_id}: "
+                        f"expected {expected_chat_int}, actual pending chat is {pending_chat}."
+                    )
+
+                if isinstance(raw_smap, str):
+                    try:
+                        smap = json.loads(raw_smap)
+                    except Exception:
+                        smap = {}
+                elif isinstance(raw_smap, dict):
+                    smap = dict(raw_smap)
+                else:
+                    smap = {}
+
+                if ver == "present":
+                    smap[str(pending_chat)] = confirmed_message_id
+
+                cur.execute(
+                    """
+                    UPDATE channel_ingest_queue
+                    SET state = 'pending',
+                        stage = 'storage_copying',
+                        storage_map = %s::jsonb,
+                        attempts = 0,
+                        leased_by = NULL,
+                        lease_token = NULL,
+                        lease_expires_at = NULL,
+                        next_retry_at = created_at - INTERVAL '2 seconds',
+                        error_class = NULL,
+                        error_detail = NULL,
+                        completed_at = NULL,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE id = %s AND stage = %s
+                    """,
+                    (json.dumps(smap), int(item_id), cur_stage),
+                )
+                if cur.rowcount != 1:
+                    raise RuntimeError(
+                        f"Failed to atomically clear storage review marker for ChannelIngest item {item_id}."
+                    )
+
+                if cur_lease_token and mode and group_key:
+                    cur.execute(
+                        "DELETE FROM channel_ingest_locks WHERE lock_key = %s AND lease_token = %s",
+                        (f"group:{mode}:{group_key}", cur_lease_token),
+                    )
+            conn.commit()
+            return {
+                "item_id": int(item_id),
+                "mode": mode,
+                "group_key": group_key,
+                "resolved_chat": pending_chat,
+                "verification": ver,
+                "confirmed_message_id": confirmed_message_id,
+                "storage_map": smap,
+                "state": "pending",
+                "stage": "storage_copying",
+            }
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise
+        finally:
+            self._close_conn(conn)
+

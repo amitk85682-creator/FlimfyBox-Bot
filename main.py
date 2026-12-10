@@ -16978,6 +16978,184 @@ def _batch18_db_get_failed_items(admin_id: int, batch_id: Optional[str] = None):
         close_db_connection(conn)
 
 
+def _batch18_pending_storage_reviews(admin_id: int, batch_id: Optional[str] = None):
+    """
+    Return Batch18 items awaiting operator storage verification, including items left
+    in `processing` or `failed` with `storage_copy_pending:<chat>` or
+    `storage_review_required:<chat>` after an ambiguous copy or DB outage.
+    """
+    from services.channel_ingest import parse_storage_review_chat
+
+    _batch18_ensure_tables_sync()
+    conn = get_db_connection()
+    if not conn:
+        raise RuntimeError("Database unavailable while inspecting Batch18 storage review items")
+    try:
+        where = [
+            "j.admin_id = %s",
+            "i.state IN ('failed', 'processing', 'pending')",
+            "(COALESCE(i.stage, '') LIKE 'storage_review_required:%%' OR COALESCE(i.stage, '') LIKE 'storage_copy_pending:%%')",
+        ]
+        params = [int(admin_id)]
+        if batch_id:
+            where.append("i.batch_id = %s")
+            params.append(str(batch_id).strip())
+        with conn.cursor() as cur:
+            cur.execute(
+                f"""
+                SELECT i.id, i.batch_id, i.file_name, i.state, i.stage,
+                       COALESCE(i.storage_map, '{{}}'::jsonb), i.error_class, i.error_detail
+                FROM batch18_job_items AS i
+                JOIN batch18_jobs AS j ON j.id = i.batch_id
+                WHERE {' AND '.join(where)}
+                ORDER BY i.id ASC
+                LIMIT 50
+                """,
+                params,
+            )
+            rows = cur.fetchall() or []
+        results = []
+        for r in rows:
+            smap = r[5]
+            if isinstance(smap, str):
+                try:
+                    smap = json.loads(smap)
+                except Exception:
+                    smap = {}
+            stage_val = str(r[4] or "")
+            results.append({
+                "id": int(r[0]),
+                "batch_id": r[1],
+                "file_name": r[2] or "",
+                "state": r[3],
+                "stage": stage_val,
+                "pending_chat": parse_storage_review_chat(stage_val),
+                "storage_map": dict(smap) if isinstance(smap, dict) else {},
+                "error_class": r[6],
+                "error_detail": r[7],
+            })
+        return results
+    finally:
+        close_db_connection(conn)
+
+
+def _batch18_resolve_storage_review(
+    item_id: int,
+    admin_id: int,
+    *,
+    verification: str,
+    confirmed_message_id: Optional[int] = None,
+    expected_chat_id: Optional[int] = None,
+) -> dict:
+    """
+    Operator-verified recovery for a Batch18 `storage_review_required:<chat>` or
+    `storage_copy_pending:<chat>` item (including rows left in `processing` after
+    a DB outage).
+
+    Requires explicit verification ('present' with positive confirmed_message_id,
+    or 'absent'), admin ownership, and exact target channel matching before clearing
+    the review marker and transitioning the item to `state='failed', stage='storage_copying'`
+    for safe `/retry18` resumption. Never overwrites existing confirmed `storage_map` entries.
+    """
+    from services.channel_ingest import parse_storage_review_chat
+
+    ver = str(verification or "").strip().lower()
+    if ver not in ("present", "absent"):
+        raise ValueError("Verification must be explicitly 'present' (with message_id) or 'absent'.")
+    if ver == "present":
+        if confirmed_message_id is None or int(confirmed_message_id) <= 0:
+            raise ValueError("Verification 'present' requires a positive confirmed_message_id from the channel.")
+        confirmed_message_id = int(confirmed_message_id)
+    else:
+        if confirmed_message_id is not None:
+            raise ValueError("Do not pass confirmed_message_id when verification is 'absent'.")
+    if expected_chat_id is None:
+        raise ValueError("Exact target storage chat_id is required to verify a Batch18 storage review item.")
+    expected_chat_int = int(expected_chat_id)
+
+    _batch18_ensure_tables_sync()
+    conn = get_db_connection()
+    if not conn:
+        raise RuntimeError("Database unavailable while resolving Batch18 storage review item")
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT i.id, i.batch_id, i.state, i.stage, COALESCE(i.storage_map, '{}'::jsonb)
+                FROM batch18_job_items AS i
+                JOIN batch18_jobs AS j ON j.id = i.batch_id
+                WHERE i.id = %s AND j.admin_id = %s
+                FOR UPDATE OF i
+                """,
+                (int(item_id), int(admin_id)),
+            )
+            row = cur.fetchone()
+            if not row:
+                raise ValueError(f"Batch18 item {item_id} not found for this admin.")
+            _, batch_id, cur_state, cur_stage, raw_smap = row
+            if cur_state in ("succeeded", "duplicate", "downgrade_blocked", "cancelled"):
+                raise ValueError(f"Batch18 item {item_id} is already in terminal state '{cur_state}'.")
+            pending_chat = parse_storage_review_chat(cur_stage)
+            if pending_chat is None:
+                raise ValueError(
+                    f"Batch18 item {item_id} is not awaiting storage verification (stage='{cur_stage}')."
+                )
+            if expected_chat_int != pending_chat:
+                raise ValueError(
+                    f"Storage chat mismatch for Batch18 item {item_id}: "
+                    f"expected {expected_chat_int}, actual pending chat is {pending_chat}."
+                )
+
+            if isinstance(raw_smap, str):
+                try:
+                    smap = json.loads(raw_smap)
+                except Exception:
+                    smap = {}
+            elif isinstance(raw_smap, dict):
+                smap = dict(raw_smap)
+            else:
+                smap = {}
+
+            if ver == "present":
+                smap[str(pending_chat)] = confirmed_message_id
+
+            cur.execute(
+                """
+                UPDATE batch18_job_items
+                SET state = 'failed',
+                    stage = 'storage_copying',
+                    storage_map = %s::jsonb,
+                    error_class = NULL,
+                    error_detail = NULL,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = %s AND stage = %s
+                """,
+                (json.dumps(smap), int(item_id), cur_stage),
+            )
+            if cur.rowcount != 1:
+                raise RuntimeError(f"Failed to atomically clear storage review marker for Batch18 item {item_id}.")
+        conn.commit()
+        return {
+            "item_id": int(item_id),
+            "batch_id": batch_id,
+            "resolved_chat": pending_chat,
+            "verification": ver,
+            "confirmed_message_id": confirmed_message_id,
+            "storage_map": smap,
+            "state": "failed",
+            "stage": "storage_copying",
+        }
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        raise
+    finally:
+        close_db_connection(conn)
+
+
+
 async def batch18_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Start Batch18 only after its durable parent checkpoint exists."""
     user_id = update.effective_user.id
@@ -18177,9 +18355,29 @@ async def fetch_adult_metadata_combo(
     return result
 
 
-async def _batch18_run_with_retry(coro_factory, label: str, max_attempts: int = 4):
-    """Execute an async Telegram/DB/metadata operation with FloodWait & transient backoff."""
+async def _batch18_run_with_retry(
+    coro_factory,
+    label: str,
+    max_attempts: int = 4,
+    *,
+    retry_on_ambiguous: Optional[bool] = None,
+):
+    """
+    Execute an async Telegram/DB/metadata operation with FloodWait & transient backoff.
+
+    For non-idempotent Telegram storage copies (`label` starting with `'copy:'` or
+    `retry_on_ambiguous=False`), ONLY explicit RetryAfter/FloodWait rejections are
+    retried automatically; ambiguous transport/timeout errors (`TimedOut`, `NetworkError`,
+    `ConnectionError`, `asyncio.TimeoutError`, etc.) are NEVER blindly retried.
+    """
     from services.batch18_automation import compute_batch18_backoff, is_retryable_batch18_error
+    from services.channel_ingest import is_safe_floodwait_error
+
+    allow_ambiguous = (
+        (not str(label or "").startswith("copy:"))
+        if retry_on_ambiguous is None
+        else bool(retry_on_ambiguous)
+    )
 
     last_exc = None
     for attempt in range(1, max_attempts + 1):
@@ -18194,6 +18392,15 @@ async def _batch18_run_with_retry(coro_factory, label: str, max_attempts: int = 
             await asyncio.sleep(delay)
         except Exception as exc:
             last_exc = exc
+            if is_safe_floodwait_error(exc):
+                if attempt >= max_attempts:
+                    raise
+                delay = compute_batch18_backoff(attempt, retry_after=getattr(exc, "retry_after", None))
+                logger.warning("Batch18 FloodWait on %s (attempt %s/%s): sleeping %.1fs", label, attempt, max_attempts, delay)
+                await asyncio.sleep(delay)
+                continue
+            if not allow_ambiguous:
+                raise
             if attempt >= max_attempts or not is_retryable_batch18_error(exc):
                 raise
             delay = compute_batch18_backoff(attempt)
@@ -18756,8 +18963,49 @@ async def _batch18_upload_and_save_file(
                     _copy_to_channel,
                     label=f"copy:{movie_title}:{chat_id}",
                     max_attempts=4,
+                    retry_on_ambiguous=False,
                 )
             except Exception as copy_exc:
+                from services.channel_ingest import is_ambiguous_storage_copy_error
+
+                if is_ambiguous_storage_copy_error(copy_exc):
+                    # Uncertain Telegram copy outcome (TimedOut, NetworkError, ConnectionError,
+                    # asyncio.TimeoutError, etc.): DO NOT clear storage_copy_pending, DO NOT
+                    # retry this channel, and DO NOT continue fallback. Preserve confirmed
+                    # storage_map entries and move directly to storage_review_required:<chat_id>.
+                    review_stage = f"storage_review_required:{chat_id}"
+                    err_cls = "StorageCopyOutcomeUnknown"
+                    err_detail = (
+                        f"Ambiguous Telegram copy failure on {chat_id} ({type(copy_exc).__name__}): "
+                        f"{str(copy_exc)[:180]} — verify storage channel before retrying"
+                    )
+                    record["stage"] = review_stage
+                    record["storage_map"] = dict(backup_map)
+                    logger.error(
+                        "Batch18 ambiguous storage copy for %s -> %s (%s); halting without retry/fallback",
+                        movie_title,
+                        chat_id,
+                        type(copy_exc).__name__,
+                    )
+                    await _b18_checkpoint(
+                        state="failed",
+                        stage=review_stage,
+                        movie_id=movie_id,
+                        storage_map=backup_map,
+                        error_class=err_cls,
+                        error_detail=err_detail,
+                    )
+                    return {
+                        "status": "review_required",
+                        "upgraded_deleted": 0,
+                        "pending_chat": str(chat_id),
+                        "error_class": err_cls,
+                        "error_detail": err_detail,
+                        "storage_map": dict(backup_map),
+                    }
+
+                # Proven NOT copied by Telegram (safe FloodWait or definite permanent/API rejection):
+                # safe to clear pre-copy marker and continue fallback/retry.
                 failed_channels.append((chat_id, copy_exc))
                 logger.error("Batch18 storage copy failed for %s -> %s (continuing fallback): %s", movie_title, chat_id, copy_exc)
                 record["stage"] = "storage_copying"
@@ -19608,6 +19856,102 @@ async def batch18_retry_command(update: Update, context: ContextTypes.DEFAULT_TY
         finally:
             async with BATCH18_SESSION_LOCK:
                 _reset_batch18_session()
+
+
+async def batch18_storage_verify_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """
+    Safe operator-verified recovery for Batch18 `storage_review_required:<chat>` and
+    `storage_copy_pending:<chat>` items (including rows left in `processing` after a DB outage).
+
+    Usage:
+      /batch18storageverify list [batch_id]
+      /batch18storageverify <item_id> <chat_id> present <message_id>
+      /batch18storageverify <item_id> <chat_id> absent
+    """
+    if not update.effective_user or not is_admin(update.effective_user.id):
+        return
+    admin_id = update.effective_user.id
+    msg = update.effective_message or getattr(update, "message", None)
+    args = list(context.args or [])
+    usage = (
+        "Usage:\n"
+        "• Inspect: /batch18storageverify list [batch_id]\n"
+        "• Copy exists in channel: /batch18storageverify <item_id> <chat_id> present <message_id>\n"
+        "• Verified NOT in channel: /batch18storageverify <item_id> <chat_id> absent"
+    )
+    if len(args) in (1, 2) and str(args[0]).lower() == "list":
+        batch_id_filter = str(args[1]).strip() if len(args) == 2 else None
+        try:
+            reviews = await run_async(_batch18_pending_storage_reviews, admin_id, batch_id_filter)
+        except Exception as exc:
+            await _safe_batch_reply(msg, f"❌ Inspection failed: {exc}")
+            return
+        if not reviews:
+            scope = f" in batch {batch_id_filter}" if batch_id_filter else ""
+            await _safe_batch_reply(msg, f"✅ No Batch18 storage review items found{scope}.")
+            return
+        lines = ["⚠️ Batch18 storage copies needing operator verification:"]
+        for rv in reviews[:15]:
+            lines.append(
+                f"• Item {rv['id']} (batch={rv['batch_id']}): {rv['file_name'][:55]} | "
+                f"chat={rv['pending_chat']} | state={rv['state']} | stage={rv['stage']} | "
+                f"confirmed={list(rv['storage_map'].keys())} | {rv['error_class'] or 'PendingReview'}"
+            )
+        lines.append("\n" + usage)
+        await _safe_batch_reply(msg, "\n".join(lines))
+        return
+
+    if len(args) not in (3, 4):
+        await _safe_batch_reply(msg, usage)
+        return
+
+    try:
+        item_id = int(args[0])
+        expected_chat = int(args[1])
+    except ValueError:
+        await _safe_batch_reply(msg, usage)
+        return
+
+    ver = str(args[2]).strip().lower()
+    confirmed_msg_id = None
+    if ver == "present":
+        if len(args) != 4:
+            await _safe_batch_reply(msg, usage)
+            return
+        try:
+            confirmed_msg_id = int(args[3])
+        except ValueError:
+            await _safe_batch_reply(msg, usage)
+            return
+    elif ver == "absent":
+        if len(args) != 3:
+            await _safe_batch_reply(msg, usage)
+            return
+    else:
+        await _safe_batch_reply(msg, usage)
+        return
+
+    try:
+        res = await run_async(
+            _batch18_resolve_storage_review,
+            item_id,
+            admin_id,
+            verification=ver,
+            confirmed_message_id=confirmed_msg_id,
+            expected_chat_id=expected_chat,
+        )
+        # Clear stale in-memory failed cache so /retry18 reloads the updated DB storage_map
+        if LAST_BATCH18_STATE.get("admin_id") == admin_id:
+            LAST_BATCH18_STATE["failed_records"] = []
+        await _safe_batch_reply(
+            msg,
+            f"✅ Verified Batch18 item {res['item_id']} ({res['verification']} on {res['resolved_chat']}). "
+            f"Storage review cleared and item queued for safe resume.\n"
+            f"Confirmed storage_map: {res['storage_map']}\n"
+            f"Resume with: /retry18",
+        )
+    except (ValueError, RuntimeError) as exc:
+        await _safe_batch_reply(msg, f"❌ {exc}")
 
 
 async def batch18_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -23281,7 +23625,9 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
     from services.batch18_automation import build_batch18_title_groups
     from services.batch18_metadata import reconcile_batch18_identity
     from services.channel_ingest import (
+        is_ambiguous_storage_copy_error,
         is_permanent_ingest_error,
+        is_safe_floodwait_error,
         seed_zero_hop_storage_map,
     )
 
@@ -23576,6 +23922,7 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
 
                 primary_channel = storage_channels[0] if storage_channels else None
                 shutdown_interrupted = False
+                ambiguous_review_required = False
                 failed_channels = []
                 for target_chat in missing_channels:
                     _assert_lease_alive()
@@ -23583,8 +23930,9 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                         shutdown_interrupted = True
                         break
                     # Write-ahead pre-copy intent checkpoint: durably records target_chat
-                    # BEFORE Telegram copy so a post-copy storage_map checkpoint failure
-                    # or restart escalates to explicit review instead of blindly repeating copy.
+                    # BEFORE Telegram copy so a post-copy storage_map checkpoint failure,
+                    # ambiguous copy error, or restart escalates to explicit review instead
+                    # of blindly repeating the copy.
                     pending_stage = f"storage_copy_pending:{target_chat}"
                     it["stage"] = pending_stage
                     await _fenced_checkpoint(
@@ -23617,6 +23965,55 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                         await _fenced_checkpoint(item_id, stage="storage_copying")
                         continue
                     except Exception as copy_exc:
+                        if is_safe_floodwait_error(copy_exc):
+                            delay_val = getattr(copy_exc, "retry_after", 30)
+                            if isinstance(delay_val, timedelta):
+                                delay_val = delay_val.total_seconds()
+                            failed_channels.append((target_chat, copy_exc, float(delay_val)))
+                            logger.warning(
+                                "⚠️ ChannelIngest storage copy FloodWait for chat=%s (retry_after=%ss); trying remaining fallback channels.",
+                                target_chat,
+                                delay_val,
+                            )
+                            it["stage"] = "storage_copying"
+                            await _fenced_checkpoint(item_id, stage="storage_copying")
+                            continue
+
+                        if is_ambiguous_storage_copy_error(copy_exc):
+                            # Uncertain Telegram copy outcome (TimedOut, NetworkError, ConnectionError,
+                            # asyncio.TimeoutError, etc.): DO NOT clear storage_copy_pending, DO NOT
+                            # retry this channel, and DO NOT continue fallback. Preserve confirmed
+                            # storage_map entries and escalate to dead_letter + storage_review_required.
+                            review_stage = f"storage_review_required:{target_chat}"
+                            err_msg = _sanitize_db_error(copy_exc) or str(copy_exc)[:180]
+                            it["stage"] = review_stage
+                            logger.error(
+                                "🛑 ChannelIngest ambiguous storage copy for item=%s chat=%s (%s); "
+                                "halting without retry/fallback and escalating to review",
+                                item_id,
+                                target_chat,
+                                type(copy_exc).__name__,
+                            )
+                            await run_async(
+                                repo.mark_item_retry_or_dlq,
+                                item_id,
+                                lease_token,
+                                attempts=it["attempts"],
+                                max_attempts=it["max_attempts"],
+                                error_class="StorageCopyOutcomeUnknown",
+                                error_detail=(
+                                    f"Ambiguous Telegram copy failure on {target_chat} "
+                                    f"({type(copy_exc).__name__}): {err_msg} — verify storage channel before retrying"
+                                ),
+                                stage=review_stage,
+                                force_dlq=True,
+                            )
+                            ambiguous_review_required = True
+                            failed_count += 1
+                            break
+
+                        # Proven NOT copied by Telegram (definite permanent/API rejection):
+                        # safe to clear pre-copy marker and try remaining fallback channels.
                         failed_channels.append((target_chat, copy_exc, None))
                         logger.warning(
                             "⚠️ ChannelIngest storage copy failed for chat=%s (%s); trying remaining fallback channels.",
@@ -23662,7 +24059,7 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                         raise
                     await asyncio.sleep(0.25)
 
-                if shutdown_interrupted:
+                if shutdown_interrupted or ambiguous_review_required:
                     continue
 
                 if storage_channels and not storage_map:
@@ -24111,6 +24508,102 @@ async def ingest_resume_command(update: Update, context: ContextTypes.DEFAULT_TY
     await update.message.reply_text(msg, parse_mode="HTML")
 
 
+async def ingest_storage_verify_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """
+    Safe operator-verified recovery for Distributed Channel Ingest
+    `storage_review_required:<chat>` and `storage_copy_pending:<chat>` items
+    (including rows left in `claimed` or `dead_letter` after a DB outage).
+
+    Usage:
+      /ingeststorageverify list [normal|adult]
+      /ingeststorageverify <item_id> <chat_id> present <message_id>
+      /ingeststorageverify <item_id> <chat_id> absent
+    """
+    if not update.effective_user or not is_admin(update.effective_user.id):
+        return
+    msg = update.effective_message or getattr(update, "message", None)
+    args = list(context.args or [])
+    usage = (
+        "Usage:\n"
+        "• Inspect: /ingeststorageverify list [normal|adult]\n"
+        "• Copy exists in channel: /ingeststorageverify <item_id> <chat_id> present <message_id>\n"
+        "• Verified NOT in channel: /ingeststorageverify <item_id> <chat_id> absent"
+    )
+    repo = _get_ingest_repo(background=False)
+
+    if len(args) in (1, 2) and str(args[0]).lower() == "list":
+        mode_filter = str(args[1]).strip().lower() if len(args) == 2 else None
+        if mode_filter and mode_filter not in ("normal", "adult"):
+            await _safe_batch_reply(msg, usage)
+            return
+        try:
+            reviews = await run_interactive(repo.list_storage_review_items, mode=mode_filter)
+        except Exception as exc:
+            await _safe_batch_reply(msg, f"❌ Inspection failed: {exc}")
+            return
+        if not reviews:
+            scope = f" ({mode_filter})" if mode_filter else ""
+            await _safe_batch_reply(msg, f"✅ No ChannelIngest storage review items found{scope}.")
+            return
+        lines = ["⚠️ ChannelIngest storage copies needing operator verification:"]
+        for rv in reviews[:15]:
+            lines.append(
+                f"• Item #{rv['id']} [{rv['mode']}]: {(rv['detected_title'] or rv['file_name'])[:50]} | "
+                f"chat={rv['pending_chat']} | state={rv['state']} | stage={rv['stage']} | "
+                f"confirmed={list(rv['storage_map'].keys())} | {rv['error_class'] or 'PendingReview'}"
+            )
+        lines.append("\n" + usage)
+        await _safe_batch_reply(msg, "\n".join(lines))
+        return
+
+    if len(args) not in (3, 4):
+        await _safe_batch_reply(msg, usage)
+        return
+
+    try:
+        item_id = int(args[0])
+        expected_chat = int(args[1])
+    except ValueError:
+        await _safe_batch_reply(msg, usage)
+        return
+
+    ver = str(args[2]).strip().lower()
+    confirmed_msg_id = None
+    if ver == "present":
+        if len(args) != 4:
+            await _safe_batch_reply(msg, usage)
+            return
+        try:
+            confirmed_msg_id = int(args[3])
+        except ValueError:
+            await _safe_batch_reply(msg, usage)
+            return
+    elif ver == "absent":
+        if len(args) != 3:
+            await _safe_batch_reply(msg, usage)
+            return
+    else:
+        await _safe_batch_reply(msg, usage)
+        return
+
+    try:
+        res = await run_interactive(
+            repo.resolve_storage_review,
+            item_id,
+            verification=ver,
+            confirmed_message_id=confirmed_msg_id,
+            expected_chat_id=expected_chat,
+        )
+        await _safe_batch_reply(
+            msg,
+            f"✅ Verified ChannelIngest item #{res['item_id']} ({res['verification']} on {res['resolved_chat']}). "
+            f"Storage review cleared and item requeued to pending.\n"
+            f"Confirmed storage_map: {res['storage_map']}",
+        )
+    except (ValueError, RuntimeError) as exc:
+        await _safe_batch_reply(msg, f"❌ {exc}")
+
+
 # ==================== MULTI-BOT SETUP (REPLACES OLD MAIN) ====================
 
 def register_handlers(application: Application):
@@ -24213,6 +24706,7 @@ def register_handlers(application: Application):
     application.add_handler(CommandHandler("done18", batch18_done))
     application.add_handler(CommandHandler("status18", batch18_status_command))
     application.add_handler(CommandHandler("retry18", batch18_retry_command))
+    application.add_handler(CommandHandler("batch18storageverify", batch18_storage_verify_command))
     application.add_handler(CommandHandler("cancel18", batch18_cancel))
 
     
@@ -24258,6 +24752,7 @@ def register_handlers(application: Application):
     application.add_handler(CommandHandler("ingestflush", ingest_flush_command))
     application.add_handler(CommandHandler("ingestpause", ingest_pause_command))
     application.add_handler(CommandHandler("ingestresume", ingest_resume_command))
+    application.add_handler(CommandHandler("ingeststorageverify", ingest_storage_verify_command))
     application.add_handler(
         MessageHandler(
             filters.UpdateType.CHANNEL_POST & (filters.Document.ALL | filters.VIDEO),
