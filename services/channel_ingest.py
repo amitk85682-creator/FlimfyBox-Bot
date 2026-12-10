@@ -559,20 +559,40 @@ class ChannelIngestRepository:
                     """
                     UPDATE channel_ingest_queue
                     SET state = CASE
+                            WHEN COALESCE(stage, '') LIKE 'storage_copy_pending:%'
+                              OR COALESCE(stage, '') LIKE 'storage_review_required:%'
+                                THEN 'dead_letter'
                             WHEN attempts >= max_attempts THEN 'dead_letter'
                             ELSE 'pending'
+                        END,
+                        stage = CASE
+                            WHEN COALESCE(stage, '') LIKE 'storage_copy_pending:%'
+                                THEN 'storage_review_required:' || SUBSTRING(stage FROM LENGTH('storage_copy_pending:') + 1)
+                            ELSE stage
                         END,
                         leased_by = NULL,
                         lease_token = NULL,
                         lease_expires_at = NULL,
                         next_retry_at = CURRENT_TIMESTAMP,
                         error_class = CASE
+                            WHEN COALESCE(stage, '') LIKE 'storage_copy_pending:%'
+                              OR COALESCE(stage, '') LIKE 'storage_review_required:%'
+                                THEN 'StorageCopyCheckpointFailed'
                             WHEN attempts >= max_attempts THEN COALESCE(error_class, 'LeaseExpiredMaxAttempts')
                             ELSE 'LeaseReclaimed'
                         END,
                         error_detail = CASE
+                            WHEN COALESCE(stage, '') LIKE 'storage_copy_pending:%'
+                              OR COALESCE(stage, '') LIKE 'storage_review_required:%'
+                                THEN 'Telegram copy may have succeeded before storage_map checkpoint failed; verify storage channel before retrying'
                             WHEN attempts >= max_attempts THEN COALESCE(error_detail, 'Worker crashed repeatedly before completion')
                             ELSE 'Reclaimed after worker lease expired; resuming from last checkpoint'
+                        END,
+                        completed_at = CASE
+                            WHEN COALESCE(stage, '') LIKE 'storage_copy_pending:%'
+                              OR COALESCE(stage, '') LIKE 'storage_review_required:%'
+                                THEN CURRENT_TIMESTAMP
+                            ELSE completed_at
                         END,
                         updated_at = CURRENT_TIMESTAMP
                     WHERE state = 'claimed'
@@ -1023,6 +1043,32 @@ class ChannelIngestRepository:
         try:
             with conn.cursor() as cur:
                 if requeue_unfinished and item_ids:
+                    cur.execute(
+                        """
+                        UPDATE channel_ingest_queue
+                        SET state = 'dead_letter',
+                            stage = CASE
+                                WHEN COALESCE(stage, '') LIKE 'storage_copy_pending:%'
+                                    THEN 'storage_review_required:' || SUBSTRING(stage FROM LENGTH('storage_copy_pending:') + 1)
+                                ELSE stage
+                            END,
+                            leased_by = NULL,
+                            lease_token = NULL,
+                            lease_expires_at = NULL,
+                            error_class = 'StorageCopyCheckpointFailed',
+                            error_detail = 'Telegram copy may have succeeded before storage_map checkpoint failed; verify storage channel before retrying',
+                            completed_at = CURRENT_TIMESTAMP,
+                            updated_at = CURRENT_TIMESTAMP
+                        WHERE id = ANY(%s)
+                          AND state = 'claimed'
+                          AND lease_token = %s
+                          AND (
+                              COALESCE(stage, '') LIKE 'storage_copy_pending:%'
+                              OR COALESCE(stage, '') LIKE 'storage_review_required:%'
+                          )
+                        """,
+                        (list(item_ids), lease_token),
+                    )
                     next_state = "retry_wait" if retry_delay_seconds > 0 else "pending"
                     cur.execute(
                         """
@@ -1036,6 +1082,8 @@ class ChannelIngestRepository:
                         WHERE id = ANY(%s)
                           AND state = 'claimed'
                           AND lease_token = %s
+                          AND COALESCE(stage, '') NOT LIKE 'storage_copy_pending:%'
+                          AND COALESCE(stage, '') NOT LIKE 'storage_review_required:%'
                         """,
                         (next_state, float(max(0.0, retry_delay_seconds)), list(item_ids), lease_token),
                     )
@@ -1183,7 +1231,11 @@ class ChannelIngestRepository:
         if not conn:
             return 0
         try:
-            where = ["state IN ('dead_letter', 'retry_wait')"]
+            where = [
+                "state IN ('dead_letter', 'retry_wait')",
+                "COALESCE(stage, '') NOT LIKE 'storage_copy_pending:%'",
+                "COALESCE(stage, '') NOT LIKE 'storage_review_required:%'",
+            ]
             params: List[Any] = []
             if item_id is not None:
                 where.append("id = %s")

@@ -309,6 +309,7 @@ class TestBatch18StorageFailoverMatrix(unittest.TestCase):
                                             it["detected_title"],
                                             it["detected_year"],
                                             dict(it["storage_map"]),
+                                            it.get("stage", "accepted"),
                                         )
                                     )
                             return out
@@ -568,6 +569,66 @@ class TestBatch18StorageFailoverMatrix(unittest.TestCase):
         self.assertEqual(store["items"][101]["error_class"], "BackupChannelPermanentError")
         self.assertIn("permanent Backup DB failure", store["items"][101]["error_detail"])
         self.assertEqual(store["movie_files"][0]["main_url"], MAIN_URL_501)
+
+    def test_batch18_restart_after_confirmed_copy_and_failed_checkpoint_blocks_blind_retry(self):
+        # Process 1: pre-copy intent succeeds, Main DB copy succeeds (501),
+        # then post-copy storage_map checkpoint AND best-effort review write both fail (DB outage).
+        ns_p1, shared_db = self._build_batch18_env()
+        db_outage = {"down": False}
+        orig_update = ns_p1["_batch18_db_update_item"]
+
+        def _flaky_update(item_id, **fields):
+            if db_outage["down"] or fields.get("storage_map"):
+                db_outage["down"] = True
+                return False
+            return orig_update(item_id, **fields)
+
+        ns_p1["_batch18_db_update_item"] = _flaky_update
+        calls_p1 = []
+
+        async def _copy_p1(chat_id):
+            calls_p1.append(chat_id)
+            return types.SimpleNamespace(message_id=501 if chat_id == MAIN_DB else 602)
+
+        with self.assertRaises(ns_p1["_Batch18CheckpointError"]):
+            asyncio.run(
+                ns_p1["_batch18_upload_and_save_file"](
+                    types.SimpleNamespace(bot=None), 42, "Sample", "Hindi", self._make_record(_copy_p1), "sample|2026"
+                )
+            )
+        self.assertEqual(calls_p1, [MAIN_DB])
+        # Pre-copy write-ahead stage is durably persisted even though DB died after Telegram copy
+        self.assertEqual(shared_db["items"][101]["stage"], f"storage_copy_pending:{MAIN_DB}")
+        self.assertEqual(shared_db["movie_files"], [])
+
+        # Process 2 (after restart, DB is back):
+        # 1) Ordinary failed-item fetch MUST NOT return the uncertain item
+        shared_db["items"][101]["state"] = "failed"
+        ns_p2, _ = self._build_batch18_env(store=shared_db)
+        _, retry_candidates = ns_p2["_batch18_db_get_failed_items"](admin_id=1001)
+        self.assertEqual(retry_candidates, [])
+
+        # 2) Even if directly invoked with persisted DB record, it MUST escalate to
+        #    storage_review_required and NEVER blindly repeat the uncertain copy!
+        calls_p2 = []
+
+        async def _copy_p2(chat_id):
+            calls_p2.append(chat_id)
+            return types.SimpleNamespace(message_id=999)
+
+        reloaded = self._make_record(_copy_p2, storage_map=shared_db["items"][101]["storage_map"])
+        reloaded["stage"] = shared_db["items"][101]["stage"]
+        res2 = asyncio.run(
+            ns_p2["_batch18_upload_and_save_file"](
+                types.SimpleNamespace(bot=None), 42, "Sample", "Hindi", reloaded, "sample|2026"
+            )
+        )
+        self.assertEqual(calls_p2, [])
+        self.assertEqual(res2["status"], "review_required")
+        self.assertEqual(res2["error_class"], "StorageCopyCheckpointFailed")
+        self.assertEqual(shared_db["items"][101]["stage"], f"storage_review_required:{MAIN_DB}")
+        self.assertEqual(shared_db["items"][101]["error_class"], "StorageCopyCheckpointFailed")
+        self.assertEqual(shared_db["movie_files"], [])
 
 
 # =============================================================================
@@ -894,6 +955,74 @@ class TestSuperBatchStorageFailoverMatrix(unittest.TestCase):
         self.assertEqual(store["row"]["storage_map"], {})
         self.assertEqual(store["committed"], [])
 
+    def test_superbatch_unclassified_backup_error_recorded_and_never_marked_succeeded(self):
+        class _TelegramError(Exception):
+            pass
+
+        _TelegramError.__name__ = "TelegramError"
+
+        class _BadRequest(Exception):
+            pass
+
+        _BadRequest.__name__ = "BadRequest"
+
+        for exc_cls, err_msg in (
+            (_TelegramError, "Internal server error 500"),
+            (_BadRequest, "MESSAGE_TOO_LONG"),
+        ):
+            with self.subTest(exc_cls=exc_cls.__name__):
+                ns, store = self._build_superbatch_env()
+                calls_1 = []
+
+                async def _copy_unclassified(chat_id, _cls=exc_cls, _msg=err_msg):
+                    calls_1.append(chat_id)
+                    if chat_id == MAIN_DB:
+                        return types.SimpleNamespace(message_id=505)
+                    raise _cls(_msg)
+
+                res1 = asyncio.run(
+                    ns["_pm_save_file"](
+                        self._make_message(_copy_unclassified),
+                        types.SimpleNamespace(),
+                        batch_item_id=207,
+                        batch_state={"movie_id": 42, "movie_title": "Movie", "language": "Hindi", "file_count": 0},
+                    )
+                )
+                # Must NEVER silently mark two-channel replication succeeded!
+                self.assertIsNone(res1)
+                self.assertEqual(calls_1, [MAIN_DB, BACKUP_DB])
+                self.assertEqual(store["row"]["state"], "failed")
+                self.assertEqual(store["row"]["stage"], "storage_copying")
+                self.assertEqual(store["row"]["storage_map"], {str(MAIN_DB): 505})
+                self.assertIsNone(store["row"]["storage_pending_chat"])
+                self.assertEqual(store["row"]["error_class"], exc_cls.__name__)
+                self.assertIn("unclassified Backup DB failure", store["row"]["error_detail"])
+                self.assertEqual(store["committed"], [])
+
+                # Once resolved, retry copies ONLY Backup DB and never repeats Main DB
+                calls_2 = []
+
+                async def _copy_retry_ok(chat_id):
+                    calls_2.append(chat_id)
+                    if chat_id == MAIN_DB:
+                        raise AssertionError("Main DB MUST NOT repeat on retry!")
+                    return types.SimpleNamespace(message_id=606)
+
+                res2 = asyncio.run(
+                    ns["_pm_save_file"](
+                        self._make_message(_copy_retry_ok),
+                        types.SimpleNamespace(),
+                        batch_item_id=207,
+                        batch_state={"movie_id": 42, "movie_title": "Movie", "language": "Hindi", "file_count": 0},
+                    )
+                )
+                self.assertEqual(res2, "1080p WEB-DL")
+                self.assertEqual(calls_2, [BACKUP_DB])
+                self.assertEqual(store["row"]["state"], "succeeded")
+                self.assertEqual(store["row"]["storage_map"], {str(MAIN_DB): 505, str(BACKUP_DB): 606})
+                self.assertIsNone(store["row"]["error_class"])
+                self.assertEqual(store["committed"][0][3], MAIN_URL_505)
+
 
 # =============================================================================
 # 4. Pipeline 3: Distributed Channel Ingest Failover Matrix (Scenarios A–F)
@@ -1217,6 +1346,480 @@ class TestChannelIngestStorageFailoverMatrix(unittest.TestCase):
         self.assertEqual(store["item"]["storage_map"], {})
         self.assertEqual(store["committed"], [])
         self.assertEqual(store["terminals"], [])
+
+    def test_ingest_restart_after_confirmed_copy_and_failed_checkpoint_escalates_to_review(self):
+        from services.channel_ingest import ChannelIngestRepository
+
+        # 1) Verify DB repository SQL guards (reclaim_expired_leases, release_group_lease, retry_dead_letters)
+        class _SqlCur:
+            def __init__(self):
+                self.queries = []
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def execute(self, sql, params=None):
+                self.queries.append((sql, params))
+
+            def fetchall(self):
+                return [(301,)]
+
+        class _SqlConn:
+            def __init__(self, cur):
+                self._cur = cur
+
+            def cursor(self):
+                return self._cur
+
+            def commit(self):
+                pass
+
+            def rollback(self):
+                pass
+
+        cur = _SqlCur()
+        repo_sql = ChannelIngestRepository(lambda: _SqlConn(cur), lambda c: None)
+        repo_sql.reclaim_expired_leases()
+        reclaim_sql = cur.queries[1][0]
+        self.assertIn("storage_copy_pending:%", reclaim_sql)
+        self.assertIn("storage_review_required:", reclaim_sql)
+        self.assertIn("StorageCopyCheckpointFailed", reclaim_sql)
+
+        cur.queries.clear()
+        repo_sql.release_group_lease([301], "lock-1", "lease-1", requeue_unfinished=True)
+        self.assertIn("storage_review_required:", cur.queries[0][0])
+        self.assertIn("NOT LIKE 'storage_copy_pending:%'", cur.queries[1][0])
+
+        cur.queries.clear()
+        repo_sql.retry_dead_letters()
+        self.assertIn("NOT LIKE 'storage_copy_pending:%'", cur.queries[0][0])
+        self.assertIn("NOT LIKE 'storage_review_required:%'", cur.queries[0][0])
+
+        # 2) Worker A: pre-copy checkpoint persists `storage_copy_pending:<MAIN_DB>`,
+        #    Main DB copy succeeds (505), then post-copy storage_map checkpoint fails (DB outage).
+        ns_a, repo_a, shared_db = self._build_ingest_env(fail_checkpoint_on_storage_map=True)
+        # Simulate complete DB outage during post-copy cleanup so mark_item_retry_or_dlq doesn't mutate DB
+        repo_a.mark_item_retry_or_dlq = lambda *a, **kw: "dead_letter"
+        calls_a = []
+
+        async def _copy_a(chat_id, from_chat_id, message_id):
+            calls_a.append(chat_id)
+            return types.SimpleNamespace(message_id=505 if chat_id == MAIN_DB else 606)
+
+        p1, f1 = asyncio.run(
+            ns_a["_process_channel_ingest_group"](
+                self._make_app(_copy_a),
+                repo_a,
+                "worker-a",
+                self._make_claimed([dict(shared_db["item"])], "lock-1", "lease-a"),
+            )
+        )
+        self.assertEqual((p1, f1), (0, 0))
+        self.assertEqual(calls_a, [MAIN_DB])
+        # Pre-copy intent stage is durably recorded even after post-copy checkpoint failure
+        self.assertEqual(shared_db["item"]["stage"], f"storage_copy_pending:{MAIN_DB}")
+        self.assertEqual(shared_db["committed"], [])
+
+        # 3) Worker B after process restart: receives row with `storage_copy_pending:<MAIN_DB>`,
+        #    escalates immediately to dead_letter + `storage_review_required:<MAIN_DB>` with ZERO copy calls!
+        ns_b, repo_b, _ = self._build_ingest_env(store=shared_db)
+        calls_b = []
+
+        async def _copy_b(chat_id, from_chat_id, message_id):
+            calls_b.append(chat_id)
+            return types.SimpleNamespace(message_id=999)
+
+        reloaded = dict(shared_db["item"])
+        reloaded["attempts"] = 2
+        p2, f2 = asyncio.run(
+            ns_b["_process_channel_ingest_group"](
+                self._make_app(_copy_b),
+                repo_b,
+                "worker-b",
+                self._make_claimed([reloaded], "lock-1", "lease-b"),
+            )
+        )
+        self.assertEqual((p2, f2), (0, 1))
+        self.assertEqual(calls_b, [])
+        self.assertEqual(shared_db["item"]["state"], "dead_letter")
+        self.assertEqual(shared_db["item"]["stage"], f"storage_review_required:{MAIN_DB}")
+        self.assertEqual(shared_db["item"]["error_class"], "StorageCopyCheckpointFailed")
+        self.assertEqual(shared_db["committed"], [])
+
+
+# =============================================================================
+# 5. SuperBatch Ambiguous Storage Operator Recovery Tests
+# =============================================================================
+class TestSuperBatchAmbiguousStorageRecovery(unittest.TestCase):
+    def _build_recovery_env(self, initial_row=None):
+        nodes = _extract_main_defs(
+            {
+                "_batch_pending_storage_reviews",
+                "_batch_resolve_ambiguous_storage",
+                "batch_storage_verify_command",
+                "_pm_save_file",
+                "_pm_save_file_locked",
+            }
+        )
+        db_store = {
+            "batch_status": "completed_with_errors",
+            "admin_id": 101,
+            "row": dict(
+                initial_row
+                or {
+                    "id": 501,
+                    "batch_id": "batch-ambig-1",
+                    "state": "pending",
+                    "stage": "accepted",
+                    "storage_map": {},
+                    "storage_pending_chat": None,
+                    "retry_after_at": None,
+                    "error_class": None,
+                    "error_detail": None,
+                }
+            ),
+            "committed": [],
+            "replies": [],
+        }
+
+        class _Cur:
+            rowcount = 1
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def execute(self, sql, params=None):
+                self._sql = sql
+                self._params = params
+                r = db_store["row"]
+                if "UPDATE ingestion_batch_items" in sql and "storage_pending_chat = NULL" in sql:
+                    next_stage, smap_json, item_id, pending_chat = params
+                    if item_id == r["id"] and r["storage_pending_chat"] == pending_chat:
+                        r["state"] = "pending"
+                        r["stage"] = next_stage
+                        r["storage_map"] = json.loads(smap_json)
+                        r["storage_pending_chat"] = None
+                        r["error_class"] = None
+                        r["error_detail"] = None
+                        r["retry_after_at"] = None
+                        self.rowcount = 1
+                    else:
+                        self.rowcount = 0
+                elif "UPDATE ingestion_batches" in sql:
+                    db_store["batch_status"] = "processing"
+                    self.rowcount = 1
+
+            def fetchone(self):
+                r = db_store["row"]
+                if "FOR UPDATE OF i" in self._sql:
+                    item_id, admin_id = self._params
+                    if item_id == r["id"] and admin_id == db_store["admin_id"]:
+                        return (
+                            r["id"],
+                            r["batch_id"],
+                            r["state"],
+                            r["stage"],
+                            dict(r["storage_map"]),
+                            r["storage_pending_chat"],
+                        )
+                    return None
+                return None
+
+            def fetchall(self):
+                r = db_store["row"]
+                if "storage_pending_chat IS NOT NULL" in self._sql:
+                    batch_id, admin_id = self._params
+                    if batch_id == r["batch_id"] and admin_id == db_store["admin_id"] and r["storage_pending_chat"] is not None:
+                        return [
+                            (
+                                r["id"],
+                                "Movie.2026.1080p.mkv",
+                                r["state"],
+                                r["stage"],
+                                dict(r["storage_map"]),
+                                r["storage_pending_chat"],
+                                r["error_class"],
+                                r["error_detail"],
+                            )
+                        ]
+                return []
+
+        class _Conn:
+            def cursor(self):
+                return _Cur()
+
+            def commit(self):
+                pass
+
+            def rollback(self):
+                pass
+
+        async def _run_async(fn, *args, **kwargs):
+            return fn(*args, **kwargs)
+
+        async def _fallback_extract(_text):
+            return {"language": "Hindi", "extra_info": ""}
+
+        async def _safe_reply(msg, text, **kwargs):
+            db_store["replies"].append(text)
+
+        def _update_item(item_id, **fields):
+            r = db_store["row"]
+            for k in (
+                "state",
+                "stage",
+                "storage_pending_chat",
+                "retry_after_at",
+                "error_class",
+                "error_detail",
+            ):
+                if k in fields:
+                    r[k] = fields[k]
+            if "storage_map" in fields and fields["storage_map"] is not None:
+                r["storage_map"] = dict(fields["storage_map"])
+
+        def _fetch_item(item_id):
+            r = db_store["row"]
+            return (
+                item_id, r["batch_id"], 1001, 555, 2001, "document",
+                "fid-1", "uid-1", "Movie.2026.1080p.mkv", 1024 * 1024 * 900,
+                "Movie 2026 1080p", {"reviewed_movie_id": 42},
+                r["state"], r["stage"], 0, 42, None,
+                dict(r["storage_map"]), r["storage_pending_chat"],
+                r["retry_after_at"], r["error_class"], r["error_detail"],
+            )
+
+        def _commit_spy(*args):
+            db_store["committed"].append(args)
+            return (777, 0)
+
+        ns = {
+            "asyncio": asyncio,
+            "json": json,
+            "logger": logging.getLogger("test_ambig_recovery"),
+            "datetime": datetime,
+            "timedelta": timedelta,
+            "timezone": timezone,
+            "Optional": __import__("typing").Optional,
+            "Update": object,
+            "ContextTypes": types.SimpleNamespace(DEFAULT_TYPE=object),
+            "RetryAfter": _RetryAfter,
+            "is_admin": lambda uid: uid == 101,
+            "_safe_batch_reply": _safe_reply,
+            "_FILE_SAVE_LOCKS": {},
+            "_FILE_SAVE_LOCKS_GUARD": asyncio.Lock(),
+            "BATCH_SESSION": {"active": False, "movie_id": 42, "movie_title": "Movie", "language": "Hindi"},
+            "get_db_connection": lambda: _Conn(),
+            "close_db_connection": lambda c: None,
+            "run_async": _run_async,
+            "_batch_item_update": _update_item,
+            "_batch_item_fetch": _fetch_item,
+            "get_readable_file_size": lambda sz: "900 MB",
+            "fallback_extraction": _fallback_extract,
+            "strip_caption_junk": lambda s: s,
+            "generate_quality_label": lambda text, sz, lang: "1080p WEB-DL",
+            "_merge_quality_labels": lambda a, b: a or b or "1080p",
+            "_merge_csv_values": lambda a, b: a or b or "Hindi",
+            "_merge_extra_info": lambda a, b: a or b or "",
+            "_precheck_batch_file": lambda *a, **kw: (None, False, None),
+            "get_storage_channels": lambda: [MAIN_DB, BACKUP_DB],
+            "_commit_batch_file": _commit_spy,
+        }
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), str(MAIN_PY), "exec"), ns)
+        return ns, db_store
+
+    def _make_message(self, copy_fn):
+        doc = types.SimpleNamespace(
+            file_name="Movie.2026.1080p.mkv",
+            file_size=1024 * 1024 * 900,
+            file_id="fid-1",
+            file_unique_id="uid-1",
+            thumbnail=None,
+            thumb=None,
+        )
+
+        class _Msg:
+            document = doc
+            video = None
+            caption = ""
+            text = None
+
+            async def copy(self, chat_id):
+                return await copy_fn(chat_id)
+
+        return _Msg()
+
+    def test_rejects_unverified_or_mismatched_ambiguous_storage_resolution(self):
+        ns, store = self._build_recovery_env(
+            initial_row={
+                "id": 501,
+                "batch_id": "batch-ambig-1",
+                "state": "unrecoverable",
+                "stage": "storage_copying",
+                "storage_map": {str(MAIN_DB): 505},
+                "storage_pending_chat": BACKUP_DB,
+                "retry_after_at": None,
+                "error_class": "PartialStorageCopyOutcomeUnknown",
+                "error_detail": "ambiguous backup",
+            }
+        )
+        resolve = ns["_batch_resolve_ambiguous_storage"]
+        # Rejects blind/invalid verification keywords
+        with self.assertRaises(ValueError):
+            resolve(501, 101, verification="clear")
+        # Rejects 'present' without positive message_id
+        with self.assertRaises(ValueError):
+            resolve(501, 101, verification="present", confirmed_message_id=None, expected_pending_chat=BACKUP_DB)
+        with self.assertRaises(ValueError):
+            resolve(501, 101, verification="present", confirmed_message_id=0, expected_pending_chat=BACKUP_DB)
+        # Rejects 'absent' with unexpected message_id
+        with self.assertRaises(ValueError):
+            resolve(501, 101, verification="absent", confirmed_message_id=606, expected_pending_chat=BACKUP_DB)
+        # Rejects mismatched pending chat
+        with self.assertRaises(ValueError):
+            resolve(501, 101, verification="absent", expected_pending_chat=MAIN_DB)
+        # Rejects non-owner admin
+        with self.assertRaises(ValueError):
+            resolve(501, 999, verification="absent", expected_pending_chat=BACKUP_DB)
+        # Uncertainty marker remains untouched after all rejected calls
+        self.assertEqual(store["row"]["storage_pending_chat"], BACKUP_DB)
+        self.assertEqual(store["row"]["state"], "unrecoverable")
+
+    def test_operator_verified_present_completes_with_zero_duplicate_main_or_backup_copies(self):
+        ns, store = self._build_recovery_env()
+
+        # Step 1: Main DB succeeds (505), Backup DB hits ambiguous TimedOut
+        calls_initial = []
+
+        async def _copy_initial(chat_id):
+            calls_initial.append(chat_id)
+            if chat_id == MAIN_DB:
+                return types.SimpleNamespace(message_id=505)
+            raise _TimedOut("backup timeout")
+
+        res1 = asyncio.run(
+            ns["_pm_save_file"](
+                self._make_message(_copy_initial),
+                types.SimpleNamespace(),
+                batch_item_id=501,
+                batch_state={"movie_id": 42, "movie_title": "Movie", "language": "Hindi", "file_count": 0},
+            )
+        )
+        self.assertIsNone(res1)
+        self.assertEqual(calls_initial, [MAIN_DB, BACKUP_DB])
+        self.assertEqual(store["row"]["state"], "unrecoverable")
+        self.assertEqual(store["row"]["storage_pending_chat"], BACKUP_DB)
+        self.assertEqual(store["row"]["storage_map"], {str(MAIN_DB): 505})
+
+        # Step 2: Inspect via admin helper / command
+        reviews = ns["_batch_pending_storage_reviews"]("batch-ambig-1", 101)
+        self.assertEqual(len(reviews), 1)
+        self.assertEqual(reviews[0]["storage_pending_chat"], BACKUP_DB)
+
+        # Step 3: Operator checks Backup DB channel, confirms message 606 IS present -> verifies via command
+        update = types.SimpleNamespace(
+            effective_user=types.SimpleNamespace(id=101),
+            effective_message=types.SimpleNamespace(),
+        )
+        ctx = types.SimpleNamespace(args=["501", str(BACKUP_DB), "present", "606"])
+        asyncio.run(ns["batch_storage_verify_command"](update, ctx))
+        self.assertIn("Verified item 501", store["replies"][-1])
+        self.assertEqual(store["row"]["state"], "pending")
+        self.assertIsNone(store["row"]["storage_pending_chat"])
+        self.assertEqual(store["row"]["storage_map"], {str(MAIN_DB): 505, str(BACKUP_DB): 606})
+        self.assertEqual(store["batch_status"], "processing")
+
+        # Step 4: Resume item -> ZERO Telegram copies (neither Main DB nor Backup DB duplicated!)
+        calls_resume = []
+
+        async def _copy_must_not_duplicate(chat_id):
+            calls_resume.append(chat_id)
+            raise AssertionError(f"Channel {chat_id} MUST NOT be copied again after 'present' verification!")
+
+        res2 = asyncio.run(
+            ns["_pm_save_file"](
+                self._make_message(_copy_must_not_duplicate),
+                types.SimpleNamespace(),
+                batch_item_id=501,
+                batch_state={"movie_id": 42, "movie_title": "Movie", "language": "Hindi", "file_count": 0},
+            )
+        )
+        self.assertEqual(res2, "1080p WEB-DL")
+        self.assertEqual(calls_resume, [])
+        self.assertEqual(store["row"]["state"], "succeeded")
+        self.assertEqual(store["row"]["stage"], "completed")
+        self.assertIsNone(store["row"]["error_class"])
+        self.assertEqual(store["row"]["storage_map"], {str(MAIN_DB): 505, str(BACKUP_DB): 606})
+        self.assertEqual(len(store["committed"]), 1)
+        self.assertEqual(store["committed"][0][3], MAIN_URL_505)
+
+    def test_operator_verified_absent_clears_marker_and_copies_only_backup_once(self):
+        ns, store = self._build_recovery_env()
+
+        # Step 1: Main DB succeeds (505), Backup DB hits ambiguous NetworkError
+        calls_initial = []
+
+        async def _copy_initial(chat_id):
+            calls_initial.append(chat_id)
+            if chat_id == MAIN_DB:
+                return types.SimpleNamespace(message_id=505)
+            raise _NetworkError("connection dropped mid-upload")
+
+        res1 = asyncio.run(
+            ns["_pm_save_file"](
+                self._make_message(_copy_initial),
+                types.SimpleNamespace(),
+                batch_item_id=501,
+                batch_state={"movie_id": 42, "movie_title": "Movie", "language": "Hindi", "file_count": 0},
+            )
+        )
+        self.assertIsNone(res1)
+        self.assertEqual(store["row"]["state"], "unrecoverable")
+        self.assertEqual(store["row"]["storage_pending_chat"], BACKUP_DB)
+
+        # Step 2: Operator verifies Backup DB channel and confirms copy is ABSENT -> runs command
+        update = types.SimpleNamespace(
+            effective_user=types.SimpleNamespace(id=101),
+            effective_message=types.SimpleNamespace(),
+        )
+        ctx = types.SimpleNamespace(args=["501", str(BACKUP_DB), "absent"])
+        asyncio.run(ns["batch_storage_verify_command"](update, ctx))
+        self.assertIn("Verified item 501 (absent", store["replies"][-1])
+        self.assertEqual(store["row"]["state"], "pending")
+        self.assertIsNone(store["row"]["storage_pending_chat"])
+        self.assertEqual(store["row"]["storage_map"], {str(MAIN_DB): 505})
+
+        # Step 3: Resume item -> copies ONLY Backup DB once, NEVER repeats Main DB
+        calls_resume = []
+
+        async def _copy_backup_only(chat_id):
+            calls_resume.append(chat_id)
+            if chat_id == MAIN_DB:
+                raise AssertionError("Main DB MUST NOT be duplicated after 'absent' recovery!")
+            return types.SimpleNamespace(message_id=606)
+
+        res2 = asyncio.run(
+            ns["_pm_save_file"](
+                self._make_message(_copy_backup_only),
+                types.SimpleNamespace(),
+                batch_item_id=501,
+                batch_state={"movie_id": 42, "movie_title": "Movie", "language": "Hindi", "file_count": 0},
+            )
+        )
+        self.assertEqual(res2, "1080p WEB-DL")
+        self.assertEqual(calls_resume, [BACKUP_DB])
+        self.assertEqual(store["row"]["state"], "succeeded")
+        self.assertEqual(store["row"]["stage"], "completed")
+        self.assertIsNone(store["row"]["error_class"])
+        self.assertEqual(store["row"]["storage_map"], {str(MAIN_DB): 505, str(BACKUP_DB): 606})
+        self.assertEqual(len(store["committed"]), 1)
+        self.assertEqual(store["committed"][0][3], MAIN_URL_505)
 
 
 if __name__ == "__main__":

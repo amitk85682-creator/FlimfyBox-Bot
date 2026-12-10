@@ -4069,6 +4069,176 @@ def _batch_item_retry_failed(batch_id, admin_id):
         close_db_connection(conn)
 
 
+def _batch_pending_storage_reviews(batch_id: str, admin_id: int):
+    """Return ambiguous storage_pending_chat items requiring operator verification."""
+    conn = get_db_connection()
+    if not conn:
+        raise RuntimeError("Database unavailable while inspecting ambiguous storage items")
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT i.id, i.file_name, i.state, i.stage, i.storage_map,
+                       i.storage_pending_chat, i.error_class, i.error_detail
+                FROM ingestion_batch_items AS i
+                JOIN ingestion_batches AS b ON b.id = i.batch_id
+                WHERE i.batch_id = %s AND b.admin_id = %s
+                  AND i.storage_pending_chat IS NOT NULL
+                ORDER BY i.id ASC
+                """,
+                (batch_id, admin_id),
+            )
+            rows = cur.fetchall() or []
+            results = []
+            for r in rows:
+                smap = r[4]
+                if isinstance(smap, str):
+                    try:
+                        smap = json.loads(smap)
+                    except Exception:
+                        smap = {}
+                results.append({
+                    "id": int(r[0]),
+                    "file_name": r[1] or "",
+                    "state": r[2],
+                    "stage": r[3],
+                    "storage_map": dict(smap) if isinstance(smap, dict) else {},
+                    "storage_pending_chat": int(r[5]) if r[5] is not None else None,
+                    "error_class": r[6],
+                    "error_detail": r[7],
+                })
+            return results
+    finally:
+        close_db_connection(conn)
+
+
+def _batch_resolve_ambiguous_storage(
+    item_id: int,
+    admin_id: int,
+    *,
+    verification: str,
+    confirmed_message_id: Optional[int] = None,
+    expected_pending_chat: Optional[int] = None,
+) -> dict:
+    """
+    Operator-verified recovery for an ambiguous `storage_pending_chat` item.
+    Requires explicit verification ('present' with confirmed_message_id > 0, or 'absent')
+    and matching pending chat before clearing `storage_pending_chat` and requeuing the item.
+    Never blindly clears uncertainty or retries an unverified copy.
+    """
+    ver = str(verification or "").strip().lower()
+    if ver not in ("present", "absent"):
+        raise ValueError("Verification must be explicitly 'present' (with message_id) or 'absent'.")
+    if ver == "present":
+        if confirmed_message_id is None or int(confirmed_message_id) <= 0:
+            raise ValueError("Verification 'present' requires a positive confirmed_message_id from the channel.")
+        confirmed_message_id = int(confirmed_message_id)
+    else:
+        if confirmed_message_id is not None:
+            raise ValueError("Do not pass confirmed_message_id when verification is 'absent'.")
+
+    conn = get_db_connection()
+    if not conn:
+        raise RuntimeError("Database unavailable while resolving ambiguous storage item")
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT i.id, i.batch_id, i.state, i.stage, i.storage_map, i.storage_pending_chat
+                FROM ingestion_batch_items AS i
+                JOIN ingestion_batches AS b ON b.id = i.batch_id
+                WHERE i.id = %s AND b.admin_id = %s
+                FOR UPDATE OF i
+                """,
+                (int(item_id), int(admin_id)),
+            )
+            row = cur.fetchone()
+            if not row:
+                raise ValueError(f"Batch item {item_id} not found for this admin.")
+            _, batch_id, cur_state, cur_stage, raw_smap, pending_chat = row
+            if pending_chat is None:
+                raise ValueError(
+                    f"Batch item {item_id} has no ambiguous storage_pending_chat marker to resolve."
+                )
+            pending_chat = int(pending_chat)
+            if expected_pending_chat is not None and int(expected_pending_chat) != pending_chat:
+                raise ValueError(
+                    f"Pending chat mismatch for item {item_id}: expected {expected_pending_chat}, "
+                    f"actual storage_pending_chat is {pending_chat}."
+                )
+
+            if isinstance(raw_smap, str):
+                try:
+                    smap = json.loads(raw_smap)
+                except Exception:
+                    smap = {}
+            elif isinstance(raw_smap, dict):
+                smap = dict(raw_smap)
+            else:
+                smap = {}
+
+            if ver == "present":
+                smap[str(pending_chat)] = confirmed_message_id
+                next_stage = "storage_copying"
+            else:
+                next_stage = "storage_copying"
+
+            cur.execute(
+                """
+                UPDATE ingestion_batch_items
+                SET state = 'pending',
+                    stage = %s,
+                    storage_map = %s::jsonb,
+                    storage_pending_chat = NULL,
+                    attempts = 0,
+                    error_class = NULL,
+                    error_detail = NULL,
+                    retry_after_at = NULL,
+                    lease_owner = NULL,
+                    lease_until = NULL,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = %s AND storage_pending_chat = %s
+                """,
+                (next_stage, json.dumps(smap), int(item_id), pending_chat),
+            )
+            if cur.rowcount != 1:
+                raise RuntimeError(f"Failed to atomically clear storage_pending_chat for item {item_id}")
+
+            cur.execute(
+                """
+                UPDATE ingestion_batches
+                SET status = 'processing',
+                    completed_at = NULL,
+                    lease_owner = NULL,
+                    lease_until = NULL,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = %s AND admin_id = %s
+                  AND status IN ('collecting', 'processing', 'failed', 'completed_with_errors', 'completed')
+                """,
+                (batch_id, int(admin_id)),
+            )
+        conn.commit()
+        return {
+            "item_id": int(item_id),
+            "batch_id": batch_id,
+            "resolved_chat": pending_chat,
+            "verification": ver,
+            "confirmed_message_id": confirmed_message_id,
+            "storage_map": smap,
+            "state": "pending",
+            "stage": next_stage,
+            "storage_pending_chat": None,
+        }
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        raise
+    finally:
+        close_db_connection(conn)
+
+
 def _batch_items_retry_due(batch_id):
     """Requeue bounded failures that can safely be retried without an admin."""
     conn = get_db_connection()
@@ -13418,6 +13588,7 @@ async def _pm_save_file_locked(
     backup_retry_after_secs = None
     backup_known_transient_exc = None
     backup_permanent_errors = []
+    backup_unclassified_errors = []
     primary_failure_exc = None
     primary_channel = channels[0] if channels else None
     for chat_id in channels:
@@ -13480,6 +13651,8 @@ async def _pm_save_file_locked(
                         elif _is_known_transient_storage_err(retry_exc):
                             if backup_known_transient_exc is None:
                                 backup_known_transient_exc = retry_exc
+                        else:
+                            backup_unclassified_errors.append((chat_id, retry_exc))
                     if chat_id == primary_channel:
                         primary_failure_exc = retry_exc
                     await checkpoint(
@@ -13519,6 +13692,8 @@ async def _pm_save_file_locked(
                 elif _is_known_transient_storage_err(exc):
                     if backup_known_transient_exc is None:
                         backup_known_transient_exc = exc
+                else:
+                    backup_unclassified_errors.append((chat_id, exc))
             if chat_id == primary_channel:
                 primary_failure_exc = exc
             await checkpoint(
@@ -13622,6 +13797,33 @@ async def _pm_save_file_locked(
         )
         return None
 
+    # 3) Unclassified Backup DB exception after confirmed Main DB success:
+    #    NEVER mark two-channel replication fully successful. Persist explicit error details
+    #    and keep the item failed/retryable with Main DB preserved in storage_map.
+    if (
+        batch_item_id
+        and primary_channel is not None
+        and str(primary_channel) in backup_map
+        and backup_unclassified_errors
+    ):
+        u_chat, u_exc = backup_unclassified_errors[0]
+        u_cls = type(u_exc).__name__
+        u_detail = (
+            f"Main DB copy checkpointed; unclassified Backup DB failure on {u_chat} "
+            f"({u_cls}): {str(u_exc)[:180]}"
+        )
+        logger.error("_pm_save_file unclassified backup failure: %s", u_detail)
+        await checkpoint(
+            state="failed",
+            stage="storage_copying",
+            storage_map=backup_map,
+            storage_pending_chat=None,
+            retry_after_at=None,
+            error_class=u_cls,
+            error_detail=u_detail,
+        )
+        return None
+
     final_error_class = None
     final_error_detail = None
     if uncertain_chat is not None:
@@ -13643,12 +13845,27 @@ async def _pm_save_file_locked(
             f"({type(perm_exc).__name__}): {str(perm_exc)[:180]}"
         )
         logger.error("_pm_save_file permanent backup failure: %s", final_error_detail)
+    elif backup_unclassified_errors:
+        u_chat, u_exc = backup_unclassified_errors[0]
+        final_error_class = f"BackupChannelError:{type(u_exc).__name__}"
+        final_error_detail = (
+            f"Saved on Main DB only; unclassified backup failure on {u_chat} "
+            f"({type(u_exc).__name__}): {str(u_exc)[:180]}"
+        )
+        logger.error("_pm_save_file unclassified backup failure: %s", final_error_detail)
     elif primary_channel is not None and str(primary_channel) not in backup_map:
         p_cls = type(primary_failure_exc).__name__ if primary_failure_exc is not None else "Unavailable"
         final_error_class = "PrimaryStorageUnavailable"
         final_error_detail = (
             f"Saved on Backup DB because Main DB ({primary_channel}) failed ({p_cls})"
         )
+    else:
+        missing_backups = [cid for cid in channels[1:] if str(cid) not in backup_map]
+        if missing_backups:
+            final_error_class = "BackupReplicationIncomplete"
+            final_error_detail = (
+                f"Saved on Main DB only; missing backup channel(s): {missing_backups}"
+            )
 
     main_channel_id = next((cid for cid in channels if str(cid) in backup_map), None)
     main_message_id = backup_map.get(str(main_channel_id)) if main_channel_id is not None else None
@@ -14244,6 +14461,96 @@ async def batch_resolve_command(update: Update, context: ContextTypes.DEFAULT_TY
         await _safe_batch_reply(update.effective_message, f"Identity selected. Resume retained file with /batchretry {batch_id}")
     except (ValueError, RuntimeError) as exc:
         await _safe_batch_reply(update.effective_message, str(exc))
+
+
+async def batch_storage_verify_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """
+    Safe operator-verified recovery for ambiguous `storage_pending_chat` SuperBatch/Batch items.
+    Usage:
+      /batchstorageverify list <batch_id>
+      /batchstorageverify <item_id> <pending_chat_id> present <message_id>
+      /batchstorageverify <item_id> <pending_chat_id> absent
+    """
+    if not update.effective_user or not is_admin(update.effective_user.id):
+        return
+    admin_id = update.effective_user.id
+    args = list(context.args or [])
+    usage = (
+        "Usage:\n"
+        "• Inspect: /batchstorageverify list <batch_id>\n"
+        "• Copy exists in channel: /batchstorageverify <item_id> <pending_chat_id> present <message_id>\n"
+        "• Verified NOT in channel: /batchstorageverify <item_id> <pending_chat_id> absent"
+    )
+    if len(args) == 2 and str(args[0]).lower() == "list":
+        batch_id = str(args[1]).strip()
+        try:
+            reviews = await run_async(_batch_pending_storage_reviews, batch_id, admin_id)
+        except Exception as exc:
+            await _safe_batch_reply(update.effective_message, f"❌ Inspection failed: {exc}")
+            return
+        if not reviews:
+            await _safe_batch_reply(
+                update.effective_message,
+                f"✅ No ambiguous storage_pending_chat items found in batch {batch_id}.",
+            )
+            return
+        lines = [f"⚠️ Ambiguous storage copies needing verification in batch {batch_id}:"]
+        for rv in reviews[:15]:
+            lines.append(
+                f"• Item {rv['id']}: {rv['file_name'][:60]} | pending_chat={rv['storage_pending_chat']} "
+                f"| confirmed={list(rv['storage_map'].keys())} | {rv['error_class'] or rv['state']}"
+            )
+        lines.append("\n" + usage)
+        await _safe_batch_reply(update.effective_message, "\n".join(lines))
+        return
+
+    if len(args) not in (3, 4):
+        await _safe_batch_reply(update.effective_message, usage)
+        return
+
+    try:
+        item_id = int(args[0])
+        expected_chat = int(args[1])
+    except ValueError:
+        await _safe_batch_reply(update.effective_message, usage)
+        return
+
+    ver = str(args[2]).strip().lower()
+    confirmed_msg_id = None
+    if ver == "present":
+        if len(args) != 4:
+            await _safe_batch_reply(update.effective_message, usage)
+            return
+        try:
+            confirmed_msg_id = int(args[3])
+        except ValueError:
+            await _safe_batch_reply(update.effective_message, usage)
+            return
+    elif ver == "absent":
+        if len(args) != 3:
+            await _safe_batch_reply(update.effective_message, usage)
+            return
+    else:
+        await _safe_batch_reply(update.effective_message, usage)
+        return
+
+    try:
+        res = await run_async(
+            _batch_resolve_ambiguous_storage,
+            item_id,
+            admin_id,
+            verification=ver,
+            confirmed_message_id=confirmed_msg_id,
+            expected_pending_chat=expected_chat,
+        )
+        await _safe_batch_reply(
+            update.effective_message,
+            f"✅ Verified item {res['item_id']} ({res['verification']} on {res['resolved_chat']}). "
+            f"storage_pending_chat cleared and item requeued safely.\n"
+            f"Resume with: /batchretry {res['batch_id']}",
+        )
+    except (ValueError, RuntimeError) as exc:
+        await _safe_batch_reply(update.effective_message, f"❌ {exc}")
 
 
 async def _run_manual_batch_retry(application, batch_id, admin_id, status_msg=None, total_target=0):
@@ -16602,7 +16909,10 @@ def _batch18_db_get_failed_items(admin_id: int, batch_id: Optional[str] = None):
                     WHERE j.admin_id = %s
                       AND EXISTS (
                           SELECT 1 FROM batch18_job_items i
-                          WHERE i.batch_id = j.id AND i.state = 'failed'
+                          WHERE i.batch_id = j.id
+                            AND i.state = 'failed'
+                            AND COALESCE(i.stage, '') NOT LIKE 'storage_copy_pending:%%'
+                            AND COALESCE(i.stage, '') NOT LIKE 'storage_review_required:%%'
                       )
                     ORDER BY j.created_at DESC
                     LIMIT 1
@@ -16619,9 +16929,12 @@ def _batch18_db_get_failed_items(admin_id: int, batch_id: Optional[str] = None):
                 SELECT id, item_index, update_id, source_chat_id, source_message_id,
                        media_type, file_id, file_unique_id, file_name, file_size,
                        caption, forward_title, detected_title, detected_year,
-                       COALESCE(storage_map, '{}'::jsonb)
+                       COALESCE(storage_map, '{}'::jsonb), COALESCE(stage, 'accepted')
                 FROM batch18_job_items
-                WHERE batch_id = %s AND state = 'failed'
+                WHERE batch_id = %s
+                  AND state = 'failed'
+                  AND COALESCE(stage, '') NOT LIKE 'storage_copy_pending:%%'
+                  AND COALESCE(stage, '') NOT LIKE 'storage_review_required:%%'
                 ORDER BY item_index ASC
                 """,
                 (target_batch_id,),
@@ -16635,6 +16948,9 @@ def _batch18_db_get_failed_items(admin_id: int, batch_id: Optional[str] = None):
                         raw_smap = json.loads(raw_smap)
                     except Exception:
                         raw_smap = {}
+                stage_val = r[15] if len(r) > 15 else "accepted"
+                if str(stage_val or "").startswith(("storage_copy_pending:", "storage_review_required:")):
+                    continue
                 records.append({
                     "batch_item_id": r[0],
                     "index": r[1],
@@ -16651,6 +16967,7 @@ def _batch18_db_get_failed_items(admin_id: int, batch_id: Optional[str] = None):
                     "detected_title": r[12] or "",
                     "detected_year": r[13] or "",
                     "storage_map": dict(raw_smap) if isinstance(raw_smap, dict) else {},
+                    "stage": stage_val,
                     "message": None,
                 })
             return target_batch_id, records
@@ -18305,6 +18622,33 @@ async def _batch18_upload_and_save_file(
                 f"(fields={','.join(sorted(fields.keys()))})"
             )
 
+    # Guard against blindly repeating an uncertain copy left by a post-copy checkpoint
+    # failure or crash after process restart.
+    existing_stage = str(record.get("stage") or "")
+    if existing_stage.startswith(("storage_copy_pending:", "storage_review_required:")):
+        pending_chat = existing_stage.split(":", 1)[1]
+        review_stage = f"storage_review_required:{pending_chat}"
+        review_detail = (
+            f"Telegram copy to {pending_chat} may have succeeded before storage_map checkpoint "
+            "failed; verify storage channel before retrying"
+        )
+        record["stage"] = review_stage
+        await _b18_checkpoint(
+            state="failed",
+            stage=review_stage,
+            movie_id=movie_id,
+            error_class="StorageCopyCheckpointFailed",
+            error_detail=review_detail,
+        )
+        return {
+            "status": "review_required",
+            "upgraded_deleted": 0,
+            "pending_chat": pending_chat,
+            "error_class": "StorageCopyCheckpointFailed",
+            "error_detail": review_detail,
+            "storage_map": dict(record.get("storage_map") or {}),
+        }
+
     await _b18_checkpoint(
         group_key=group_key,
         movie_id=movie_id,
@@ -18399,6 +18743,13 @@ async def _batch18_upload_and_save_file(
                     return await context.bot.send_document(chat_id=target_chat, document=file_id, caption=raw_caption or None)
                 raise ValueError("Missing Telegram file reference for storage copy")
 
+            # Write-ahead pre-copy intent checkpoint: durably marks this channel as
+            # in-flight BEFORE Telegram copy so a post-copy checkpoint failure or crash
+            # never silently degrades into an ordinary blind retry after restart.
+            pending_stage = f"storage_copy_pending:{chat_id}"
+            record["stage"] = pending_stage
+            await _b18_checkpoint(stage=pending_stage)
+
             sent = None
             try:
                 sent = await _batch18_run_with_retry(
@@ -18409,16 +18760,39 @@ async def _batch18_upload_and_save_file(
             except Exception as copy_exc:
                 failed_channels.append((chat_id, copy_exc))
                 logger.error("Batch18 storage copy failed for %s -> %s (continuing fallback): %s", movie_title, chat_id, copy_exc)
+                record["stage"] = "storage_copying"
+                await _b18_checkpoint(stage="storage_copying")
                 continue
 
             # Persist each confirmed channel message_id independently OUTSIDE the copy
             # try/except so a checkpoint failure immediately stops/defers safely.
             backup_map[str(chat_id)] = int(sent.message_id)
             record["storage_map"] = dict(backup_map)
-            await _b18_checkpoint(
-                stage="storage_copying",
-                storage_map=backup_map,
-            )
+            try:
+                await _b18_checkpoint(
+                    stage="storage_copying",
+                    storage_map=backup_map,
+                )
+                record["stage"] = "storage_copying"
+            except _Batch18CheckpointError:
+                review_stage = f"storage_review_required:{chat_id}"
+                record["stage"] = review_stage
+                # Best-effort transition to explicit review state; even if DB is still
+                # unavailable, the pre-copy `storage_copy_pending:<chat_id>` stage is
+                # already durably persisted and blocks blind retries on restart.
+                if item_id:
+                    await run_async(
+                        _batch18_db_update_item,
+                        item_id,
+                        state="failed",
+                        stage=review_stage,
+                        error_class="StorageCopyCheckpointFailed",
+                        error_detail=(
+                            f"Telegram copy to {chat_id} succeeded (msg_id={sent.message_id}) "
+                            "but storage_map checkpoint failed — verify channel before retrying"
+                        ),
+                    )
+                raise
             await asyncio.sleep(0.15)
 
         if not backup_map:
@@ -18896,6 +19270,8 @@ async def _batch18_execute_pipeline(
                 elif st == "retry_backup":
                     outcome.files_failed += 1
                     failed_records.append(rec)
+                elif st == "review_required":
+                    outcome.files_failed += 1
             except _Batch18CheckpointError as ckpt_exc:
                 err_text = f"{type(ckpt_exc).__name__}: {str(ckpt_exc)[:120]}"
                 logger.error(
@@ -23159,6 +23535,30 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                         processed_count += 1
                         continue
 
+                # Guard against blindly repeating an uncertain copy left by a post-copy
+                # storage_map checkpoint failure or crash after process restart.
+                existing_stage = str(it.get("stage") or "")
+                if existing_stage.startswith(("storage_copy_pending:", "storage_review_required:")):
+                    pending_chat = existing_stage.split(":", 1)[1]
+                    review_stage = f"storage_review_required:{pending_chat}"
+                    await run_async(
+                        repo.mark_item_retry_or_dlq,
+                        item_id,
+                        lease_token,
+                        attempts=it["attempts"],
+                        max_attempts=it["max_attempts"],
+                        error_class="StorageCopyCheckpointFailed",
+                        error_detail=(
+                            f"Telegram copy to {pending_chat} may have succeeded before storage_map "
+                            "checkpoint failed; verify storage channel before retrying"
+                        ),
+                        stage=review_stage,
+                        force_dlq=True,
+                    )
+                    it["stage"] = review_stage
+                    failed_count += 1
+                    continue
+
                 # Zero-hop + resume-safe storage replication with automatic Main DB -> Backup DB failover
                 storage_map, missing_channels, used_zero_hop = seed_zero_hop_storage_map(
                     it["inbox_chat_id"],
@@ -23182,6 +23582,15 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                     if _shutdown_requested.is_set():
                         shutdown_interrupted = True
                         break
+                    # Write-ahead pre-copy intent checkpoint: durably records target_chat
+                    # BEFORE Telegram copy so a post-copy storage_map checkpoint failure
+                    # or restart escalates to explicit review instead of blindly repeating copy.
+                    pending_stage = f"storage_copy_pending:{target_chat}"
+                    it["stage"] = pending_stage
+                    await _fenced_checkpoint(
+                        item_id,
+                        stage=pending_stage,
+                    )
                     sent = None
                     try:
                         sent = await asyncio.wait_for(
@@ -23204,6 +23613,8 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                             target_chat,
                             delay_val,
                         )
+                        it["stage"] = "storage_copying"
+                        await _fenced_checkpoint(item_id, stage="storage_copying")
                         continue
                     except Exception as copy_exc:
                         failed_channels.append((target_chat, copy_exc, None))
@@ -23212,17 +23623,43 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                             target_chat,
                             type(copy_exc).__name__,
                         )
+                        it["stage"] = "storage_copying"
+                        await _fenced_checkpoint(item_id, stage="storage_copying")
                         continue
 
                     # Checkpoint OUTSIDE the Telegram copy try/except so DB checkpoint
                     # failures abort cleanly instead of being treated as copy errors.
                     storage_map[str(target_chat)] = int(sent.message_id)
                     it["storage_map"] = dict(storage_map)
-                    await _fenced_checkpoint(
-                        item_id,
-                        stage="storage_copying",
-                        storage_map=storage_map,
-                    )
+                    try:
+                        await _fenced_checkpoint(
+                            item_id,
+                            stage="storage_copying",
+                            storage_map=storage_map,
+                        )
+                        it["stage"] = "storage_copying"
+                    except _ChannelIngestLeaseLostError:
+                        review_stage = f"storage_review_required:{target_chat}"
+                        it["stage"] = review_stage
+                        # Best-effort transition to explicit dead-letter review state; even if
+                        # DB/lease rejects this, the pre-copy `storage_copy_pending:<chat>` stage
+                        # is already durably persisted and reclaim_expired_leases() escalates it
+                        # to `dead_letter` + `storage_review_required:<chat>` on restart.
+                        await run_async(
+                            repo.mark_item_retry_or_dlq,
+                            item_id,
+                            lease_token,
+                            attempts=it["attempts"],
+                            max_attempts=it["max_attempts"],
+                            error_class="StorageCopyCheckpointFailed",
+                            error_detail=(
+                                f"Telegram copy to {target_chat} succeeded (msg_id={sent.message_id}) "
+                                "but storage_map checkpoint failed; verify storage channel before retrying"
+                            ),
+                            stage=review_stage,
+                            force_dlq=True,
+                        )
+                        raise
                     await asyncio.sleep(0.25)
 
                 if shutdown_interrupted:
@@ -23793,6 +24230,7 @@ def register_handlers(application: Application):
     application.add_handler(CommandHandler("batchid", batch_id_command))
     application.add_handler(CommandHandler("batchstatus", batch_status_command))
     application.add_handler(CommandHandler("batchresolve", batch_resolve_command))
+    application.add_handler(CommandHandler("batchstorageverify", batch_storage_verify_command))
     application.add_handler(CommandHandler("batchretry", batch_retry_command))
     application.add_handler(CommandHandler("fixdata", fix_missing_metadata))
     application.add_handler(CommandHandler("metadatastatus", metadata_refresh_status))
