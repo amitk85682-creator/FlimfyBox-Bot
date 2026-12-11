@@ -23681,12 +23681,30 @@ def _get_normal_inbox_channels():
     )
 
 
+def _get_normal_archive_inbox_channels():
+    from services.channel_ingest import parse_channel_id_set
+    return parse_channel_id_set(
+        os.environ.get("NORMAL_ARCHIVE_INBOX_CHANNEL_ID"),
+        os.environ.get("NORMAL_ARCHIVE_INBOX_CHANNELS"),
+        os.environ.get("NORMAL_ARCHIVE_INBOX_CHANNEL"),
+    )
+
+
 def _get_adult_inbox_channels():
     from services.channel_ingest import parse_channel_id_set
     return parse_channel_id_set(
         os.environ.get("ADULT_INBOX_CHANNEL_ID"),
         os.environ.get("ADULT_INBOX_CHANNELS"),
         os.environ.get("ADULT_INBOX_CHANNEL"),
+    )
+
+
+def _get_adult_archive_inbox_channels():
+    from services.channel_ingest import parse_channel_id_set
+    return parse_channel_id_set(
+        os.environ.get("ADULT_ARCHIVE_INBOX_CHANNEL_ID"),
+        os.environ.get("ADULT_ARCHIVE_INBOX_CHANNELS"),
+        os.environ.get("ADULT_ARCHIVE_INBOX_CHANNEL"),
     )
 
 
@@ -23709,8 +23727,9 @@ def _get_ingest_repo(*, background: bool = False):
 async def channel_inbox_listener(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """
     Passive zero-lock listener for Private Inbox / Storage Channels.
-    Any bot that is Admin in NORMAL_INBOX_CHANNEL_ID or ADULT_INBOX_CHANNEL_ID
-    idempotently records incoming videos/documents into PostgreSQL `channel_ingest_queue`.
+    Any bot that is Admin in NORMAL_INBOX_CHANNEL_ID, NORMAL_ARCHIVE_INBOX_CHANNEL_ID,
+    ADULT_INBOX_CHANNEL_ID, or ADULT_ARCHIVE_INBOX_CHANNEL_ID idempotently records
+    incoming videos/documents into PostgreSQL `channel_ingest_queue`.
     """
     channel_post = getattr(update, "channel_post", None)
     msg = channel_post or getattr(update, "message", None)
@@ -23720,32 +23739,53 @@ async def channel_inbox_listener(update: Update, context: ContextTypes.DEFAULT_T
     if not media:
         return
 
+    import os as _os
     from services.channel_ingest import (
         compute_ingest_group_identity,
         emit_ingest_event,
         is_ingest_junk_file,
+        parse_channel_id_set,
         resolve_inbox_mode,
     )
 
     normal_ids = _get_normal_inbox_channels()
+    _fn_norm_arch = globals().get("_get_normal_archive_inbox_channels")
+    normal_archive_ids = _fn_norm_arch() if callable(_fn_norm_arch) else parse_channel_id_set(
+        _os.environ.get("NORMAL_ARCHIVE_INBOX_CHANNEL_ID"),
+        _os.environ.get("NORMAL_ARCHIVE_INBOX_CHANNELS"),
+        _os.environ.get("NORMAL_ARCHIVE_INBOX_CHANNEL"),
+    )
     adult_ids = _get_adult_inbox_channels()
-    if not normal_ids and not adult_ids:
+    _fn_adult_arch = globals().get("_get_adult_archive_inbox_channels")
+    adult_archive_ids = _fn_adult_arch() if callable(_fn_adult_arch) else parse_channel_id_set(
+        _os.environ.get("ADULT_ARCHIVE_INBOX_CHANNEL_ID"),
+        _os.environ.get("ADULT_ARCHIVE_INBOX_CHANNELS"),
+        _os.environ.get("ADULT_ARCHIVE_INBOX_CHANNEL"),
+    )
+    if not normal_ids and not normal_archive_ids and not adult_ids and not adult_archive_ids:
         if channel_post is not None:
             logger.info(
-                "⏭️ ChannelIngest ignored channel_post chat=%s msg=%s (no NORMAL_INBOX_CHANNEL_ID/ADULT_INBOX_CHANNEL_ID configured)",
+                "⏭️ ChannelIngest ignored channel_post chat=%s msg=%s (no NORMAL_INBOX_CHANNEL_ID/NORMAL_ARCHIVE_INBOX_CHANNEL_ID/ADULT_INBOX_CHANNEL_ID configured)",
                 msg.chat.id,
                 msg.message_id,
             )
         return
 
-    mode = resolve_inbox_mode(msg.chat.id, normal_ids, adult_ids)
+    mode = resolve_inbox_mode(
+        msg.chat.id,
+        normal_ids,
+        adult_ids,
+        normal_archive_ids=normal_archive_ids,
+        adult_archive_ids=adult_archive_ids,
+    )
     if not mode:
         if channel_post is not None:
             logger.info(
-                "⏭️ ChannelIngest ignored channel_post chat=%s msg=%s (configured normal=%s adult=%s)",
+                "⏭️ ChannelIngest ignored channel_post chat=%s msg=%s (configured normal=%s normal_archive=%s adult=%s)",
                 msg.chat.id,
                 msg.message_id,
                 sorted(normal_ids),
+                sorted(normal_archive_ids),
                 sorted(adult_ids),
             )
         return
@@ -25500,8 +25540,119 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                     failed_count += 1
 
             # Stage E: Distributed At-Most-Once Public Channel Post (NEVER reverses archival/catalogue)
+            # Items from Silent/Archive inbox channels (e.g. NORMAL_ARCHIVE_INBOX_CHANNEL_ID)
+            # are marked completed immediately with publish_status='skipped_archive' (NO public broadcast post).
             if committed_items and not _shutdown_requested.is_set():
                 _assert_lease_alive()
+                import os as _os
+                from services.channel_ingest import parse_channel_id_set, should_auto_post_inbox
+
+                _fn_norm = globals().get("_get_normal_inbox_channels")
+                _fn_norm_arch = globals().get("_get_normal_archive_inbox_channels")
+                _fn_adult = globals().get("_get_adult_inbox_channels")
+                _fn_adult_arch = globals().get("_get_adult_archive_inbox_channels")
+
+                _norm_ids = _fn_norm() if callable(_fn_norm) else parse_channel_id_set(
+                    _os.environ.get("NORMAL_INBOX_CHANNEL_ID"),
+                    _os.environ.get("NORMAL_INBOX_CHANNELS"),
+                    _os.environ.get("NORMAL_INBOX_CHANNEL"),
+                )
+                _norm_arch_ids = _fn_norm_arch() if callable(_fn_norm_arch) else parse_channel_id_set(
+                    _os.environ.get("NORMAL_ARCHIVE_INBOX_CHANNEL_ID"),
+                    _os.environ.get("NORMAL_ARCHIVE_INBOX_CHANNELS"),
+                    _os.environ.get("NORMAL_ARCHIVE_INBOX_CHANNEL"),
+                )
+                _adult_ids = _fn_adult() if callable(_fn_adult) else parse_channel_id_set(
+                    _os.environ.get("ADULT_INBOX_CHANNEL_ID"),
+                    _os.environ.get("ADULT_INBOX_CHANNELS"),
+                    _os.environ.get("ADULT_INBOX_CHANNEL"),
+                )
+                _adult_arch_ids = _fn_adult_arch() if callable(_fn_adult_arch) else parse_channel_id_set(
+                    _os.environ.get("ADULT_ARCHIVE_INBOX_CHANNEL_ID"),
+                    _os.environ.get("ADULT_ARCHIVE_INBOX_CHANNELS"),
+                    _os.environ.get("ADULT_ARCHIVE_INBOX_CHANNEL"),
+                )
+
+                postable_items = []
+                silent_archive_items = []
+                for it in committed_items:
+                    if should_auto_post_inbox(
+                        it.get("inbox_chat_id"),
+                        mode,
+                        normal_ids=_norm_ids,
+                        normal_archive_ids=_norm_arch_ids,
+                        adult_ids=_adult_ids,
+                        adult_archive_ids=_adult_arch_ids,
+                    ):
+                        postable_items.append(it)
+                    else:
+                        silent_archive_items.append(it)
+
+                for it in silent_archive_items:
+                    _assert_lease_alive()
+                    emit_ingest_event(
+                        logger,
+                        "PUBLIC_POST_SKIPPED",
+                        item_id=it["id"],
+                        chat_id=it.get("inbox_chat_id"),
+                        msg_id=it.get("inbox_message_id"),
+                        file_unique_id=it.get("file_unique_id"),
+                        file_name=it.get("file_name"),
+                        group_key=group_key,
+                        worker_id=worker_id,
+                        stage="completed",
+                        storage_status=it.get("storage_status"),
+                        main_db_status=it.get("main_storage_status"),
+                        backup_db_status=it.get("backup_storage_status"),
+                        metadata_status="resolved",
+                        reason=f"publish_status=skipped_archive inbox_chat_id={it.get('inbox_chat_id')}",
+                    )
+                    ok_done = await run_async(
+                        repo.mark_item_terminal,
+                        it["id"],
+                        lease_token,
+                        "completed",
+                        stage="completed",
+                        movie_id=movie_id,
+                        movie_file_id=it.get("movie_file_id"),
+                        storage_map=it.get("storage_map"),
+                        posted_channel_ids=[],
+                        error_class=it.get("replication_error_class"),
+                        error_detail=it.get("replication_error_detail"),
+                        storage_status=it.get("storage_status"),
+                        main_storage_status=it.get("main_storage_status"),
+                        backup_storage_status=it.get("backup_storage_status"),
+                        metadata_status="resolved",
+                        publish_status="skipped_archive",
+                    )
+                    if ok_done:
+                        processed_count += 1
+                        emit_ingest_event(
+                            logger,
+                            "FILE_PROCESSING_COMPLETE",
+                            item_id=it["id"],
+                            chat_id=it.get("inbox_chat_id"),
+                            msg_id=it.get("inbox_message_id"),
+                            file_unique_id=it.get("file_unique_id"),
+                            file_name=it.get("file_name"),
+                            group_key=group_key,
+                            worker_id=worker_id,
+                            stage="completed",
+                            prev_state="claimed",
+                            new_state="completed",
+                            storage_status=it.get("storage_status"),
+                            main_db_status=it.get("main_storage_status"),
+                            backup_db_status=it.get("backup_storage_status"),
+                            metadata_status="resolved",
+                            reason=f"silent_archive movie_id={movie_id} movie_file_id={it.get('movie_file_id')}",
+                        )
+                    else:
+                        lease_lost.set()
+                        break
+
+                if not postable_items or lease_lost.is_set():
+                    continue
+
                 posted_channel_ids = []
                 post_lock_token = await run_async(repo.acquire_post_lock, mode, movie_id, worker_id, 120)
                 if not post_lock_token:
@@ -25510,7 +25661,7 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                         mode,
                         movie_id,
                     )
-                    for it in committed_items:
+                    for it in postable_items:
                         new_st = await run_async(
                             repo.mark_item_retry_or_dlq,
                             it["id"],
@@ -25547,7 +25698,7 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                             metadata_status="resolved",
                             reason="PostLockUnavailable",
                         )
-                    failed_count += len(committed_items)
+                    failed_count += len(postable_items)
                     continue
 
                 post_failed_reason = None
@@ -25574,7 +25725,7 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                                     post_failed_reason = ("AdultPostFailed", post_err or "Adult channel post failed")
                     else:
                         ok_post, posted_channel_ids, post_err_cls, post_err_msg = await _ingest_publish_normal_post(
-                            app.bot, movie_info, saved_labels, committed_items
+                            app.bot, movie_info, saved_labels, postable_items
                         )
                         if not ok_post:
                             post_failed_reason = (
@@ -25604,7 +25755,7 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                         "ChatNotFound",
                         "Unauthorized",
                     )
-                    for it in committed_items:
+                    for it in postable_items:
                         new_st = await run_async(
                             repo.mark_item_retry_or_dlq,
                             it["id"],
@@ -25642,12 +25793,12 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                             metadata_status="resolved",
                             reason=f"{err_cls}: {err_msg}",
                         )
-                    failed_count += len(committed_items)
+                    failed_count += len(postable_items)
                     continue
 
                 _assert_lease_alive()
                 pub_st = "already_posted" if already_posted_noop else "posted"
-                for it in committed_items:
+                for it in postable_items:
                     emit_ingest_event(
                         logger,
                         "PUBLIC_POST_SUCCESS",
@@ -25750,11 +25901,12 @@ async def channel_ingest_worker(app):
     repo = _get_ingest_repo(background=True)
 
     logger.info(
-        "🛰️ ChannelIngest worker started worker_id=%s bot=@%s modes=%s normal_inbox=%s adult_inbox=%s debounce=%ss lease=%ss",
+        "🛰️ ChannelIngest worker started worker_id=%s bot=@%s modes=%s normal_inbox=%s normal_archive_inbox=%s adult_inbox=%s debounce=%ss lease=%ss",
         worker_id,
         bot_username,
         ",".join(modes),
         sorted(_get_normal_inbox_channels()),
+        sorted(_get_normal_archive_inbox_channels()),
         sorted(_get_adult_inbox_channels()),
         debounce_seconds,
         lease_seconds,
@@ -25765,8 +25917,10 @@ async def channel_ingest_worker(app):
         await asyncio.sleep(random.uniform(2.0, 5.0))
         while not _shutdown_requested.is_set():
             normal_ids = _get_normal_inbox_channels()
+            normal_archive_ids = _get_normal_archive_inbox_channels()
             adult_ids = _get_adult_inbox_channels()
-            if not normal_ids and not adult_ids:
+            adult_archive_ids = _get_adult_archive_inbox_channels()
+            if not normal_ids and not normal_archive_ids and not adult_ids and not adult_archive_ids:
                 await asyncio.sleep(60)
                 continue
 
@@ -25862,7 +26016,9 @@ async def ingest_status_command(update: Update, context: ContextTypes.DEFAULT_TY
     report = format_ingest_dashboard_html(
         snapshot,
         normal_channels=sorted(_get_normal_inbox_channels()),
+        normal_archive_channels=sorted(_get_normal_archive_inbox_channels()),
         adult_channels=sorted(_get_adult_inbox_channels()),
+        adult_archive_channels=sorted(_get_adult_archive_inbox_channels()),
         storage_channels=get_storage_channels(),
     )
     await update.message.reply_text(report, parse_mode="HTML")
@@ -26027,9 +26183,13 @@ async def _probe_channel_reachability(bot) -> list[dict]:
     """Run live get_chat health probes on Inbox, Storage, Broadcast, Anime, and Adult channels."""
     targets = []
     for cid in sorted(_get_normal_inbox_channels()):
-        targets.append(("Normal Inbox", str(cid), [cid]))
+        targets.append(("Normal Inbox (Auto-Post)", str(cid), [cid]))
+    for cid in sorted(_get_normal_archive_inbox_channels()):
+        targets.append(("Normal Archive Inbox (Silent)", str(cid), [cid]))
     for cid in sorted(_get_adult_inbox_channels()):
         targets.append(("Adult Inbox", str(cid), [cid]))
+    for cid in sorted(_get_adult_archive_inbox_channels()):
+        targets.append(("Adult Archive Inbox (Silent)", str(cid), [cid]))
     for idx, cid in enumerate(get_storage_channels()):
         role = "Main DB" if idx == 0 else f"Backup DB #{idx}"
         targets.append((role, str(cid), [cid]))
@@ -26103,13 +26263,27 @@ async def ingest_reconcile_command(update: Update, context: ContextTypes.DEFAULT
                 parse_mode="HTML",
             )
             return
-        mode = args[3].lower() if len(args) >= 4 else "normal"
-        if mode not in ("normal", "adult"):
-            await msg.reply_text("❌ Mode must be <code>normal</code> or <code>adult</code>.", parse_mode="HTML")
+        raw_mode = args[3].lower() if len(args) >= 4 else "normal"
+        if raw_mode not in ("normal", "normal_archive", "archive", "adult", "adult_archive"):
+            await msg.reply_text(
+                "❌ Mode must be <code>normal</code>, <code>normal_archive</code>, or <code>adult</code>.",
+                parse_mode="HTML",
+            )
             return
-        inbox_set = _get_normal_inbox_channels() if mode == "normal" else _get_adult_inbox_channels()
+        if raw_mode in ("normal_archive", "archive"):
+            mode = "normal"
+            inbox_set = _get_normal_archive_inbox_channels()
+        elif raw_mode == "adult_archive":
+            mode = "adult"
+            inbox_set = _get_adult_archive_inbox_channels()
+        elif raw_mode == "adult":
+            mode = "adult"
+            inbox_set = _get_adult_inbox_channels()
+        else:
+            mode = "normal"
+            inbox_set = _get_normal_inbox_channels()
         if not inbox_set:
-            await msg.reply_text(f"❌ No {mode} inbox channel configured.", parse_mode="HTML")
+            await msg.reply_text(f"❌ No {raw_mode} inbox channel configured.", parse_mode="HTML")
             return
         inbox_chat_id = sorted(inbox_set)[0]
 

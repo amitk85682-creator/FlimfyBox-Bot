@@ -104,23 +104,72 @@ def resolve_inbox_mode(
     chat_id: Optional[int],
     normal_ids: Iterable[int],
     adult_ids: Iterable[int],
+    *,
+    normal_archive_ids: Iterable[int] = (),
+    adult_archive_ids: Iterable[int] = (),
 ) -> Optional[str]:
     """Determine whether an incoming Telegram channel post belongs to normal or adult inbox."""
     if chat_id is None:
         return None
     incoming_variants = channel_id_variants(chat_id)
     adult_variants: Set[int] = set()
-    for cid in adult_ids:
+    for cid in list(adult_ids) + list(adult_archive_ids):
         adult_variants.update(channel_id_variants(cid))
     if incoming_variants & adult_variants:
         return "adult"
 
     normal_variants: Set[int] = set()
-    for cid in normal_ids:
+    for cid in list(normal_ids) + list(normal_archive_ids):
         normal_variants.update(channel_id_variants(cid))
     if incoming_variants & normal_variants:
         return "normal"
     return None
+
+
+def should_auto_post_inbox(
+    chat_id: Optional[int],
+    mode: str,
+    *,
+    normal_ids: Iterable[int] = (),
+    normal_archive_ids: Iterable[int] = (),
+    adult_ids: Iterable[int] = (),
+    adult_archive_ids: Iterable[int] = (),
+) -> bool:
+    """
+    Decide whether a file ingested from `chat_id` is eligible for public broadcast posting.
+
+    Safety-first rules:
+      - Any channel listed in `*_archive_ids` is ALWAYS silent (DB + Storage only, NO public post),
+        even if accidentally also listed in active inbox env vars.
+      - When active inbox channel IDs are configured for `mode`, ONLY files originating from
+        those active inbox channels are auto-posted.
+    """
+    if chat_id is None:
+        return True
+    incoming_variants = channel_id_variants(chat_id)
+    if not incoming_variants:
+        return True
+
+    def _expand(cids: Iterable[int]) -> Set[int]:
+        out: Set[int] = set()
+        for cid in cids or ():
+            out.update(channel_id_variants(cid))
+        return out
+
+    if mode == "adult":
+        archive_vars = _expand(adult_archive_ids)
+        active_vars = _expand(adult_ids)
+    else:
+        archive_vars = _expand(normal_archive_ids)
+        active_vars = _expand(normal_ids)
+
+    if incoming_variants & archive_vars:
+        return False
+    if active_vars:
+        return bool(incoming_variants & active_vars)
+    if archive_vars:
+        return False
+    return True
 
 
 def parse_worker_modes(raw_modes: Optional[str]) -> Tuple[str, ...]:
@@ -626,6 +675,8 @@ def format_ingest_dashboard_html(
     normal_channels: Sequence[int],
     adult_channels: Sequence[int],
     storage_channels: Sequence[int],
+    normal_archive_channels: Sequence[int] = (),
+    adult_archive_channels: Sequence[int] = (),
 ) -> str:
     """Render an executive HTML ops report for /ingeststatus."""
     from html import escape as html_escape
@@ -665,8 +716,13 @@ def format_ingest_dashboard_html(
     lines = [
         f"🛰️ <b>Distributed Channel Ingest Control</b> — {state_icon}",
         "",
-        f"📥 <b>Normal Inbox:</b> {_fmt_ch_list(normal_channels)}",
+        f"📥 <b>Normal Inbox (Auto-Post ON):</b> {_fmt_ch_list(normal_channels)}",
+        f"🗄️ <b>Normal Archive Inbox (Silent / Post OFF):</b> {_fmt_ch_list(normal_archive_channels)}",
         f"🔞 <b>Adult Inbox:</b> {_fmt_ch_list(adult_channels)}",
+    ]
+    if adult_archive_channels:
+        lines.append(f"🗄️ <b>Adult Archive Inbox (Silent / Post OFF):</b> {_fmt_ch_list(adult_archive_channels)}")
+    lines.extend([
         "",
         "📊 <b>Queue Telemetry:</b>",
         (
@@ -706,11 +762,12 @@ def format_ingest_dashboard_html(
         ),
         (
             f"• Public Posted: <b>{publish_counts.get('posted', 0) + publish_counts.get('already_posted', 0)}</b> | "
+            f"Silent Archived: <b>{publish_counts.get('skipped_archive', 0)}</b> | "
             f"Public Post Failed: <b>{publish_counts.get('failed', 0)}</b>"
         ),
         "",
         f"🤖 <b>Live Bot Fleet ({len(workers)}):</b>",
-    ]
+    ])
     if not workers:
         lines.append("• <i>No active worker heartbeats in last 5 min</i>")
     else:
