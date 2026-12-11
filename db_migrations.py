@@ -964,6 +964,103 @@ def _migration_25(conn):
             """)
 
 
+def _migration_26(conn):
+    """Add independent archival, metadata, and publish tracking columns to channel_ingest_queue."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT to_regclass('public.channel_ingest_queue')")
+        row = cur.fetchone()
+        if row and row[0] is not None:
+            cur.execute("""
+                ALTER TABLE channel_ingest_queue
+                    ADD COLUMN IF NOT EXISTS storage_status TEXT NOT NULL DEFAULT 'pending',
+                    ADD COLUMN IF NOT EXISTS main_storage_status TEXT NOT NULL DEFAULT 'pending',
+                    ADD COLUMN IF NOT EXISTS backup_storage_status TEXT NOT NULL DEFAULT 'pending',
+                    ADD COLUMN IF NOT EXISTS metadata_status TEXT NOT NULL DEFAULT 'pending',
+                    ADD COLUMN IF NOT EXISTS publish_status TEXT NOT NULL DEFAULT 'pending',
+                    ADD COLUMN IF NOT EXISTS storage_attempts INTEGER NOT NULL DEFAULT 0,
+                    ADD COLUMN IF NOT EXISTS metadata_attempts INTEGER NOT NULL DEFAULT 0,
+                    ADD COLUMN IF NOT EXISTS metadata_error_class TEXT,
+                    ADD COLUMN IF NOT EXISTS metadata_error_detail TEXT
+            """)
+            cur.execute("""
+                UPDATE channel_ingest_queue
+                SET storage_status = CASE
+                        WHEN COALESCE(stage, '') LIKE 'storage_review_required:%'
+                          OR COALESCE(stage, '') LIKE 'storage_copy_pending:%'
+                            THEN 'storage_review_required'
+                        WHEN jsonb_typeof(storage_map) = 'object'
+                          AND (SELECT COUNT(*) FROM jsonb_object_keys(storage_map)) >= 2
+                            THEN 'fully_archived'
+                        WHEN jsonb_typeof(storage_map) = 'object'
+                          AND (SELECT COUNT(*) FROM jsonb_object_keys(storage_map)) = 1
+                            THEN CASE
+                                WHEN COALESCE(error_class, '') = 'PrimaryStorageUnavailable'
+                                    THEN 'backup_saved'
+                                ELSE 'main_saved'
+                            END
+                        WHEN state = 'completed' THEN 'fully_archived'
+                        WHEN state = 'retry_wait' AND COALESCE(stage, '') = 'storage_copying' THEN 'storage_retry'
+                        WHEN state = 'dead_letter' AND COALESCE(stage, '') = 'storage_copying' THEN 'storage_failed'
+                        ELSE storage_status
+                    END,
+                    main_storage_status = CASE
+                        WHEN COALESCE(stage, '') LIKE 'storage_review_required:%'
+                          OR COALESCE(stage, '') LIKE 'storage_copy_pending:%'
+                            THEN CASE
+                                WHEN jsonb_typeof(storage_map) = 'object'
+                                  AND (SELECT COUNT(*) FROM jsonb_object_keys(storage_map)) >= 1
+                                    THEN 'saved'
+                                ELSE 'review_required'
+                            END
+                        WHEN COALESCE(error_class, '') = 'PrimaryStorageUnavailable' THEN 'failed'
+                        WHEN state = 'completed'
+                          OR (jsonb_typeof(storage_map) = 'object'
+                              AND (SELECT COUNT(*) FROM jsonb_object_keys(storage_map)) >= 1)
+                            THEN 'saved'
+                        ELSE main_storage_status
+                    END,
+                    backup_storage_status = CASE
+                        WHEN jsonb_typeof(storage_map) = 'object'
+                          AND (SELECT COUNT(*) FROM jsonb_object_keys(storage_map)) >= 2
+                            THEN 'saved'
+                        WHEN COALESCE(error_class, '') = 'PrimaryStorageUnavailable'
+                          AND jsonb_typeof(storage_map) = 'object'
+                          AND (SELECT COUNT(*) FROM jsonb_object_keys(storage_map)) >= 1
+                            THEN 'saved'
+                        WHEN COALESCE(error_class, '') = 'BackupChannelPermanentError' THEN 'failed'
+                        ELSE backup_storage_status
+                    END,
+                    metadata_status = CASE
+                        WHEN movie_id IS NOT NULL THEN 'resolved'
+                        WHEN COALESCE(error_class, '') = 'AmbiguousMovieIdentity'
+                          OR COALESCE(stage, '') = 'metadata_review_required'
+                            THEN 'review_required'
+                        WHEN COALESCE(stage, '') IN ('metadata_lookup', 'metadata_pending')
+                          AND state = 'dead_letter'
+                            THEN 'failed'
+                        WHEN COALESCE(stage, '') IN ('metadata_lookup', 'metadata_pending')
+                          AND state = 'retry_wait'
+                            THEN 'retry_wait'
+                        ELSE metadata_status
+                    END,
+                    publish_status = CASE
+                        WHEN state = 'completed' THEN 'posted'
+                        WHEN state IN ('duplicate', 'downgrade_blocked', 'skipped_junk', 'cancelled') THEN 'skipped'
+                        WHEN COALESCE(stage, '') = 'file_db_committed'
+                          AND state IN ('retry_wait', 'dead_letter')
+                            THEN 'failed'
+                        ELSE publish_status
+                    END
+                WHERE storage_status = 'pending'
+                  AND metadata_status = 'pending'
+                  AND publish_status = 'pending'
+            """)
+            cur.execute("""
+                CREATE INDEX IF NOT EXISTS idx_channel_ingest_queue_storage_meta
+                ON channel_ingest_queue (storage_status, metadata_status, state)
+            """)
+
+
 MIGRATIONS: Tuple[Migration, ...] = (
     (1, _migration_1),
     (2, _migration_2),
@@ -990,6 +1087,7 @@ MIGRATIONS: Tuple[Migration, ...] = (
     (23, _migration_23),
     (24, _migration_24),
     (25, _migration_25),
+    (26, _migration_26),
 )
 
 

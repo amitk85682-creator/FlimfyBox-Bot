@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import random
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -30,6 +31,7 @@ logger = logging.getLogger(__name__)
 PAUSE_LOCK_KEY = "system:ingest_paused"
 VALID_MODES = ("normal", "adult")
 TERMINAL_STATES = ("completed", "duplicate", "downgrade_blocked", "skipped_junk", "dead_letter", "cancelled")
+VALID_RETRY_SCOPES = ("metadata", "storage", "publish")
 
 _NORMAL_CLEAN_RE = re.compile(
     r"(?i)\b("
@@ -252,8 +254,13 @@ def compute_ingest_group_identity(
     return {"group_key": key[:160], "title": title or (file_name or "Untitled")[:120], "year": year}
 
 
-def compute_ingest_retry_delay(attempts: int, retry_after: Optional[float] = None) -> float:
-    """FloodWait-aware exponential backoff for failed queue items."""
+def compute_ingest_retry_delay(
+    attempts: int,
+    retry_after: Optional[float] = None,
+    *,
+    jitter_ratio: float = 0.0,
+) -> float:
+    """FloodWait-aware exponential backoff for failed queue items with optional bounded jitter."""
     if retry_after is not None:
         try:
             wait = float(retry_after)
@@ -263,7 +270,206 @@ def compute_ingest_retry_delay(attempts: int, retry_after: Optional[float] = Non
             pass
     schedule = (30.0, 120.0, 300.0, 900.0, 1800.0)
     idx = max(0, min(int(attempts) - 1, len(schedule) - 1))
-    return schedule[idx]
+    base = schedule[idx]
+    if jitter_ratio and jitter_ratio > 0:
+        span = base * min(float(jitter_ratio), 0.35)
+        return round(min(max(base + random.uniform(-span, span), 5.0), 3600.0), 2)
+    return base
+
+
+def compute_metadata_retry_delay(
+    metadata_attempts: int,
+    retry_after: Optional[float] = None,
+    *,
+    jitter_ratio: float = 0.15,
+) -> float:
+    """Bounded exponential backoff with jitter for metadata/provider retries to avoid hot loops."""
+    if retry_after is not None:
+        try:
+            wait = float(retry_after)
+            if wait > 0:
+                return min(max(wait + 5.0, 30.0), 3600.0)
+        except (TypeError, ValueError):
+            pass
+    schedule = (60.0, 180.0, 600.0, 1800.0, 3600.0)
+    idx = max(0, min(max(int(metadata_attempts), 1) - 1, len(schedule) - 1))
+    base = schedule[idx]
+    if jitter_ratio and jitter_ratio > 0:
+        span = base * min(float(jitter_ratio), 0.30)
+        return round(min(max(base + random.uniform(-span, span), 30.0), 3600.0), 2)
+    return base
+
+
+def mask_file_unique_id(file_unique_id: Optional[str]) -> str:
+    """Return a short masked identifier safe for structured production logs."""
+    raw = str(file_unique_id or "").strip()
+    if not raw:
+        return "-"
+    if len(raw) <= 8:
+        return raw[:4] + "..."
+    return f"{raw[:6]}...{raw[-2:]}"
+
+
+def is_provider_quota_or_outage_error(exc: BaseException) -> bool:
+    """Detect provider quota exhaustion / auth failure / upstream outage errors."""
+    cls_lower = type(exc).__name__.lower()
+    msg_lower = str(exc or "").lower()
+    if any(
+        tok in cls_lower
+        for tok in ("resourceexhausted", "quota", "ratelimit", "toomanyrequests", "timeout", "connection")
+    ):
+        return True
+    if any(
+        tok in msg_lower
+        for tok in (
+            "quota",
+            "resourceexhausted",
+            "rate limit",
+            "429",
+            "credentials rejected",
+            "invalid api key",
+            "status=401",
+            "status=403",
+            "status=500",
+            "status=502",
+            "status=503",
+            "status=504",
+            "timed out",
+            "temporarily unavailable",
+        )
+    ):
+        return True
+    return False
+
+
+def compute_storage_statuses(
+    storage_map: Optional[Dict[str, Any]],
+    storage_channels: Sequence[int],
+    *,
+    failed_channels: Sequence[Tuple[int, BaseException, Optional[float]]] = (),
+    review_required_chat: Optional[int] = None,
+) -> Tuple[str, str, str]:
+    """
+    Deterministically compute (storage_status, main_storage_status, backup_storage_status)
+    from confirmed `storage_map`, configured `storage_channels`, and any channel failures.
+    Never downgrades a confirmed Main DB or Backup DB copy.
+    """
+    smap = {str(k): v for k, v in (storage_map or {}).items() if v is not None}
+    channels = [int(c) for c in (storage_channels or [])]
+
+    if not channels:
+        return ("fully_archived", "saved", "not_configured")
+
+    primary = channels[0]
+    backups = channels[1:]
+    failed_by_chat: Dict[int, BaseException] = {int(c): e for c, e, _ in (failed_channels or [])}
+
+    main_saved = str(primary) in smap
+    backups_saved_count = sum(1 for cid in backups if str(cid) in smap)
+    all_backups_saved = bool(backups) and backups_saved_count == len(backups)
+
+    if review_required_chat is not None:
+        rev_cid = int(review_required_chat)
+        main_st = "saved" if main_saved else ("review_required" if rev_cid == primary else "pending")
+        if not backups:
+            backup_st = "not_configured"
+        elif all_backups_saved:
+            backup_st = "saved"
+        elif rev_cid in backups:
+            backup_st = "review_required"
+        elif backups_saved_count > 0:
+            backup_st = "saved"
+        else:
+            backup_st = "pending"
+        return ("storage_review_required", main_st, backup_st)
+
+    # Main DB status
+    if main_saved:
+        main_st = "saved"
+    elif primary in failed_by_chat:
+        main_st = "failed" if is_permanent_ingest_error(failed_by_chat[primary]) else "retry"
+    else:
+        main_st = "pending"
+
+    # Backup DB status
+    if not backups:
+        backup_st = "not_configured"
+    elif all_backups_saved:
+        backup_st = "saved"
+    else:
+        backup_errs = [failed_by_chat[cid] for cid in backups if cid in failed_by_chat and str(cid) not in smap]
+        if backups_saved_count > 0 and not backup_errs:
+            backup_st = "saved"
+        elif backup_errs and all(is_permanent_ingest_error(e) for e in backup_errs):
+            backup_st = "failed"
+        elif backup_errs:
+            backup_st = "retry"
+        else:
+            backup_st = "pending"
+
+    # Aggregate storage_status
+    if main_saved and (not backups or all_backups_saved):
+        agg = "fully_archived"
+    elif main_saved:
+        agg = "main_saved"
+    elif backups_saved_count > 0:
+        agg = "backup_saved"
+    elif failed_by_chat and all(is_permanent_ingest_error(e) for e in failed_by_chat.values()):
+        agg = "storage_failed"
+    elif failed_by_chat:
+        agg = "storage_retry"
+    else:
+        agg = "pending"
+
+    return (agg, main_st, backup_st)
+
+
+def emit_ingest_event(
+    target_logger: logging.Logger,
+    event: str,
+    *,
+    level: int = logging.INFO,
+    item_id: Optional[int] = None,
+    chat_id: Optional[int] = None,
+    msg_id: Optional[int] = None,
+    file_unique_id: Optional[str] = None,
+    file_name: Optional[str] = None,
+    group_key: Optional[str] = None,
+    worker_id: Optional[str] = None,
+    stage: Optional[str] = None,
+    prev_state: Optional[str] = None,
+    new_state: Optional[str] = None,
+    attempt: Optional[int] = None,
+    storage_status: Optional[str] = None,
+    main_db_status: Optional[str] = None,
+    backup_db_status: Optional[str] = None,
+    metadata_status: Optional[str] = None,
+    reason: Optional[str] = None,
+) -> None:
+    """Emit a structured, searchable, secret-free ChannelIngest lifecycle log event."""
+    safe_fname = re.sub(r"[\r\n\t]+", " ", str(file_name or ""))[:80]
+    safe_reason = re.sub(r"[\r\n\t]+", " ", str(reason or ""))[:180]
+    parts = [
+        f"ingest_event={event}",
+        f"item_id={item_id if item_id is not None else '-'}",
+        f"chat_id={chat_id if chat_id is not None else '-'}",
+        f"msg_id={msg_id if msg_id is not None else '-'}",
+        f"file_uid={mask_file_unique_id(file_unique_id)}",
+        f"group={group_key or '-'}",
+        f"worker={worker_id or '-'}",
+        f"stage={stage or '-'}",
+        f"prev_state={prev_state or '-'}",
+        f"new_state={new_state or '-'}",
+        f"attempt={attempt if attempt is not None else '-'}",
+        f"storage={storage_status or '-'}",
+        f"main_db={main_db_status or '-'}",
+        f"backup_db={backup_db_status or '-'}",
+        f"metadata={metadata_status or '-'}",
+        f"file={safe_fname!r}",
+    ]
+    if safe_reason:
+        parts.append(f"reason={safe_reason!r}")
+    target_logger.log(level, " ".join(parts))
 
 
 STORAGE_COPY_PENDING_PREFIX = "storage_copy_pending:"
@@ -426,8 +632,21 @@ def format_ingest_dashboard_html(
 
     paused = bool(snapshot.get("paused"))
     counts = snapshot.get("state_counts") or {}
+    storage_counts = snapshot.get("storage_counts") or {}
+    metadata_counts = snapshot.get("metadata_counts") or {}
+    publish_counts = snapshot.get("publish_counts") or {}
+    pipeline_totals = snapshot.get("pipeline_totals") or {}
     workers = snapshot.get("workers") or []
     recent_dlq = snapshot.get("recent_dead_letters") or []
+
+    total_enqueued = int(pipeline_totals.get("total_enqueued") or sum(int(v or 0) for v in counts.values()))
+    main_archived = int(pipeline_totals.get("main_archived") or 0)
+    backup_archived = int(pipeline_totals.get("backup_archived") or 0)
+    fully_archived = int(
+        pipeline_totals.get("fully_archived")
+        or storage_counts.get("fully_archived", 0)
+    )
+    catalogued = int(pipeline_totals.get("catalogued") or 0)
 
     storage_variants: Set[int] = set()
     for cid in storage_channels:
@@ -451,7 +670,8 @@ def format_ingest_dashboard_html(
         "",
         "📊 <b>Queue Telemetry:</b>",
         (
-            f"• Pending: <b>{counts.get('pending', 0)}</b> | "
+            f"• Received/Enqueued: <b>{total_enqueued}</b> | "
+            f"Pending: <b>{counts.get('pending', 0)}</b> | "
             f"Claimed: <b>{counts.get('claimed', 0)}</b> | "
             f"Retry Wait: <b>{counts.get('retry_wait', 0)}</b>"
         ),
@@ -463,6 +683,30 @@ def format_ingest_dashboard_html(
         (
             f"• Junk Skipped: <b>{counts.get('skipped_junk', 0)}</b> | "
             f"Dead Letter (DLQ): <b>{counts.get('dead_letter', 0)}</b>"
+        ),
+        "",
+        "🗄️ <b>Storage Archival (Independent of Metadata):</b>",
+        (
+            f"• Main DB Archived: <b>{main_archived}</b> | "
+            f"Backup DB Archived: <b>{backup_archived}</b> | "
+            f"Fully Archived: <b>{fully_archived}</b>"
+        ),
+        (
+            f"• Storage Retry: <b>{storage_counts.get('storage_retry', 0)}</b> | "
+            f"Storage Review: <b>{storage_counts.get('storage_review_required', 0)}</b> | "
+            f"Storage Failed: <b>{storage_counts.get('storage_failed', 0)}</b>"
+        ),
+        "",
+        "🧠 <b>Metadata, Catalogue &amp; Publishing:</b>",
+        (
+            f"• Catalogued: <b>{catalogued}</b> | "
+            f"Metadata Pending: <b>{metadata_counts.get('pending', 0) + metadata_counts.get('retry_wait', 0)}</b> | "
+            f"Review Required: <b>{metadata_counts.get('review_required', 0)}</b> | "
+            f"Metadata Failed: <b>{metadata_counts.get('failed', 0)}</b>"
+        ),
+        (
+            f"• Public Posted: <b>{publish_counts.get('posted', 0) + publish_counts.get('already_posted', 0)}</b> | "
+            f"Public Post Failed: <b>{publish_counts.get('failed', 0)}</b>"
         ),
         "",
         f"🤖 <b>Live Bot Fleet ({len(workers)}):</b>",
@@ -481,13 +725,17 @@ def format_ingest_dashboard_html(
 
     if recent_dlq:
         lines.append("")
-        lines.append("🚨 <b>Recent Dead-Letters (use <code>/ingestretry</code>):</b>")
+        lines.append("🚨 <b>Recent Dead-Letters (use <code>/ingestretry &lt;id|metadata|publish&gt;</code>):</b>")
         for dlq in recent_dlq[:5]:
             title = html_escape(str(dlq.get("detected_title") or dlq.get("file_name") or "Item")[:40])
             err = html_escape(str(dlq.get("error_class") or "Error")[:30])
             detail = html_escape(str(dlq.get("error_detail") or "")[:60])
+            st_badge = ""
+            s_stat = str(dlq.get("storage_status") or "")
+            if s_stat in ("fully_archived", "main_saved", "backup_saved"):
+                st_badge = " 📦"
             lines.append(
-                f"• <code>#{dlq.get('id')}</code> [{html_escape(str(dlq.get('mode')))}] "
+                f"• <code>#{dlq.get('id')}</code> [{html_escape(str(dlq.get('mode')))}]{st_badge} "
                 f"{title} — <code>{err}</code> {detail}"
             )
 
@@ -710,6 +958,12 @@ class ChannelIngestRepository:
                                 THEN 'storage_review_required:' || SUBSTRING(stage FROM LENGTH('storage_copy_pending:') + 1)
                             ELSE stage
                         END,
+                        storage_status = CASE
+                            WHEN COALESCE(stage, '') LIKE 'storage_copy_pending:%'
+                              OR COALESCE(stage, '') LIKE 'storage_review_required:%'
+                                THEN 'storage_review_required'
+                            ELSE storage_status
+                        END,
                         leased_by = NULL,
                         lease_token = NULL,
                         lease_expires_at = NULL,
@@ -887,7 +1141,9 @@ class ChannelIngestRepository:
                         file_unique_id, file_id, file_name, file_size, caption,
                         forward_title, group_key, detected_title, detected_year,
                         stage, attempts, max_attempts, movie_id, movie_file_id,
-                        storage_map, posted_channel_ids
+                        storage_map, posted_channel_ids,
+                        storage_status, main_storage_status, backup_storage_status,
+                        metadata_status, publish_status, storage_attempts, metadata_attempts
                     """,
                     (worker_id, lease_token, int(max(30, lease_seconds)), item_ids),
                 )
@@ -930,6 +1186,13 @@ class ChannelIngestRepository:
                     "movie_file_id": r[18],
                     "storage_map": dict(s_map or {}),
                     "posted_channel_ids": list(p_ch or []),
+                    "storage_status": (r[21] if len(r) > 21 and r[21] else "pending"),
+                    "main_storage_status": (r[22] if len(r) > 22 and r[22] else "pending"),
+                    "backup_storage_status": (r[23] if len(r) > 23 and r[23] else "pending"),
+                    "metadata_status": (r[24] if len(r) > 24 and r[24] else "pending"),
+                    "publish_status": (r[25] if len(r) > 25 and r[25] else "pending"),
+                    "storage_attempts": int(r[26] or 0) if len(r) > 26 else 0,
+                    "metadata_attempts": int(r[27] or 0) if len(r) > 27 else 0,
                 })
 
             return {
@@ -1004,6 +1267,10 @@ class ChannelIngestRepository:
         allowed = {
             "stage", "movie_id", "movie_file_id", "storage_map",
             "posted_channel_ids", "error_class", "error_detail",
+            "storage_status", "main_storage_status", "backup_storage_status",
+            "metadata_status", "publish_status",
+            "storage_attempts", "metadata_attempts",
+            "metadata_error_class", "metadata_error_detail",
         }
         updates = {k: v for k, v in fields.items() if k in allowed}
         if not updates:
@@ -1057,6 +1324,13 @@ class ChannelIngestRepository:
         posted_channel_ids: Optional[List[Any]] = None,
         error_class: Optional[str] = None,
         error_detail: Optional[str] = None,
+        storage_status: Optional[str] = None,
+        main_storage_status: Optional[str] = None,
+        backup_storage_status: Optional[str] = None,
+        metadata_status: Optional[str] = None,
+        publish_status: Optional[str] = None,
+        metadata_error_class: Optional[str] = None,
+        metadata_error_detail: Optional[str] = None,
     ) -> bool:
         """Transition a leased item to a terminal state and release its lease."""
         if state not in TERMINAL_STATES:
@@ -1089,6 +1363,27 @@ class ChannelIngestRepository:
             if posted_channel_ids is not None:
                 assignments.append("posted_channel_ids = %s::jsonb")
                 values.append(json.dumps(posted_channel_ids))
+            if storage_status is not None:
+                assignments.append("storage_status = %s")
+                values.append(storage_status)
+            if main_storage_status is not None:
+                assignments.append("main_storage_status = %s")
+                values.append(main_storage_status)
+            if backup_storage_status is not None:
+                assignments.append("backup_storage_status = %s")
+                values.append(backup_storage_status)
+            if metadata_status is not None:
+                assignments.append("metadata_status = %s")
+                values.append(metadata_status)
+            if publish_status is not None:
+                assignments.append("publish_status = %s")
+                values.append(publish_status)
+            if metadata_error_class is not None:
+                assignments.append("metadata_error_class = %s")
+                values.append(metadata_error_class[:120] if metadata_error_class else None)
+            if metadata_error_detail is not None:
+                assignments.append("metadata_error_detail = %s")
+                values.append(metadata_error_detail[:500] if metadata_error_detail else None)
 
             with conn.cursor() as cur:
                 cur.execute(
@@ -1122,21 +1417,68 @@ class ChannelIngestRepository:
         stage: Optional[str] = None,
         retry_after: Optional[float] = None,
         force_dlq: bool = False,
+        storage_status: Optional[str] = None,
+        main_storage_status: Optional[str] = None,
+        backup_storage_status: Optional[str] = None,
+        metadata_status: Optional[str] = None,
+        publish_status: Optional[str] = None,
+        storage_attempts: Optional[int] = None,
+        metadata_attempts: Optional[int] = None,
+        metadata_error_class: Optional[str] = None,
+        metadata_error_detail: Optional[str] = None,
+        custom_delay_seconds: Optional[float] = None,
     ) -> str:
         """
         Schedule a FloodWait/exponential retry OR escalate to `dead_letter` once
         `attempts >= max_attempts` (or on permanent errors). Returns new state.
+        Never resets previously confirmed `storage_map` or `storage_status`.
         """
         to_dlq = bool(force_dlq or int(attempts) >= int(max_attempts))
         new_state = "dead_letter" if to_dlq else "retry_wait"
-        delay_seconds = 0.0 if to_dlq else compute_ingest_retry_delay(attempts, retry_after=retry_after)
+        if to_dlq:
+            delay_seconds = 0.0
+        elif custom_delay_seconds is not None:
+            delay_seconds = float(max(0.0, custom_delay_seconds))
+        else:
+            delay_seconds = compute_ingest_retry_delay(attempts, retry_after=retry_after)
         conn = self._get_conn()
         if not conn:
             return new_state
         try:
+            extra_sets: List[str] = []
+            extra_vals: List[Any] = []
+            if storage_status is not None:
+                extra_sets.append("storage_status = %s")
+                extra_vals.append(storage_status)
+            if main_storage_status is not None:
+                extra_sets.append("main_storage_status = %s")
+                extra_vals.append(main_storage_status)
+            if backup_storage_status is not None:
+                extra_sets.append("backup_storage_status = %s")
+                extra_vals.append(backup_storage_status)
+            if metadata_status is not None:
+                extra_sets.append("metadata_status = %s")
+                extra_vals.append(metadata_status)
+            if publish_status is not None:
+                extra_sets.append("publish_status = %s")
+                extra_vals.append(publish_status)
+            if storage_attempts is not None:
+                extra_sets.append("storage_attempts = %s")
+                extra_vals.append(int(storage_attempts))
+            if metadata_attempts is not None:
+                extra_sets.append("metadata_attempts = %s")
+                extra_vals.append(int(metadata_attempts))
+            if metadata_error_class is not None:
+                extra_sets.append("metadata_error_class = %s")
+                extra_vals.append((metadata_error_class or "")[:120] or None)
+            if metadata_error_detail is not None:
+                extra_sets.append("metadata_error_detail = %s")
+                extra_vals.append((metadata_error_detail or "")[:500] or None)
+
+            extra_sql = (",\n                        " + ",\n                        ".join(extra_sets)) if extra_sets else ""
             with conn.cursor() as cur:
                 cur.execute(
-                    """
+                    f"""
                     UPDATE channel_ingest_queue
                     SET state = %s,
                         stage = COALESCE(%s, stage),
@@ -1147,7 +1489,7 @@ class ChannelIngestRepository:
                         error_class = %s,
                         error_detail = %s,
                         completed_at = CASE WHEN %s THEN CURRENT_TIMESTAMP ELSE completed_at END,
-                        updated_at = CURRENT_TIMESTAMP
+                        updated_at = CURRENT_TIMESTAMP{extra_sql}
                     WHERE id = %s AND lease_token = %s
                     """,
                     (
@@ -1157,6 +1499,7 @@ class ChannelIngestRepository:
                         (error_class or "Error")[:120],
                         (error_detail or "")[:500],
                         to_dlq,
+                        *extra_vals,
                         int(item_id),
                         lease_token,
                     ),
@@ -1198,6 +1541,7 @@ class ChannelIngestRepository:
                                     THEN 'storage_review_required:' || SUBSTRING(stage FROM LENGTH('storage_copy_pending:') + 1)
                                 ELSE stage
                             END,
+                            storage_status = 'storage_review_required',
                             leased_by = NULL,
                             lease_token = NULL,
                             lease_expires_at = NULL,
@@ -1371,8 +1715,13 @@ class ChannelIngestRepository:
         *,
         item_id: Optional[int] = None,
         mode: Optional[str] = None,
+        scope: Optional[str] = None,
     ) -> int:
-        """Re-queue dead_letter / retry_wait items back to immediate pending execution."""
+        """
+        Re-queue dead_letter / retry_wait items back to immediate pending execution.
+        Supports optional safe scoping ('metadata', 'storage', 'publish'), never
+        clears confirmed storage_map entries, and always skips storage_review_required items.
+        """
         conn = self._get_conn()
         if not conn:
             return 0
@@ -1389,6 +1738,33 @@ class ChannelIngestRepository:
             if mode in VALID_MODES:
                 where.append("mode = %s")
                 params.append(mode)
+            if scope == "metadata":
+                where.append(
+                    "(metadata_status IN ('pending', 'retry_wait', 'review_required', 'failed') "
+                    "OR COALESCE(stage, '') IN ('metadata_lookup', 'metadata_pending', 'metadata_review_required'))"
+                )
+            elif scope == "storage":
+                where.append(
+                    "(storage_status IN ('pending', 'storage_retry', 'storage_failed', 'main_saved', 'backup_saved') "
+                    "AND COALESCE(stage, '') IN ('queued', 'storage_copying'))"
+                )
+            elif scope == "publish":
+                where.append(
+                    "(publish_status = 'failed' OR COALESCE(stage, '') = 'file_db_committed')"
+                )
+            extra_resets = []
+            if scope in (None, "metadata"):
+                extra_resets.append("metadata_attempts = 0")
+                extra_resets.append(
+                    "metadata_status = CASE WHEN metadata_status IN ('failed', 'review_required') THEN 'pending' ELSE metadata_status END"
+                )
+            if scope in (None, "storage"):
+                extra_resets.append("storage_attempts = 0")
+            if scope in (None, "publish"):
+                extra_resets.append(
+                    "publish_status = CASE WHEN publish_status = 'failed' THEN 'pending' ELSE publish_status END"
+                )
+            extra_reset_sql = (",\n                        " + ",\n                        ".join(extra_resets)) if extra_resets else ""
             with conn.cursor() as cur:
                 cur.execute(
                     f"""
@@ -1402,7 +1778,7 @@ class ChannelIngestRepository:
                         error_class = NULL,
                         error_detail = NULL,
                         completed_at = NULL,
-                        updated_at = CURRENT_TIMESTAMP
+                        updated_at = CURRENT_TIMESTAMP{extra_reset_sql}
                     WHERE {' AND '.join(where)}
                     RETURNING id
                     """,
@@ -1451,10 +1827,20 @@ class ChannelIngestRepository:
             self._close_conn(conn)
 
     def get_dashboard_snapshot(self) -> Dict[str, Any]:
-        """Return live fleet status, state counts, pause flag, and recent dead letters."""
+        """Return live fleet status, queue/storage/metadata/publish counts, pause flag, and recent dead letters."""
+        empty = {
+            "paused": False,
+            "state_counts": {},
+            "storage_counts": {},
+            "metadata_counts": {},
+            "publish_counts": {},
+            "pipeline_totals": {},
+            "workers": [],
+            "recent_dead_letters": [],
+        }
         conn = self._get_conn()
         if not conn:
-            return {"paused": False, "state_counts": {}, "workers": [], "recent_dead_letters": []}
+            return empty
         try:
             with conn.cursor() as cur:
                 cur.execute(
@@ -1465,6 +1851,66 @@ class ChannelIngestRepository:
 
                 cur.execute("SELECT state, COUNT(*) FROM channel_ingest_queue GROUP BY state")
                 state_counts = {str(r[0]): int(r[1]) for r in (cur.fetchall() or [])}
+
+                storage_counts: Dict[str, int] = {}
+                metadata_counts: Dict[str, int] = {}
+                publish_counts: Dict[str, int] = {}
+                pipeline_totals: Dict[str, int] = {
+                    "total_enqueued": sum(state_counts.values()),
+                    "main_archived": 0,
+                    "backup_archived": 0,
+                    "fully_archived": 0,
+                    "catalogued": 0,
+                }
+                try:
+                    cur.execute(
+                        """
+                        SELECT
+                            COUNT(*) AS total_enqueued,
+                            COUNT(*) FILTER (WHERE main_storage_status = 'saved') AS main_archived,
+                            COUNT(*) FILTER (WHERE backup_storage_status = 'saved') AS backup_archived,
+                            COUNT(*) FILTER (WHERE storage_status = 'fully_archived') AS fully_archived,
+                            COUNT(*) FILTER (WHERE movie_file_id IS NOT NULL) AS catalogued
+                        FROM channel_ingest_queue
+                        """
+                    )
+                    tot_row = cur.fetchone()
+                    if tot_row:
+                        pipeline_totals = {
+                            "total_enqueued": int(tot_row[0] or 0),
+                            "main_archived": int(tot_row[1] or 0),
+                            "backup_archived": int(tot_row[2] or 0),
+                            "fully_archived": int(tot_row[3] or 0),
+                            "catalogued": int(tot_row[4] or 0),
+                        }
+                    cur.execute(
+                        "SELECT COALESCE(storage_status, 'pending'), COUNT(*) "
+                        "FROM channel_ingest_queue "
+                        "WHERE state NOT IN ('duplicate', 'skipped_junk', 'downgrade_blocked', 'cancelled') "
+                        "GROUP BY COALESCE(storage_status, 'pending')"
+                    )
+                    storage_counts = {str(r[0]): int(r[1]) for r in (cur.fetchall() or [])}
+
+                    cur.execute(
+                        "SELECT COALESCE(metadata_status, 'pending'), COUNT(*) "
+                        "FROM channel_ingest_queue "
+                        "WHERE state NOT IN ('duplicate', 'skipped_junk', 'downgrade_blocked', 'cancelled') "
+                        "GROUP BY COALESCE(metadata_status, 'pending')"
+                    )
+                    metadata_counts = {str(r[0]): int(r[1]) for r in (cur.fetchall() or [])}
+
+                    cur.execute(
+                        "SELECT COALESCE(publish_status, 'pending'), COUNT(*) "
+                        "FROM channel_ingest_queue "
+                        "WHERE state NOT IN ('duplicate', 'skipped_junk', 'downgrade_blocked', 'cancelled') "
+                        "GROUP BY COALESCE(publish_status, 'pending')"
+                    )
+                    publish_counts = {str(r[0]): int(r[1]) for r in (cur.fetchall() or [])}
+                except Exception:
+                    try:
+                        conn.rollback()
+                    except Exception:
+                        pass
 
                 cur.execute(
                     """
@@ -1490,15 +1936,34 @@ class ChannelIngestRepository:
                     for r in (cur.fetchall() or [])
                 ]
 
-                cur.execute(
-                    """
-                    SELECT id, mode, detected_title, file_name, error_class, error_detail, stage, attempts
-                    FROM channel_ingest_queue
-                    WHERE state = 'dead_letter'
-                    ORDER BY updated_at DESC
-                    LIMIT 8
-                    """
-                )
+                try:
+                    cur.execute(
+                        """
+                        SELECT id, mode, detected_title, file_name, error_class, error_detail,
+                               stage, attempts, storage_status, metadata_status
+                        FROM channel_ingest_queue
+                        WHERE state = 'dead_letter'
+                        ORDER BY updated_at DESC
+                        LIMIT 8
+                        """
+                    )
+                    dlq_rows = cur.fetchall() or []
+                except Exception:
+                    try:
+                        conn.rollback()
+                    except Exception:
+                        pass
+                    cur.execute(
+                        """
+                        SELECT id, mode, detected_title, file_name, error_class, error_detail, stage, attempts
+                        FROM channel_ingest_queue
+                        WHERE state = 'dead_letter'
+                        ORDER BY updated_at DESC
+                        LIMIT 8
+                        """
+                    )
+                    dlq_rows = cur.fetchall() or []
+
                 recent_dead_letters = [
                     {
                         "id": int(r[0]),
@@ -1509,18 +1974,24 @@ class ChannelIngestRepository:
                         "error_detail": r[5],
                         "stage": r[6],
                         "attempts": int(r[7] or 0),
+                        "storage_status": r[8] if len(r) > 8 else None,
+                        "metadata_status": r[9] if len(r) > 9 else None,
                     }
-                    for r in (cur.fetchall() or [])
+                    for r in dlq_rows
                 ]
             return {
                 "paused": paused,
                 "state_counts": state_counts,
+                "storage_counts": storage_counts,
+                "metadata_counts": metadata_counts,
+                "publish_counts": publish_counts,
+                "pipeline_totals": pipeline_totals,
                 "workers": workers,
                 "recent_dead_letters": recent_dead_letters,
             }
         except Exception as exc:
             logger.warning("channel_ingest get_dashboard_snapshot failed: %s", exc)
-            return {"paused": False, "state_counts": {}, "workers": [], "recent_dead_letters": []}
+            return empty
         finally:
             self._close_conn(conn)
 
@@ -1670,7 +2141,12 @@ class ChannelIngestRepository:
                     SET state = 'pending',
                         stage = 'storage_copying',
                         storage_map = %s::jsonb,
+                        storage_status = CASE
+                            WHEN storage_status = 'storage_review_required' THEN 'storage_retry'
+                            ELSE storage_status
+                        END,
                         attempts = 0,
+                        storage_attempts = 0,
                         leased_by = NULL,
                         lease_token = NULL,
                         lease_expires_at = NULL,

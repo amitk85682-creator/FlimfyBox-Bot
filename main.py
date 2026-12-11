@@ -23624,6 +23624,7 @@ async def channel_inbox_listener(update: Update, context: ContextTypes.DEFAULT_T
 
     from services.channel_ingest import (
         compute_ingest_group_identity,
+        emit_ingest_event,
         is_ingest_junk_file,
         resolve_inbox_mode,
     )
@@ -23676,6 +23677,20 @@ async def channel_inbox_listener(update: Update, context: ContextTypes.DEFAULT_T
         caption,
         forward_title=forward_title,
         fallback_id=f"{msg.chat.id}_{msg.message_id}",
+    )
+
+    emit_ingest_event(
+        logger,
+        "FILE_RECEIVED",
+        chat_id=msg.chat.id,
+        msg_id=msg.message_id,
+        file_unique_id=file_unique_id,
+        file_name=file_name,
+        group_key=ident["group_key"],
+        worker_id=bot_username or "listener",
+        stage="intake",
+        new_state="skipped_junk" if is_junk else "received",
+        reason=f"mode={mode} size={file_size} junk={is_junk}",
     )
 
     enqueue_kwargs = dict(
@@ -23735,6 +23750,24 @@ async def channel_inbox_listener(update: Update, context: ContextTypes.DEFAULT_T
             await asyncio.sleep(0.35 * (attempt + 1))
 
     if status in ("inserted", "duplicate") and inserted_id is not None:
+        new_st = "skipped_junk" if is_junk else ("duplicate" if status == "duplicate" else "pending")
+        emit_ingest_event(
+            logger,
+            "FILE_ENQUEUED",
+            item_id=inserted_id,
+            chat_id=msg.chat.id,
+            msg_id=msg.message_id,
+            file_unique_id=file_unique_id,
+            file_name=file_name,
+            group_key=ident["group_key"],
+            worker_id=bot_username or "listener",
+            stage="completed" if (is_junk or status == "duplicate") else "queued",
+            prev_state="received",
+            new_state=new_st,
+            storage_status="skipped" if (is_junk or status == "duplicate") else "pending",
+            metadata_status="skipped" if (is_junk or status == "duplicate") else "pending",
+            reason=f"enqueue_status={status} mode={mode}",
+        )
         logger.info(
             "📥 ChannelIngest queued id=%s status=%s mode=%s chat=%s msg=%s group=%s junk=%s",
             inserted_id,
@@ -23746,6 +23779,20 @@ async def channel_inbox_listener(update: Update, context: ContextTypes.DEFAULT_T
             is_junk,
         )
     elif status == "conflict":
+        emit_ingest_event(
+            logger,
+            "FILE_ENQUEUED",
+            chat_id=msg.chat.id,
+            msg_id=msg.message_id,
+            file_unique_id=file_unique_id,
+            file_name=file_name,
+            group_key=ident["group_key"],
+            worker_id=bot_username or "listener",
+            stage="queued",
+            prev_state="received",
+            new_state="conflict",
+            reason="already_queued_by_peer_bot",
+        )
         logger.info(
             "🔁 ChannelIngest already queued (conflict) mode=%s chat=%s msg=%s group=%s",
             mode,
@@ -23975,16 +24022,31 @@ class _ChannelIngestLeaseLostError(Exception):
 
 async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict, *, lease_seconds: int = 180):
     """
-    Crash-proof, lease-fenced, stage-checkpointed processor for one claimed title group.
-    Preserves `movie_id` & partial `storage_map` across restarts/FloodWaits, aborts
-    immediately if `renew_lease` or `checkpoint_item` returns False, applies zero-hop
-    storage optimization, and never marks items completed if post-lock or posting fails.
+    Archival-First, Per-File Isolated, Lease-Fenced Processor for one claimed title group.
+
+    Pipeline decoupling guarantees:
+      - Stage B (Storage Archival): Every valid file is archived independently to configured
+        STORAGE_CHANNELS (Main DB + Backup DB) BEFORE metadata resolution runs. Metadata
+        failures (Gemini quota, TMDb 404, OMDb auth, AmbiguousMovieIdentity) NEVER block
+        or abort storage archival.
+      - Stage C (Metadata Extraction): Runs per-file isolated after archival. If a group
+        fast-path lookup fails, falls back to resolving each archived file independently so
+        one bad/ambiguous file NEVER fails other files in the group. Metadata retries NEVER
+        repeat confirmed storage copies.
+      - Stage D (Catalogue Association): Per-file isolated movie_files commit reusing the
+        already-confirmed storage_map.
+      - Stage E (Public Channel Publishing): Per-movie_id at-most-once publish; publishing
+        failures NEVER reverse storage archival or catalogue association.
     """
     from services.batch18_automation import build_batch18_title_groups
     from services.batch18_metadata import reconcile_batch18_identity
     from services.channel_ingest import (
+        compute_metadata_retry_delay,
+        compute_storage_statuses,
+        emit_ingest_event,
         is_ambiguous_storage_copy_error,
         is_permanent_ingest_error,
+        is_provider_quota_or_outage_error,
         is_safe_floodwait_error,
         seed_zero_hop_storage_map,
     )
@@ -24031,228 +24093,114 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                     )
                     break
 
+    async def _resolve_metadata_for_items(target_items: list):
+        if mode == "adult":
+            pseudo_records = [
+                {
+                    "index": idx,
+                    "file_name": x["file_name"],
+                    "file_size": x["file_size"],
+                    "caption": x["caption"],
+                    "forward_title": x["forward_title"],
+                    "file_unique_id": x["file_unique_id"],
+                    "file_id": x["file_id"],
+                    "media_type": x["media_type"],
+                    "source_chat_id": x["inbox_chat_id"],
+                    "source_message_id": x["inbox_message_id"],
+                }
+                for idx, x in enumerate(target_items, start=1)
+            ]
+            built_groups = build_batch18_title_groups(pseudo_records)
+            if not built_groups:
+                raise ValueError("Unable to construct Batch18 identity group")
+            resolved = await _batch18_prepare_title_session(built_groups[0])
+            if not resolved or not resolved.get("movie_id"):
+                raise ValueError("Movie identity unresolved")
+            return resolved
+
+        rep_item = max(
+            target_items,
+            key=lambda x: (len(x.get("caption") or ""), len(x.get("file_name") or "")),
+        )
+        cap_ev = await fallback_extraction(rep_item.get("caption") or "") if rep_item.get("caption") else {}
+        fn_ev = await fallback_extraction(rep_item.get("file_name") or "") if rep_item.get("file_name") else {}
+        rep_packet = {
+            "caption": rep_item.get("caption") or "",
+            "file_name": rep_item.get("file_name") or "",
+            "caption_evidence": cap_ev,
+            "filename_evidence": fn_ev,
+            "forward_source": {
+                "title": rep_item.get("forward_title") or "",
+                "available": bool(rep_item.get("forward_title")),
+            },
+        }
+        display_name = rep_item.get("detected_title") or group_key
+        resolved = await _prepare_superbatch_movie(rep_packet, display_name)
+        if not resolved or not resolved.get("movie_id"):
+            raise ValueError("Movie identity unresolved")
+        return resolved
+
     renew_task = asyncio.create_task(_lease_renewer())
     try:
-        # ── STAGE 1: RESOLVE OR REUSE CHECKPOINTED MOVIE IDENTITY ────────────
-        _assert_lease_alive()
-        movie_info = None
-        existing_movie_id = next((it.get("movie_id") for it in items if it.get("movie_id")), None)
-        if existing_movie_id:
-            movie_info = await run_async(_ingest_fetch_movie_record, int(existing_movie_id))
-
-        if not movie_info:
-            try:
-                if mode == "adult":
-                    pseudo_records = [
-                        {
-                            "index": idx,
-                            "file_name": it["file_name"],
-                            "file_size": it["file_size"],
-                            "caption": it["caption"],
-                            "forward_title": it["forward_title"],
-                            "file_unique_id": it["file_unique_id"],
-                            "file_id": it["file_id"],
-                            "media_type": it["media_type"],
-                            "source_chat_id": it["inbox_chat_id"],
-                            "source_message_id": it["inbox_message_id"],
-                        }
-                        for idx, it in enumerate(items, start=1)
-                    ]
-                    built_groups = build_batch18_title_groups(pseudo_records)
-                    if not built_groups:
-                        raise ValueError("Unable to construct Batch18 identity group")
-                    movie_info = await _batch18_prepare_title_session(built_groups[0])
-                else:
-                    rep_item = max(
-                        items,
-                        key=lambda x: (len(x.get("caption") or ""), len(x.get("file_name") or "")),
-                    )
-                    cap_ev = await fallback_extraction(rep_item.get("caption") or "") if rep_item.get("caption") else {}
-                    fn_ev = await fallback_extraction(rep_item.get("file_name") or "") if rep_item.get("file_name") else {}
-                    rep_packet = {
-                        "caption": rep_item.get("caption") or "",
-                        "file_name": rep_item.get("file_name") or "",
-                        "caption_evidence": cap_ev,
-                        "filename_evidence": fn_ev,
-                        "forward_source": {
-                            "title": rep_item.get("forward_title") or "",
-                            "available": bool(rep_item.get("forward_title")),
-                        },
-                    }
-                    display_name = rep_item.get("detected_title") or group_key
-                    movie_info = await _prepare_superbatch_movie(rep_packet, display_name)
-                    if not movie_info or not movie_info.get("movie_id"):
-                        raise ValueError("Movie identity unresolved")
-            except _ChannelIngestLeaseLostError:
-                raise
-            except Exception as meta_exc:
-                _assert_lease_alive()
-                err_cls = type(meta_exc).__name__
-                err_msg = _sanitize_db_error(meta_exc) or str(meta_exc)[:240]
-                logger.warning(
-                    "⚠️ ChannelIngest metadata lookup failed for %s:%s (%s): %s",
-                    mode,
-                    group_key,
-                    err_cls,
-                    err_msg,
-                )
-                retry_after = getattr(meta_exc, "retry_after", None)
-                if isinstance(retry_after, timedelta):
-                    retry_after = retry_after.total_seconds()
-                perm = is_permanent_ingest_error(meta_exc)
-                for it in items:
-                    await run_async(
-                        repo.mark_item_retry_or_dlq,
-                        it["id"],
-                        lease_token,
-                        attempts=it["attempts"],
-                        max_attempts=it["max_attempts"],
-                        error_class=err_cls,
-                        error_detail=err_msg,
-                        stage="metadata_lookup",
-                        retry_after=retry_after,
-                        force_dlq=perm,
-                    )
-                failed_count += len(items)
-                return processed_count, failed_count
-
-        movie_id = int(movie_info["movie_id"])
-        movie_title = movie_info.get("title") or items[0].get("detected_title") or "Unknown"
-        movie_lang = movie_info.get("movie_lang") or movie_info.get("language") or "Hindi"
+        storage_channels = get_storage_channels()
+        primary_channel = storage_channels[0] if storage_channels else None
 
         for it in items:
-            if it.get("movie_id") != movie_id or it.get("stage") == "queued":
-                await _fenced_checkpoint(
-                    it["id"],
-                    movie_id=movie_id,
-                    stage="metadata_resolved",
-                )
-                it["movie_id"] = movie_id
-                it["stage"] = "metadata_resolved"
+            emit_ingest_event(
+                logger,
+                "FILE_CLAIMED",
+                item_id=it["id"],
+                chat_id=it.get("inbox_chat_id"),
+                msg_id=it.get("inbox_message_id"),
+                file_unique_id=it.get("file_unique_id"),
+                file_name=it.get("file_name"),
+                group_key=group_key,
+                worker_id=worker_id,
+                stage=it.get("stage") or "queued",
+                prev_state=it.get("state") or "pending",
+                new_state="claimed",
+                attempt=it.get("attempts"),
+                storage_status=it.get("storage_status") or "pending",
+                main_db_status=it.get("main_storage_status") or "pending",
+                backup_db_status=it.get("backup_storage_status") or "pending",
+                metadata_status=it.get("metadata_status") or "pending",
+            )
 
-        # ── STAGE 2: PER-FILE DEDUPE, ZERO-HOP STORAGE COPY & DB COMMIT ─────
-        storage_channels = get_storage_channels()
-        committed_items = []
-        saved_labels = []
+        # ── STAGE B: INDEPENDENT PER-FILE STORAGE ARCHIVAL (ALWAYS RUNS FIRST) ──
+        # Storage archival NEVER waits for metadata extraction, Gemini, TMDb, or OMDb.
+        archived_items = []
+        pre_committed_items = []
 
         for it in items:
             _assert_lease_alive()
             if _shutdown_requested.is_set():
                 break
 
-            # Already committed before an earlier crash -> skip straight to posting
+            item_id = it["id"]
+            file_name = it.get("file_name") or "File"
+            file_unique_id = it.get("file_unique_id")
+
+            # Already committed to movie_files before a previous crash or publish retry -> skip straight to Stage E
             if it.get("stage") in ("file_db_committed", "posting", "completed") and it.get("movie_file_id"):
-                committed_items.append(it)
+                pre_committed_items.append(it)
                 continue
 
-            item_id = it["id"]
-            file_name = it["file_name"] or "File"
-            file_size_str = get_readable_file_size(it["file_size"])
-            raw_caption = it["caption"] or ""
-            file_unique_id = it["file_unique_id"]
-            file_id = it["file_id"]
-
             try:
-                if mode == "adult":
-                    if file_unique_id and await run_async(_batch18_db_file_exists, movie_id, file_unique_id):
-                        _assert_lease_alive()
-                        ok_term = await run_async(
-                            repo.mark_item_terminal,
-                            item_id,
-                            lease_token,
-                            "duplicate",
-                            movie_id=movie_id,
-                        )
-                        if not ok_term:
-                            lease_lost.set()
-                            raise _ChannelIngestLeaseLostError(f"Terminal update fenced for item={item_id}")
-                        processed_count += 1
-                        continue
-                    text_for_det = strip_caption_junk(raw_caption) if raw_caption else file_name
-                    label = generate_quality_label(f"{text_for_det} {file_name}", file_size_str, movie_lang)
-                    rec_parsed = reconcile_batch18_identity(
-                        caption_raw=raw_caption,
-                        filename_raw=file_name,
-                        forward_title=it.get("forward_title") or "",
-                    )
-                    f_lang = rec_parsed.get("language") or movie_lang
-                    f_extra = rec_parsed.get("extra_info") or ""
-
-                    def _check_adult_downgrade():
-                        conn = get_background_db_connection() or get_db_connection()
-                        if not conn:
-                            return False, None
-                        try:
-                            return is_downgrade(movie_id, label, f_extra, conn)
-                        finally:
-                            close_db_connection(conn)
-
-                    rejected, existing_better = await run_async(_check_adult_downgrade)
-                    if rejected:
-                        _assert_lease_alive()
-                        ok_term = await run_async(
-                            repo.mark_item_terminal,
-                            item_id,
-                            lease_token,
-                            "downgrade_blocked",
-                            movie_id=movie_id,
-                            error_detail=f"Better print exists: {existing_better}",
-                        )
-                        if not ok_term:
-                            lease_lost.set()
-                            raise _ChannelIngestLeaseLostError(f"Terminal update fenced for item={item_id}")
-                        processed_count += 1
-                        continue
-                else:
-                    cap_data = await fallback_extraction(raw_caption) if raw_caption else {}
-                    fn_data = await fallback_extraction(file_name) if file_name else {}
-                    cap_clean = strip_caption_junk(raw_caption) if raw_caption else ""
-                    cap_label = generate_quality_label(cap_clean, file_size_str, movie_lang) if cap_clean else ""
-                    fn_label = generate_quality_label(file_name, file_size_str, movie_lang) if file_name else ""
-                    label = _merge_quality_labels(cap_label, fn_label)
-                    f_lang = _merge_csv_values(cap_data.get("language"), fn_data.get("language")) or movie_lang
-                    f_extra = _merge_extra_info(cap_data.get("extra_info"), fn_data.get("extra_info"))
-
-                    existing_file, rejected, existing_better = await run_async(
-                        _precheck_batch_file, movie_id, file_unique_id, file_id, label, f_extra
-                    )
-                    if existing_file:
-                        _assert_lease_alive()
-                        ok_term = await run_async(
-                            repo.mark_item_terminal,
-                            item_id,
-                            lease_token,
-                            "duplicate",
-                            movie_id=movie_id,
-                            movie_file_id=existing_file[0],
-                        )
-                        if not ok_term:
-                            lease_lost.set()
-                            raise _ChannelIngestLeaseLostError(f"Terminal update fenced for item={item_id}")
-                        processed_count += 1
-                        continue
-                    if rejected:
-                        _assert_lease_alive()
-                        ok_term = await run_async(
-                            repo.mark_item_terminal,
-                            item_id,
-                            lease_token,
-                            "downgrade_blocked",
-                            movie_id=movie_id,
-                            error_detail=f"Better print exists: {existing_better}",
-                        )
-                        if not ok_term:
-                            lease_lost.set()
-                            raise _ChannelIngestLeaseLostError(f"Terminal update fenced for item={item_id}")
-                        processed_count += 1
-                        continue
-
                 # Guard against blindly repeating an uncertain copy left by a post-copy
                 # storage_map checkpoint failure or crash after process restart.
                 existing_stage = str(it.get("stage") or "")
                 if existing_stage.startswith(("storage_copy_pending:", "storage_review_required:")):
-                    pending_chat = existing_stage.split(":", 1)[1]
-                    review_stage = f"storage_review_required:{pending_chat}"
+                    pending_chat_str = existing_stage.split(":", 1)[1]
+                    review_stage = f"storage_review_required:{pending_chat_str}"
+                    try:
+                        pending_chat_int = int(pending_chat_str)
+                    except (TypeError, ValueError):
+                        pending_chat_int = None
+                    st_agg, st_main, st_bkp = compute_storage_statuses(
+                        it.get("storage_map"),
+                        storage_channels,
+                        review_required_chat=pending_chat_int,
+                    )
                     await run_async(
                         repo.mark_item_retry_or_dlq,
                         item_id,
@@ -24261,17 +24209,44 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                         max_attempts=it["max_attempts"],
                         error_class="StorageCopyCheckpointFailed",
                         error_detail=(
-                            f"Telegram copy to {pending_chat} may have succeeded before storage_map "
+                            f"Telegram copy to {pending_chat_str} may have succeeded before storage_map "
                             "checkpoint failed; verify storage channel before retrying"
                         ),
                         stage=review_stage,
                         force_dlq=True,
+                        storage_status=st_agg,
+                        main_storage_status=st_main,
+                        backup_storage_status=st_bkp,
                     )
                     it["stage"] = review_stage
+                    it["storage_status"] = st_agg
+                    it["main_storage_status"] = st_main
+                    it["backup_storage_status"] = st_bkp
+                    emit_ingest_event(
+                        logger,
+                        "STORAGE_PARTIAL_FAILURE",
+                        level=logging.ERROR,
+                        item_id=item_id,
+                        chat_id=it.get("inbox_chat_id"),
+                        msg_id=it.get("inbox_message_id"),
+                        file_unique_id=file_unique_id,
+                        file_name=file_name,
+                        group_key=group_key,
+                        worker_id=worker_id,
+                        stage=review_stage,
+                        prev_state="claimed",
+                        new_state="dead_letter",
+                        attempt=it.get("attempts"),
+                        storage_status=st_agg,
+                        main_db_status=st_main,
+                        backup_db_status=st_bkp,
+                        metadata_status=it.get("metadata_status") or "pending",
+                        reason="storage_copy_pending_escalated_to_review",
+                    )
                     failed_count += 1
                     continue
 
-                # Zero-hop + resume-safe storage replication with automatic Main DB -> Backup DB failover
+                # Zero-hop + resume-safe storage replication (NEVER repeats confirmed copies!)
                 storage_map, missing_channels, used_zero_hop = seed_zero_hop_storage_map(
                     it["inbox_chat_id"],
                     it["inbox_message_id"],
@@ -24280,16 +24255,61 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                 )
                 it["storage_map"] = dict(storage_map)
                 if used_zero_hop:
+                    st_agg, st_main, st_bkp = compute_storage_statuses(storage_map, storage_channels)
                     await _fenced_checkpoint(
                         item_id,
                         stage="storage_copying",
                         storage_map=storage_map,
+                        storage_status=st_agg,
+                        main_storage_status=st_main,
+                        backup_storage_status=st_bkp,
                     )
+                    it["storage_status"] = st_agg
+                    it["main_storage_status"] = st_main
+                    it["backup_storage_status"] = st_bkp
+                    if primary_channel is not None and str(primary_channel) in storage_map:
+                        emit_ingest_event(
+                            logger,
+                            "STORAGE_MAIN_SUCCESS",
+                            item_id=item_id,
+                            chat_id=it.get("inbox_chat_id"),
+                            msg_id=it.get("inbox_message_id"),
+                            file_unique_id=file_unique_id,
+                            file_name=file_name,
+                            group_key=group_key,
+                            worker_id=worker_id,
+                            stage="storage_copying",
+                            storage_status=st_agg,
+                            main_db_status=st_main,
+                            backup_db_status=st_bkp,
+                            metadata_status=it.get("metadata_status") or "pending",
+                            reason=f"zero_hop chat={primary_channel} msg={storage_map[str(primary_channel)]}",
+                        )
+                    for bkp_cid in storage_channels[1:]:
+                        if str(bkp_cid) in storage_map:
+                            emit_ingest_event(
+                                logger,
+                                "STORAGE_BACKUP_SUCCESS",
+                                item_id=item_id,
+                                chat_id=it.get("inbox_chat_id"),
+                                msg_id=it.get("inbox_message_id"),
+                                file_unique_id=file_unique_id,
+                                file_name=file_name,
+                                group_key=group_key,
+                                worker_id=worker_id,
+                                stage="storage_copying",
+                                storage_status=st_agg,
+                                main_db_status=st_main,
+                                backup_db_status=st_bkp,
+                                metadata_status=it.get("metadata_status") or "pending",
+                                reason=f"zero_hop chat={bkp_cid} msg={storage_map[str(bkp_cid)]}",
+                            )
 
-                primary_channel = storage_channels[0] if storage_channels else None
+                next_storage_attempts = int(it.get("storage_attempts") or 0) + (1 if missing_channels else 0)
                 shutdown_interrupted = False
                 ambiguous_review_required = False
                 failed_channels = []
+
                 for target_chat in missing_channels:
                     _assert_lease_alive()
                     if _shutdown_requested.is_set():
@@ -24346,13 +24366,18 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                             continue
 
                         if is_ambiguous_storage_copy_error(copy_exc):
-                            # Uncertain Telegram copy outcome (TimedOut, NetworkError, ConnectionError,
-                            # asyncio.TimeoutError, etc.): DO NOT clear storage_copy_pending, DO NOT
-                            # retry this channel, and DO NOT continue fallback. Preserve confirmed
-                            # storage_map entries and escalate to dead_letter + storage_review_required.
                             review_stage = f"storage_review_required:{target_chat}"
                             err_msg = _sanitize_db_error(copy_exc) or str(copy_exc)[:180]
+                            st_agg, st_main, st_bkp = compute_storage_statuses(
+                                storage_map,
+                                storage_channels,
+                                failed_channels=failed_channels,
+                                review_required_chat=target_chat,
+                            )
                             it["stage"] = review_stage
+                            it["storage_status"] = st_agg
+                            it["main_storage_status"] = st_main
+                            it["backup_storage_status"] = st_bkp
                             logger.error(
                                 "🛑 ChannelIngest ambiguous storage copy for item=%s chat=%s (%s); "
                                 "halting without retry/fallback and escalating to review",
@@ -24373,6 +24398,31 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                                 ),
                                 stage=review_stage,
                                 force_dlq=True,
+                                storage_status=st_agg,
+                                main_storage_status=st_main,
+                                backup_storage_status=st_bkp,
+                                storage_attempts=next_storage_attempts,
+                            )
+                            emit_ingest_event(
+                                logger,
+                                "STORAGE_PARTIAL_FAILURE",
+                                level=logging.ERROR,
+                                item_id=item_id,
+                                chat_id=it.get("inbox_chat_id"),
+                                msg_id=it.get("inbox_message_id"),
+                                file_unique_id=file_unique_id,
+                                file_name=file_name,
+                                group_key=group_key,
+                                worker_id=worker_id,
+                                stage=review_stage,
+                                prev_state="claimed",
+                                new_state="dead_letter",
+                                attempt=next_storage_attempts,
+                                storage_status=st_agg,
+                                main_db_status=st_main,
+                                backup_db_status=st_bkp,
+                                metadata_status=it.get("metadata_status") or "pending",
+                                reason=f"ambiguous_copy chat={target_chat} err={type(copy_exc).__name__}",
                             )
                             ambiguous_review_required = True
                             failed_count += 1
@@ -24394,20 +24444,27 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                     # failures abort cleanly instead of being treated as copy errors.
                     storage_map[str(target_chat)] = int(sent.message_id)
                     it["storage_map"] = dict(storage_map)
+                    st_agg, st_main, st_bkp = compute_storage_statuses(
+                        storage_map, storage_channels, failed_channels=failed_channels
+                    )
                     try:
                         await _fenced_checkpoint(
                             item_id,
                             stage="storage_copying",
                             storage_map=storage_map,
+                            storage_status=st_agg,
+                            main_storage_status=st_main,
+                            backup_storage_status=st_bkp,
+                            storage_attempts=next_storage_attempts,
                         )
                         it["stage"] = "storage_copying"
+                        it["storage_status"] = st_agg
+                        it["main_storage_status"] = st_main
+                        it["backup_storage_status"] = st_bkp
+                        it["storage_attempts"] = next_storage_attempts
                     except _ChannelIngestLeaseLostError:
                         review_stage = f"storage_review_required:{target_chat}"
                         it["stage"] = review_stage
-                        # Best-effort transition to explicit dead-letter review state; even if
-                        # DB/lease rejects this, the pre-copy `storage_copy_pending:<chat>` stage
-                        # is already durably persisted and reclaim_expired_leases() escalates it
-                        # to `dead_letter` + `storage_review_required:<chat>` on restart.
                         await run_async(
                             repo.mark_item_retry_or_dlq,
                             item_id,
@@ -24421,12 +24478,42 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                             ),
                             stage=review_stage,
                             force_dlq=True,
+                            storage_status="storage_review_required",
+                            storage_attempts=next_storage_attempts,
                         )
                         raise
+
+                    ev_name = "STORAGE_MAIN_SUCCESS" if target_chat == primary_channel else "STORAGE_BACKUP_SUCCESS"
+                    emit_ingest_event(
+                        logger,
+                        ev_name,
+                        item_id=item_id,
+                        chat_id=it.get("inbox_chat_id"),
+                        msg_id=it.get("inbox_message_id"),
+                        file_unique_id=file_unique_id,
+                        file_name=file_name,
+                        group_key=group_key,
+                        worker_id=worker_id,
+                        stage="storage_copying",
+                        attempt=next_storage_attempts,
+                        storage_status=st_agg,
+                        main_db_status=st_main,
+                        backup_db_status=st_bkp,
+                        metadata_status=it.get("metadata_status") or "pending",
+                        reason=f"copied chat={target_chat} msg={sent.message_id}",
+                    )
                     await asyncio.sleep(0.25)
 
                 if shutdown_interrupted or ambiguous_review_required:
                     continue
+
+                st_agg, st_main, st_bkp = compute_storage_statuses(
+                    storage_map, storage_channels, failed_channels=failed_channels
+                )
+                it["storage_status"] = st_agg
+                it["main_storage_status"] = st_main
+                it["backup_storage_status"] = st_bkp
+                it["storage_attempts"] = next_storage_attempts
 
                 if storage_channels and not storage_map:
                     # Every configured storage channel (Main DB + all Backups) failed -> retry/DLQ
@@ -24439,7 +24526,7 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                     all_permanent = bool(failed_channels) and all(
                         is_permanent_ingest_error(e) for _, e, _ in failed_channels
                     )
-                    await run_async(
+                    new_st = await run_async(
                         repo.mark_item_retry_or_dlq,
                         item_id,
                         lease_token,
@@ -24450,11 +24537,36 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                         stage="storage_copying",
                         retry_after=first_delay,
                         force_dlq=all_permanent,
+                        storage_status=st_agg,
+                        main_storage_status=st_main,
+                        backup_storage_status=st_bkp,
+                        storage_attempts=next_storage_attempts,
+                    )
+                    emit_ingest_event(
+                        logger,
+                        "STORAGE_PARTIAL_FAILURE",
+                        level=logging.WARNING,
+                        item_id=item_id,
+                        chat_id=it.get("inbox_chat_id"),
+                        msg_id=it.get("inbox_message_id"),
+                        file_unique_id=file_unique_id,
+                        file_name=file_name,
+                        group_key=group_key,
+                        worker_id=worker_id,
+                        stage="storage_copying",
+                        prev_state="claimed",
+                        new_state=new_st,
+                        attempt=next_storage_attempts,
+                        storage_status=st_agg,
+                        main_db_status=st_main,
+                        backup_db_status=st_bkp,
+                        metadata_status=it.get("metadata_status") or "pending",
+                        reason=f"all_storage_failed {err_cls}: {err_msg}",
                     )
                     failed_count += 1
                     continue
 
-                # If Main DB already succeeded & is checkpointed, and a Backup DB hit a temporary error,
+                # If Main DB succeeded & is checkpointed, and a Backup DB hit a temporary error,
                 # defer only the missing Backup DB channel while attempts remain so Main DB is NEVER repeated!
                 if (
                     primary_channel is not None
@@ -24477,7 +24589,7 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                             ((c, e, d) for c, e, d in temp_backup_failures if d is not None),
                             temp_backup_failures[0],
                         )
-                        await run_async(
+                        new_st = await run_async(
                             repo.mark_item_retry_or_dlq,
                             item_id,
                             lease_token,
@@ -24487,11 +24599,96 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                             error_detail=f"Main DB checkpointed; retrying temporary Backup DB failure on {b_chat}",
                             stage="storage_copying",
                             retry_after=b_delay,
+                            storage_status=st_agg,
+                            main_storage_status=st_main,
+                            backup_storage_status=st_bkp,
+                            storage_attempts=next_storage_attempts,
+                        )
+                        emit_ingest_event(
+                            logger,
+                            "STORAGE_PARTIAL_FAILURE",
+                            level=logging.WARNING,
+                            item_id=item_id,
+                            chat_id=it.get("inbox_chat_id"),
+                            msg_id=it.get("inbox_message_id"),
+                            file_unique_id=file_unique_id,
+                            file_name=file_name,
+                            group_key=group_key,
+                            worker_id=worker_id,
+                            stage="storage_copying",
+                            prev_state="claimed",
+                            new_state=new_st,
+                            attempt=next_storage_attempts,
+                            storage_status=st_agg,
+                            main_db_status=st_main,
+                            backup_db_status=st_bkp,
+                            metadata_status=it.get("metadata_status") or "pending",
+                            reason=f"backup_retry chat={b_chat} err={type(b_exc).__name__}",
                         )
                         failed_count += 1
                         continue
 
-                # Preserve explicit partial-replication metadata if Main DB failed or Backup DB had permanent error
+                # Symmetric protection: if Backup DB succeeded & is checkpointed, and Main DB hit a
+                # TEMPORARY error (e.g., FloodWait), defer ONLY Main DB while attempts remain so
+                # Backup DB is NEVER repeated! Permanent Main DB errors fail over cleanly to Backup DB.
+                if (
+                    primary_channel is not None
+                    and str(primary_channel) not in storage_map
+                    and storage_map
+                    and failed_channels
+                    and int(it.get("attempts", 1)) < int(it.get("max_attempts", 6))
+                ):
+                    temp_primary_failures = [
+                        (c, e, d)
+                        for c, e, d in failed_channels
+                        if c == primary_channel
+                        and (
+                            d is not None
+                            or not is_permanent_ingest_error(e)
+                        )
+                    ]
+                    if temp_primary_failures:
+                        p_chat, p_exc, p_delay = temp_primary_failures[0]
+                        new_st = await run_async(
+                            repo.mark_item_retry_or_dlq,
+                            item_id,
+                            lease_token,
+                            attempts=it["attempts"],
+                            max_attempts=it["max_attempts"],
+                            error_class=type(p_exc).__name__,
+                            error_detail=f"Backup DB checkpointed; retrying temporary Main DB failure on {p_chat}",
+                            stage="storage_copying",
+                            retry_after=p_delay,
+                            storage_status=st_agg,
+                            main_storage_status=st_main,
+                            backup_storage_status=st_bkp,
+                            storage_attempts=next_storage_attempts,
+                        )
+                        emit_ingest_event(
+                            logger,
+                            "STORAGE_PARTIAL_FAILURE",
+                            level=logging.WARNING,
+                            item_id=item_id,
+                            chat_id=it.get("inbox_chat_id"),
+                            msg_id=it.get("inbox_message_id"),
+                            file_unique_id=file_unique_id,
+                            file_name=file_name,
+                            group_key=group_key,
+                            worker_id=worker_id,
+                            stage="storage_copying",
+                            prev_state="claimed",
+                            new_state=new_st,
+                            attempt=next_storage_attempts,
+                            storage_status=st_agg,
+                            main_db_status=st_main,
+                            backup_db_status=st_bkp,
+                            metadata_status=it.get("metadata_status") or "pending",
+                            reason=f"main_retry chat={p_chat} err={type(p_exc).__name__}",
+                        )
+                        failed_count += 1
+                        continue
+
+                # Preserve explicit partial-replication metadata if Main DB failed permanently or Backup DB had permanent error
                 perm_backup_failures = [
                     (c, e)
                     for c, e, _ in failed_channels
@@ -24512,55 +24709,64 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                         f"Saved on Backup DB because Main DB ({p_chat}) failed ({type(p_exc).__name__})"
                     )
 
-                _assert_lease_alive()
-                main_channel = next((cid for cid in storage_channels if str(cid) in storage_map), it["inbox_chat_id"])
-                main_msg_id = storage_map.get(str(main_channel)) or it["inbox_message_id"]
-                main_url = f"https://t.me/c/{str(main_channel).replace('-100', '')}/{main_msg_id}"
+                # Durably checkpoint archival completion BEFORE metadata extraction starts
+                if it.get("stage") in ("queued", "storage_copying", None, ""):
+                    await _fenced_checkpoint(
+                        item_id,
+                        stage="storage_archived",
+                        storage_map=storage_map,
+                        storage_status=st_agg,
+                        main_storage_status=st_main,
+                        backup_storage_status=st_bkp,
+                        storage_attempts=next_storage_attempts,
+                    )
+                    it["stage"] = "storage_archived"
+                elif it.get("storage_status") != st_agg:
+                    await _fenced_checkpoint(
+                        item_id,
+                        storage_status=st_agg,
+                        main_storage_status=st_main,
+                        backup_storage_status=st_bkp,
+                        storage_attempts=next_storage_attempts,
+                    )
 
-                movie_file_id, _deleted = await run_async(
-                    _commit_batch_file,
-                    movie_id,
-                    label,
-                    file_size_str,
-                    main_url,
-                    json.dumps(storage_map),
-                    f_lang,
-                    f_extra,
-                    file_unique_id,
-                    file_id,
+                emit_ingest_event(
+                    logger,
+                    "STORAGE_COMPLETE",
+                    item_id=item_id,
+                    chat_id=it.get("inbox_chat_id"),
+                    msg_id=it.get("inbox_message_id"),
+                    file_unique_id=file_unique_id,
+                    file_name=file_name,
+                    group_key=group_key,
+                    worker_id=worker_id,
+                    stage=it.get("stage") or "storage_archived",
+                    attempt=next_storage_attempts,
+                    storage_status=st_agg,
+                    main_db_status=st_main,
+                    backup_db_status=st_bkp,
+                    metadata_status=it.get("metadata_status") or "pending",
+                    reason=f"archived_channels={len(storage_map)}",
                 )
-                await _fenced_checkpoint(
-                    item_id,
-                    stage="file_db_committed",
-                    movie_id=movie_id,
-                    movie_file_id=movie_file_id,
-                    storage_map=storage_map,
-                    error_class=it.get("replication_error_class"),
-                    error_detail=it.get("replication_error_detail"),
-                )
-                it["stage"] = "file_db_committed"
-                it["movie_file_id"] = movie_file_id
-                it["storage_map"] = storage_map
-                committed_items.append(it)
-                saved_labels.append(label)
+                archived_items.append(it)
             except _ChannelIngestLeaseLostError:
                 raise
-            except Exception as item_exc:
+            except Exception as arch_exc:
                 _assert_lease_alive()
-                err_cls = type(item_exc).__name__
-                err_msg = _sanitize_db_error(item_exc) or str(item_exc)[:240]
+                err_cls = type(arch_exc).__name__
+                err_msg = _sanitize_db_error(arch_exc) or str(arch_exc)[:240]
                 logger.warning(
-                    "⚠️ ChannelIngest item processing failed id=%s (%s:%s) stage=%s (%s): %s",
+                    "⚠️ ChannelIngest storage archival failed id=%s (%s:%s) (%s): %s",
                     item_id,
                     mode,
                     group_key,
-                    it.get("stage") or "storage_copying",
                     err_cls,
                     err_msg,
                 )
-                retry_after = getattr(item_exc, "retry_after", None)
+                retry_after = getattr(arch_exc, "retry_after", None)
                 if isinstance(retry_after, timedelta):
                     retry_after = retry_after.total_seconds()
+                st_agg, st_main, st_bkp = compute_storage_statuses(it.get("storage_map"), storage_channels)
                 await run_async(
                     repo.mark_item_retry_or_dlq,
                     item_id,
@@ -24571,123 +24777,838 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                     error_detail=err_msg,
                     stage=it.get("stage") or "storage_copying",
                     retry_after=retry_after,
-                    force_dlq=is_permanent_ingest_error(item_exc),
+                    force_dlq=is_permanent_ingest_error(arch_exc),
+                    storage_status=st_agg,
+                    main_storage_status=st_main,
+                    backup_storage_status=st_bkp,
                 )
                 failed_count += 1
 
-        # ── STAGE 3: DISTRIBUTED AT-MOST-ONCE PUBLIC CHANNEL POST ────────────
-        if committed_items and not _shutdown_requested.is_set():
+        # ── STAGE C: INDEPENDENT METADATA EXTRACTION & IDENTITY RESOLUTION ──────
+        # Runs ONLY on durably archived items. One failed/ambiguous file NEVER fails peers.
+        resolved_by_movie = {}  # movie_id -> {"movie_info": dict, "items": list, "pre_committed": list}
+
+        for it in pre_committed_items:
+            mid = it.get("movie_id")
+            if mid:
+                m_info = await run_async(_ingest_fetch_movie_record, int(mid))
+                if m_info:
+                    bucket = resolved_by_movie.setdefault(
+                        int(mid), {"movie_info": m_info, "items": [], "pre_committed": []}
+                    )
+                    bucket["pre_committed"].append(it)
+                    continue
+            # Rare fallback if movie record disappeared
+            archived_items.append(it)
+
+        if archived_items and not _shutdown_requested.is_set():
             _assert_lease_alive()
-            posted_channel_ids = []
-            post_lock_token = await run_async(repo.acquire_post_lock, mode, movie_id, worker_id, 120)
-            if not post_lock_token:
-                # Never mark completed when the post lock could not be acquired;
-                # reschedule cleanly at stage='file_db_committed' so storage/DB work is reused.
-                logger.warning(
-                    "⏳ ChannelIngest post lock unavailable for %s movie_id=%s; deferring post retry.",
-                    mode,
-                    movie_id,
-                )
-                for it in committed_items:
-                    await run_async(
-                        repo.mark_item_retry_or_dlq,
-                        it["id"],
-                        lease_token,
-                        attempts=it["attempts"],
-                        max_attempts=it["max_attempts"],
-                        error_class="PostLockUnavailable",
-                        error_detail="Another worker holds the channel post lock; retrying post shortly",
-                        stage="file_db_committed",
-                        retry_after=30.0,
-                    )
-                failed_count += len(committed_items)
-                return processed_count, failed_count
+            unresolved_items = []
+            reused_movie_info = None
 
-            post_failed_reason = None
-            post_retry_after = None
-            try:
-                _assert_lease_alive()
-                if mode == "adult":
-                    adult_ch_id, _, ch_err = _resolve_adult_channel_target()
-                    if ch_err or adult_ch_id is None:
-                        post_failed_reason = ("AdultChannelNotConfigured", ch_err or "ADULT_CHANNEL_ID not configured")
-                    else:
-                        already_posted = bool(
-                            await run_async(is_movie_posted_recently, movie_id, days=7, channel_ids=[adult_ch_id])
+            # Reuse already-checkpointed movie_id per item first
+            for it in archived_items:
+                if it.get("movie_id"):
+                    m_info = await run_async(_ingest_fetch_movie_record, int(it["movie_id"]))
+                    if m_info:
+                        reused_movie_info = reused_movie_info or m_info
+                        mid = int(m_info["movie_id"])
+                        bucket = resolved_by_movie.setdefault(
+                            mid, {"movie_info": m_info, "items": [], "pre_committed": []}
                         )
-                        if not already_posted:
-                            bot_ctx = types.SimpleNamespace(bot=app.bot)
-                            ok_post, post_err = await _batch18_publish_adult_post(bot_ctx, movie_id, movie_title)
-                            if ok_post:
-                                posted_channel_ids = [adult_ch_id]
+                        bucket["items"].append(it)
+                        continue
+                unresolved_items.append(it)
+
+            # If another item in the same group already has a valid checkpointed movie_id,
+            # reuse it as fast-path for sibling items unless individual fallback is needed.
+            if unresolved_items and reused_movie_info:
+                mid = int(reused_movie_info["movie_id"])
+                bucket = resolved_by_movie.setdefault(
+                    mid, {"movie_info": reused_movie_info, "items": [], "pre_committed": []}
+                )
+                for it in unresolved_items:
+                    await _fenced_checkpoint(
+                        it["id"],
+                        movie_id=mid,
+                        stage="metadata_resolved",
+                        metadata_status="resolved",
+                        metadata_error_class=None,
+                        metadata_error_detail=None,
+                    )
+                    it["movie_id"] = mid
+                    it["stage"] = "metadata_resolved"
+                    it["metadata_status"] = "resolved"
+                    emit_ingest_event(
+                        logger,
+                        "METADATA_SUCCESS",
+                        item_id=it["id"],
+                        chat_id=it.get("inbox_chat_id"),
+                        msg_id=it.get("inbox_message_id"),
+                        file_unique_id=it.get("file_unique_id"),
+                        file_name=it.get("file_name"),
+                        group_key=group_key,
+                        worker_id=worker_id,
+                        stage="metadata_resolved",
+                        storage_status=it.get("storage_status"),
+                        main_db_status=it.get("main_storage_status"),
+                        backup_db_status=it.get("backup_storage_status"),
+                        metadata_status="resolved",
+                        reason=f"reused_movie_id={mid}",
+                    )
+                    bucket["items"].append(it)
+                unresolved_items = []
+
+            # Fast-path group lookup for unresolved archived items; on ANY failure, NEVER abort
+            # the group — fall back to resolving each archived file independently!
+            if unresolved_items:
+                group_fast_ok = False
+                group_fast_exc = None
+                if len(unresolved_items) > 1:
+                    for it in unresolved_items:
+                        emit_ingest_event(
+                            logger,
+                            "METADATA_STARTED",
+                            item_id=it["id"],
+                            chat_id=it.get("inbox_chat_id"),
+                            msg_id=it.get("inbox_message_id"),
+                            file_unique_id=it.get("file_unique_id"),
+                            file_name=it.get("file_name"),
+                            group_key=group_key,
+                            worker_id=worker_id,
+                            stage="metadata_lookup",
+                            storage_status=it.get("storage_status"),
+                            main_db_status=it.get("main_storage_status"),
+                            backup_db_status=it.get("backup_storage_status"),
+                            metadata_status="resolving",
+                        )
+                    try:
+                        group_info = await _resolve_metadata_for_items(unresolved_items)
+                        mid = int(group_info["movie_id"])
+                        bucket = resolved_by_movie.setdefault(
+                            mid, {"movie_info": group_info, "items": [], "pre_committed": []}
+                        )
+                        for it in unresolved_items:
+                            await _fenced_checkpoint(
+                                it["id"],
+                                movie_id=mid,
+                                stage="metadata_resolved",
+                                metadata_status="resolved",
+                                metadata_error_class=None,
+                                metadata_error_detail=None,
+                            )
+                            it["movie_id"] = mid
+                            it["stage"] = "metadata_resolved"
+                            it["metadata_status"] = "resolved"
+                            emit_ingest_event(
+                                logger,
+                                "METADATA_SUCCESS",
+                                item_id=it["id"],
+                                chat_id=it.get("inbox_chat_id"),
+                                msg_id=it.get("inbox_message_id"),
+                                file_unique_id=it.get("file_unique_id"),
+                                file_name=it.get("file_name"),
+                                group_key=group_key,
+                                worker_id=worker_id,
+                                stage="metadata_resolved",
+                                storage_status=it.get("storage_status"),
+                                main_db_status=it.get("main_storage_status"),
+                                backup_db_status=it.get("backup_storage_status"),
+                                metadata_status="resolved",
+                                reason=f"movie_id={mid}",
+                            )
+                            bucket["items"].append(it)
+                        group_fast_ok = True
+                    except _ChannelIngestLeaseLostError:
+                        raise
+                    except Exception as grp_exc:
+                        group_fast_exc = grp_exc
+                        logger.warning(
+                            "⚠️ ChannelIngest group metadata lookup failed for %s:%s (%s); "
+                            "falling back to per-file isolated resolution for %s archived file(s).",
+                            mode,
+                            group_key,
+                            type(grp_exc).__name__,
+                            len(unresolved_items),
+                        )
+
+                if not group_fast_ok:
+                    provider_outage_exc = (
+                        group_fast_exc
+                        if (group_fast_exc is not None and is_provider_quota_or_outage_error(group_fast_exc))
+                        else None
+                    )
+                    for it in unresolved_items:
+                        _assert_lease_alive()
+                        if _shutdown_requested.is_set():
+                            break
+                        item_id = it["id"]
+                        file_name = it.get("file_name") or "File"
+                        file_unique_id = it.get("file_unique_id")
+                        next_meta_attempts = int(it.get("metadata_attempts") or 0) + 1
+                        if len(unresolved_items) == 1:
+                            emit_ingest_event(
+                                logger,
+                                "METADATA_STARTED",
+                                item_id=item_id,
+                                chat_id=it.get("inbox_chat_id"),
+                                msg_id=it.get("inbox_message_id"),
+                                file_unique_id=file_unique_id,
+                                file_name=file_name,
+                                group_key=group_key,
+                                worker_id=worker_id,
+                                stage="metadata_lookup",
+                                attempt=next_meta_attempts,
+                                storage_status=it.get("storage_status"),
+                                main_db_status=it.get("main_storage_status"),
+                                backup_db_status=it.get("backup_storage_status"),
+                                metadata_status="resolving",
+                            )
+                        try:
+                            if provider_outage_exc is not None:
+                                raise provider_outage_exc
+                            item_movie_info = await _resolve_metadata_for_items([it])
+                            mid = int(item_movie_info["movie_id"])
+                            await _fenced_checkpoint(
+                                item_id,
+                                movie_id=mid,
+                                stage="metadata_resolved",
+                                metadata_status="resolved",
+                                metadata_attempts=next_meta_attempts,
+                                metadata_error_class=None,
+                                metadata_error_detail=None,
+                            )
+                            it["movie_id"] = mid
+                            it["stage"] = "metadata_resolved"
+                            it["metadata_status"] = "resolved"
+                            it["metadata_attempts"] = next_meta_attempts
+                            emit_ingest_event(
+                                logger,
+                                "METADATA_SUCCESS",
+                                item_id=item_id,
+                                chat_id=it.get("inbox_chat_id"),
+                                msg_id=it.get("inbox_message_id"),
+                                file_unique_id=file_unique_id,
+                                file_name=file_name,
+                                group_key=group_key,
+                                worker_id=worker_id,
+                                stage="metadata_resolved",
+                                attempt=next_meta_attempts,
+                                storage_status=it.get("storage_status"),
+                                main_db_status=it.get("main_storage_status"),
+                                backup_db_status=it.get("backup_storage_status"),
+                                metadata_status="resolved",
+                                reason=f"movie_id={mid}",
+                            )
+                            bucket = resolved_by_movie.setdefault(
+                                mid, {"movie_info": item_movie_info, "items": [], "pre_committed": []}
+                            )
+                            bucket["items"].append(it)
+                        except _ChannelIngestLeaseLostError:
+                            raise
+                        except Exception as meta_exc:
+                            _assert_lease_alive()
+                            if provider_outage_exc is None and is_provider_quota_or_outage_error(meta_exc):
+                                provider_outage_exc = meta_exc
+                            err_cls = type(meta_exc).__name__
+                            err_msg = _sanitize_db_error(meta_exc) or str(meta_exc)[:240]
+                            retry_after = getattr(meta_exc, "retry_after", None)
+                            if isinstance(retry_after, timedelta):
+                                retry_after = retry_after.total_seconds()
+                            is_ambiguous = err_cls == "AmbiguousMovieIdentity"
+                            max_att = int(it.get("max_attempts") or 6)
+                            if is_ambiguous:
+                                meta_st = "review_required"
+                                target_stage = "metadata_review_required"
+                                force_dlq = True
+                                delay_sec = None
+                                ev_name = "METADATA_REVIEW_REQUIRED"
                             else:
-                                post_failed_reason = ("AdultPostFailed", post_err or "Adult channel post failed")
-                else:
-                    ok_post, posted_channel_ids, post_err_cls, post_err_msg = await _ingest_publish_normal_post(
-                        app.bot, movie_info, saved_labels, committed_items
-                    )
-                    if not ok_post:
-                        post_failed_reason = (
-                            post_err_cls or "NormalPostFailed",
-                            post_err_msg or "Normal channel post failed",
-                        )
-            except _ChannelIngestLeaseLostError:
-                raise
-            except Exception as post_exc:
-                err_cls = type(post_exc).__name__
-                err_msg = _sanitize_db_error(post_exc) or str(post_exc)[:240]
-                post_failed_reason = (err_cls, err_msg)
-                retry_val = getattr(post_exc, "retry_after", None)
-                if isinstance(retry_val, timedelta):
-                    retry_val = retry_val.total_seconds()
-                post_retry_after = float(retry_val) if retry_val else None
-                logger.warning("ChannelIngest channel post failed for '%s': %s", movie_title, err_msg)
-            finally:
-                await run_async(repo.release_post_lock, mode, movie_id, post_lock_token)
+                                exhausted = next_meta_attempts >= max_att
+                                meta_st = "failed" if exhausted else "retry_wait"
+                                target_stage = "metadata_pending"
+                                force_dlq = exhausted
+                                delay_sec = compute_metadata_retry_delay(
+                                    next_meta_attempts, retry_after=retry_after
+                                )
+                                ev_name = "METADATA_PENDING"
+                            logger.warning(
+                                "⚠️ ChannelIngest metadata deferred for archived item=%s (%s:%s) "
+                                "storage=%s (%s): %s",
+                                item_id,
+                                mode,
+                                group_key,
+                                it.get("storage_status") or "archived",
+                                err_cls,
+                                err_msg,
+                            )
+                            # Archival state (storage_map & storage_status) stays 100% intact!
+                            new_st = await run_async(
+                                repo.mark_item_retry_or_dlq,
+                                item_id,
+                                lease_token,
+                                attempts=next_meta_attempts,
+                                max_attempts=max_att,
+                                error_class=err_cls,
+                                error_detail=err_msg,
+                                stage=target_stage,
+                                retry_after=retry_after,
+                                force_dlq=force_dlq,
+                                storage_status=it.get("storage_status"),
+                                main_storage_status=it.get("main_storage_status"),
+                                backup_storage_status=it.get("backup_storage_status"),
+                                metadata_status=meta_st,
+                                metadata_attempts=next_meta_attempts,
+                                metadata_error_class=err_cls,
+                                metadata_error_detail=err_msg,
+                                custom_delay_seconds=delay_sec,
+                            )
+                            it["stage"] = target_stage
+                            it["metadata_status"] = meta_st
+                            it["metadata_attempts"] = next_meta_attempts
+                            emit_ingest_event(
+                                logger,
+                                ev_name,
+                                level=logging.WARNING,
+                                item_id=item_id,
+                                chat_id=it.get("inbox_chat_id"),
+                                msg_id=it.get("inbox_message_id"),
+                                file_unique_id=file_unique_id,
+                                file_name=file_name,
+                                group_key=group_key,
+                                worker_id=worker_id,
+                                stage=target_stage,
+                                prev_state="claimed",
+                                new_state=new_st,
+                                attempt=next_meta_attempts,
+                                storage_status=it.get("storage_status"),
+                                main_db_status=it.get("main_storage_status"),
+                                backup_db_status=it.get("backup_storage_status"),
+                                metadata_status=meta_st,
+                                reason=f"{err_cls}: {err_msg}",
+                            )
+                            failed_count += 1
 
-            if post_failed_reason is not None:
-                err_cls, err_msg = post_failed_reason
-                post_perm = is_permanent_ingest_error(RuntimeError(err_msg)) or err_cls in (
-                    "Forbidden",
-                    "ChatNotFound",
-                    "Unauthorized",
-                )
-                for it in committed_items:
+        # ── STAGE D & STAGE E: PER-MOVIE CATALOGUE ASSOCIATION & PUBLIC POSTING ─
+        for movie_id, bucket in resolved_by_movie.items():
+            if _shutdown_requested.is_set():
+                break
+            _assert_lease_alive()
+            movie_info = bucket["movie_info"]
+            movie_title = movie_info.get("title") or (
+                (bucket["items"] or bucket["pre_committed"])[0].get("detected_title")
+                if (bucket["items"] or bucket["pre_committed"])
+                else "Unknown"
+            )
+            movie_lang = movie_info.get("movie_lang") or movie_info.get("language") or "Hindi"
+            committed_items = list(bucket["pre_committed"])
+            saved_labels = []
+
+            # Stage D: Per-file catalogue association (reuses already-archived storage_map, ZERO re-copy)
+            for it in bucket["items"]:
+                _assert_lease_alive()
+                if _shutdown_requested.is_set():
+                    break
+
+                item_id = it["id"]
+                file_name = it.get("file_name") or "File"
+                file_size_str = get_readable_file_size(it["file_size"])
+                raw_caption = it.get("caption") or ""
+                file_unique_id = it.get("file_unique_id")
+                file_id = it.get("file_id")
+                storage_map = dict(it.get("storage_map") or {})
+
+                try:
+                    if mode == "adult":
+                        if file_unique_id and await run_async(_batch18_db_file_exists, movie_id, file_unique_id):
+                            _assert_lease_alive()
+                            ok_term = await run_async(
+                                repo.mark_item_terminal,
+                                item_id,
+                                lease_token,
+                                "duplicate",
+                                movie_id=movie_id,
+                                storage_map=storage_map,
+                                storage_status=it.get("storage_status"),
+                                main_storage_status=it.get("main_storage_status"),
+                                backup_storage_status=it.get("backup_storage_status"),
+                                metadata_status="resolved",
+                                publish_status="skipped",
+                            )
+                            if not ok_term:
+                                lease_lost.set()
+                                raise _ChannelIngestLeaseLostError(f"Terminal update fenced for item={item_id}")
+                            emit_ingest_event(
+                                logger,
+                                "FILE_PROCESSING_COMPLETE",
+                                item_id=item_id,
+                                chat_id=it.get("inbox_chat_id"),
+                                msg_id=it.get("inbox_message_id"),
+                                file_unique_id=file_unique_id,
+                                file_name=file_name,
+                                group_key=group_key,
+                                worker_id=worker_id,
+                                stage="completed",
+                                prev_state="claimed",
+                                new_state="duplicate",
+                                storage_status=it.get("storage_status"),
+                                main_db_status=it.get("main_storage_status"),
+                                backup_db_status=it.get("backup_storage_status"),
+                                metadata_status="resolved",
+                                reason=f"duplicate movie_id={movie_id}",
+                            )
+                            processed_count += 1
+                            continue
+                        text_for_det = strip_caption_junk(raw_caption) if raw_caption else file_name
+                        label = generate_quality_label(f"{text_for_det} {file_name}", file_size_str, movie_lang)
+                        rec_parsed = reconcile_batch18_identity(
+                            caption_raw=raw_caption,
+                            filename_raw=file_name,
+                            forward_title=it.get("forward_title") or "",
+                        )
+                        f_lang = rec_parsed.get("language") or movie_lang
+                        f_extra = rec_parsed.get("extra_info") or ""
+
+                        def _check_adult_downgrade():
+                            conn = get_background_db_connection() or get_db_connection()
+                            if not conn:
+                                return False, None
+                            try:
+                                return is_downgrade(movie_id, label, f_extra, conn)
+                            finally:
+                                close_db_connection(conn)
+
+                        rejected, existing_better = await run_async(_check_adult_downgrade)
+                        if rejected:
+                            _assert_lease_alive()
+                            ok_term = await run_async(
+                                repo.mark_item_terminal,
+                                item_id,
+                                lease_token,
+                                "downgrade_blocked",
+                                movie_id=movie_id,
+                                storage_map=storage_map,
+                                error_detail=f"Better print exists: {existing_better}",
+                                storage_status=it.get("storage_status"),
+                                main_storage_status=it.get("main_storage_status"),
+                                backup_storage_status=it.get("backup_storage_status"),
+                                metadata_status="resolved",
+                                publish_status="skipped",
+                            )
+                            if not ok_term:
+                                lease_lost.set()
+                                raise _ChannelIngestLeaseLostError(f"Terminal update fenced for item={item_id}")
+                            emit_ingest_event(
+                                logger,
+                                "FILE_PROCESSING_COMPLETE",
+                                item_id=item_id,
+                                chat_id=it.get("inbox_chat_id"),
+                                msg_id=it.get("inbox_message_id"),
+                                file_unique_id=file_unique_id,
+                                file_name=file_name,
+                                group_key=group_key,
+                                worker_id=worker_id,
+                                stage="completed",
+                                prev_state="claimed",
+                                new_state="downgrade_blocked",
+                                storage_status=it.get("storage_status"),
+                                main_db_status=it.get("main_storage_status"),
+                                backup_db_status=it.get("backup_storage_status"),
+                                metadata_status="resolved",
+                                reason=f"better_print={existing_better}",
+                            )
+                            processed_count += 1
+                            continue
+                    else:
+                        cap_data = await fallback_extraction(raw_caption) if raw_caption else {}
+                        fn_data = await fallback_extraction(file_name) if file_name else {}
+                        cap_clean = strip_caption_junk(raw_caption) if raw_caption else ""
+                        cap_label = generate_quality_label(cap_clean, file_size_str, movie_lang) if cap_clean else ""
+                        fn_label = generate_quality_label(file_name, file_size_str, movie_lang) if file_name else ""
+                        label = _merge_quality_labels(cap_label, fn_label)
+                        f_lang = _merge_csv_values(cap_data.get("language"), fn_data.get("language")) or movie_lang
+                        f_extra = _merge_extra_info(cap_data.get("extra_info"), fn_data.get("extra_info"))
+
+                        existing_file, rejected, existing_better = await run_async(
+                            _precheck_batch_file, movie_id, file_unique_id, file_id, label, f_extra
+                        )
+                        if existing_file:
+                            _assert_lease_alive()
+                            ok_term = await run_async(
+                                repo.mark_item_terminal,
+                                item_id,
+                                lease_token,
+                                "duplicate",
+                                movie_id=movie_id,
+                                movie_file_id=existing_file[0],
+                                storage_map=storage_map,
+                                storage_status=it.get("storage_status"),
+                                main_storage_status=it.get("main_storage_status"),
+                                backup_storage_status=it.get("backup_storage_status"),
+                                metadata_status="resolved",
+                                publish_status="skipped",
+                            )
+                            if not ok_term:
+                                lease_lost.set()
+                                raise _ChannelIngestLeaseLostError(f"Terminal update fenced for item={item_id}")
+                            emit_ingest_event(
+                                logger,
+                                "FILE_PROCESSING_COMPLETE",
+                                item_id=item_id,
+                                chat_id=it.get("inbox_chat_id"),
+                                msg_id=it.get("inbox_message_id"),
+                                file_unique_id=file_unique_id,
+                                file_name=file_name,
+                                group_key=group_key,
+                                worker_id=worker_id,
+                                stage="completed",
+                                prev_state="claimed",
+                                new_state="duplicate",
+                                storage_status=it.get("storage_status"),
+                                main_db_status=it.get("main_storage_status"),
+                                backup_db_status=it.get("backup_storage_status"),
+                                metadata_status="resolved",
+                                reason=f"duplicate movie_file_id={existing_file[0]}",
+                            )
+                            processed_count += 1
+                            continue
+                        if rejected:
+                            _assert_lease_alive()
+                            ok_term = await run_async(
+                                repo.mark_item_terminal,
+                                item_id,
+                                lease_token,
+                                "downgrade_blocked",
+                                movie_id=movie_id,
+                                storage_map=storage_map,
+                                error_detail=f"Better print exists: {existing_better}",
+                                storage_status=it.get("storage_status"),
+                                main_storage_status=it.get("main_storage_status"),
+                                backup_storage_status=it.get("backup_storage_status"),
+                                metadata_status="resolved",
+                                publish_status="skipped",
+                            )
+                            if not ok_term:
+                                lease_lost.set()
+                                raise _ChannelIngestLeaseLostError(f"Terminal update fenced for item={item_id}")
+                            emit_ingest_event(
+                                logger,
+                                "FILE_PROCESSING_COMPLETE",
+                                item_id=item_id,
+                                chat_id=it.get("inbox_chat_id"),
+                                msg_id=it.get("inbox_message_id"),
+                                file_unique_id=file_unique_id,
+                                file_name=file_name,
+                                group_key=group_key,
+                                worker_id=worker_id,
+                                stage="completed",
+                                prev_state="claimed",
+                                new_state="downgrade_blocked",
+                                storage_status=it.get("storage_status"),
+                                main_db_status=it.get("main_storage_status"),
+                                backup_db_status=it.get("backup_storage_status"),
+                                metadata_status="resolved",
+                                reason=f"better_print={existing_better}",
+                            )
+                            processed_count += 1
+                            continue
+
+                    _assert_lease_alive()
+                    main_channel = next((cid for cid in storage_channels if str(cid) in storage_map), it["inbox_chat_id"])
+                    main_msg_id = storage_map.get(str(main_channel)) or it["inbox_message_id"]
+                    main_url = f"https://t.me/c/{str(main_channel).replace('-100', '')}/{main_msg_id}"
+
+                    movie_file_id, _deleted = await run_async(
+                        _commit_batch_file,
+                        movie_id,
+                        label,
+                        file_size_str,
+                        main_url,
+                        json.dumps(storage_map),
+                        f_lang,
+                        f_extra,
+                        file_unique_id,
+                        file_id,
+                    )
+                    await _fenced_checkpoint(
+                        item_id,
+                        stage="file_db_committed",
+                        movie_id=movie_id,
+                        movie_file_id=movie_file_id,
+                        storage_map=storage_map,
+                        error_class=it.get("replication_error_class"),
+                        error_detail=it.get("replication_error_detail"),
+                        storage_status=it.get("storage_status"),
+                        main_storage_status=it.get("main_storage_status"),
+                        backup_storage_status=it.get("backup_storage_status"),
+                        metadata_status="resolved",
+                    )
+                    it["stage"] = "file_db_committed"
+                    it["movie_file_id"] = movie_file_id
+                    it["storage_map"] = storage_map
+                    emit_ingest_event(
+                        logger,
+                        "CATALOGUE_ASSOCIATED",
+                        item_id=item_id,
+                        chat_id=it.get("inbox_chat_id"),
+                        msg_id=it.get("inbox_message_id"),
+                        file_unique_id=file_unique_id,
+                        file_name=file_name,
+                        group_key=group_key,
+                        worker_id=worker_id,
+                        stage="file_db_committed",
+                        storage_status=it.get("storage_status"),
+                        main_db_status=it.get("main_storage_status"),
+                        backup_db_status=it.get("backup_storage_status"),
+                        metadata_status="resolved",
+                        reason=f"movie_id={movie_id} movie_file_id={movie_file_id}",
+                    )
+                    committed_items.append(it)
+                    saved_labels.append(label)
+                except _ChannelIngestLeaseLostError:
+                    raise
+                except Exception as item_exc:
+                    _assert_lease_alive()
+                    err_cls = type(item_exc).__name__
+                    err_msg = _sanitize_db_error(item_exc) or str(item_exc)[:240]
+                    logger.warning(
+                        "⚠️ ChannelIngest catalogue commit failed id=%s (%s:%s) stage=%s (%s): %s",
+                        item_id,
+                        mode,
+                        group_key,
+                        it.get("stage") or "metadata_resolved",
+                        err_cls,
+                        err_msg,
+                    )
+                    retry_after = getattr(item_exc, "retry_after", None)
+                    if isinstance(retry_after, timedelta):
+                        retry_after = retry_after.total_seconds()
                     await run_async(
                         repo.mark_item_retry_or_dlq,
-                        it["id"],
+                        item_id,
                         lease_token,
                         attempts=it["attempts"],
                         max_attempts=it["max_attempts"],
                         error_class=err_cls,
                         error_detail=err_msg,
-                        stage="file_db_committed",
-                        retry_after=post_retry_after,
-                        force_dlq=post_perm,
+                        stage=it.get("stage") or "metadata_resolved",
+                        retry_after=retry_after,
+                        force_dlq=is_permanent_ingest_error(item_exc),
+                        storage_status=it.get("storage_status"),
+                        main_storage_status=it.get("main_storage_status"),
+                        backup_storage_status=it.get("backup_storage_status"),
+                        metadata_status="resolved",
                     )
-                failed_count += len(committed_items)
-                return processed_count, failed_count
+                    failed_count += 1
 
-            _assert_lease_alive()
-            for it in committed_items:
-                ok_done = await run_async(
-                    repo.mark_item_terminal,
-                    it["id"],
-                    lease_token,
-                    "completed",
-                    stage="completed",
-                    movie_id=movie_id,
-                    movie_file_id=it.get("movie_file_id"),
-                    storage_map=it.get("storage_map"),
-                    posted_channel_ids=posted_channel_ids,
-                    error_class=it.get("replication_error_class"),
-                    error_detail=it.get("replication_error_detail"),
-                )
-                if ok_done:
-                    processed_count += 1
-                else:
-                    lease_lost.set()
-                    break
+            # Stage E: Distributed At-Most-Once Public Channel Post (NEVER reverses archival/catalogue)
+            if committed_items and not _shutdown_requested.is_set():
+                _assert_lease_alive()
+                posted_channel_ids = []
+                post_lock_token = await run_async(repo.acquire_post_lock, mode, movie_id, worker_id, 120)
+                if not post_lock_token:
+                    logger.warning(
+                        "⏳ ChannelIngest post lock unavailable for %s movie_id=%s; deferring post retry.",
+                        mode,
+                        movie_id,
+                    )
+                    for it in committed_items:
+                        new_st = await run_async(
+                            repo.mark_item_retry_or_dlq,
+                            it["id"],
+                            lease_token,
+                            attempts=it["attempts"],
+                            max_attempts=it["max_attempts"],
+                            error_class="PostLockUnavailable",
+                            error_detail="Another worker holds the channel post lock; retrying post shortly",
+                            stage="file_db_committed",
+                            retry_after=30.0,
+                            storage_status=it.get("storage_status"),
+                            main_storage_status=it.get("main_storage_status"),
+                            backup_storage_status=it.get("backup_storage_status"),
+                            metadata_status="resolved",
+                            publish_status="retry_wait",
+                        )
+                        emit_ingest_event(
+                            logger,
+                            "PUBLIC_POST_FAILED",
+                            level=logging.WARNING,
+                            item_id=it["id"],
+                            chat_id=it.get("inbox_chat_id"),
+                            msg_id=it.get("inbox_message_id"),
+                            file_unique_id=it.get("file_unique_id"),
+                            file_name=it.get("file_name"),
+                            group_key=group_key,
+                            worker_id=worker_id,
+                            stage="file_db_committed",
+                            prev_state="claimed",
+                            new_state=new_st,
+                            storage_status=it.get("storage_status"),
+                            main_db_status=it.get("main_storage_status"),
+                            backup_db_status=it.get("backup_storage_status"),
+                            metadata_status="resolved",
+                            reason="PostLockUnavailable",
+                        )
+                    failed_count += len(committed_items)
+                    continue
+
+                post_failed_reason = None
+                post_retry_after = None
+                already_posted_noop = False
+                try:
+                    _assert_lease_alive()
+                    if mode == "adult":
+                        adult_ch_id, _, ch_err = _resolve_adult_channel_target()
+                        if ch_err or adult_ch_id is None:
+                            post_failed_reason = ("AdultChannelNotConfigured", ch_err or "ADULT_CHANNEL_ID not configured")
+                        else:
+                            already_posted = bool(
+                                await run_async(is_movie_posted_recently, movie_id, days=7, channel_ids=[adult_ch_id])
+                            )
+                            if already_posted:
+                                already_posted_noop = True
+                            else:
+                                bot_ctx = types.SimpleNamespace(bot=app.bot)
+                                ok_post, post_err = await _batch18_publish_adult_post(bot_ctx, movie_id, movie_title)
+                                if ok_post:
+                                    posted_channel_ids = [adult_ch_id]
+                                else:
+                                    post_failed_reason = ("AdultPostFailed", post_err or "Adult channel post failed")
+                    else:
+                        ok_post, posted_channel_ids, post_err_cls, post_err_msg = await _ingest_publish_normal_post(
+                            app.bot, movie_info, saved_labels, committed_items
+                        )
+                        if not ok_post:
+                            post_failed_reason = (
+                                post_err_cls or "NormalPostFailed",
+                                post_err_msg or "Normal channel post failed",
+                            )
+                        elif not posted_channel_ids:
+                            already_posted_noop = True
+                except _ChannelIngestLeaseLostError:
+                    raise
+                except Exception as post_exc:
+                    err_cls = type(post_exc).__name__
+                    err_msg = _sanitize_db_error(post_exc) or str(post_exc)[:240]
+                    post_failed_reason = (err_cls, err_msg)
+                    retry_val = getattr(post_exc, "retry_after", None)
+                    if isinstance(retry_val, timedelta):
+                        retry_val = retry_val.total_seconds()
+                    post_retry_after = float(retry_val) if retry_val else None
+                    logger.warning("ChannelIngest channel post failed for '%s': %s", movie_title, err_msg)
+                finally:
+                    await run_async(repo.release_post_lock, mode, movie_id, post_lock_token)
+
+                if post_failed_reason is not None:
+                    err_cls, err_msg = post_failed_reason
+                    post_perm = is_permanent_ingest_error(RuntimeError(err_msg)) or err_cls in (
+                        "Forbidden",
+                        "ChatNotFound",
+                        "Unauthorized",
+                    )
+                    for it in committed_items:
+                        new_st = await run_async(
+                            repo.mark_item_retry_or_dlq,
+                            it["id"],
+                            lease_token,
+                            attempts=it["attempts"],
+                            max_attempts=it["max_attempts"],
+                            error_class=err_cls,
+                            error_detail=err_msg,
+                            stage="file_db_committed",
+                            retry_after=post_retry_after,
+                            force_dlq=post_perm,
+                            storage_status=it.get("storage_status"),
+                            main_storage_status=it.get("main_storage_status"),
+                            backup_storage_status=it.get("backup_storage_status"),
+                            metadata_status="resolved",
+                            publish_status="failed",
+                        )
+                        emit_ingest_event(
+                            logger,
+                            "PUBLIC_POST_FAILED",
+                            level=logging.WARNING,
+                            item_id=it["id"],
+                            chat_id=it.get("inbox_chat_id"),
+                            msg_id=it.get("inbox_message_id"),
+                            file_unique_id=it.get("file_unique_id"),
+                            file_name=it.get("file_name"),
+                            group_key=group_key,
+                            worker_id=worker_id,
+                            stage="file_db_committed",
+                            prev_state="claimed",
+                            new_state=new_st,
+                            storage_status=it.get("storage_status"),
+                            main_db_status=it.get("main_storage_status"),
+                            backup_db_status=it.get("backup_storage_status"),
+                            metadata_status="resolved",
+                            reason=f"{err_cls}: {err_msg}",
+                        )
+                    failed_count += len(committed_items)
+                    continue
+
+                _assert_lease_alive()
+                pub_st = "already_posted" if already_posted_noop else "posted"
+                for it in committed_items:
+                    emit_ingest_event(
+                        logger,
+                        "PUBLIC_POST_SUCCESS",
+                        item_id=it["id"],
+                        chat_id=it.get("inbox_chat_id"),
+                        msg_id=it.get("inbox_message_id"),
+                        file_unique_id=it.get("file_unique_id"),
+                        file_name=it.get("file_name"),
+                        group_key=group_key,
+                        worker_id=worker_id,
+                        stage="posting",
+                        storage_status=it.get("storage_status"),
+                        main_db_status=it.get("main_storage_status"),
+                        backup_db_status=it.get("backup_storage_status"),
+                        metadata_status="resolved",
+                        reason=f"publish_status={pub_st} channels={len(posted_channel_ids)}",
+                    )
+                    ok_done = await run_async(
+                        repo.mark_item_terminal,
+                        it["id"],
+                        lease_token,
+                        "completed",
+                        stage="completed",
+                        movie_id=movie_id,
+                        movie_file_id=it.get("movie_file_id"),
+                        storage_map=it.get("storage_map"),
+                        posted_channel_ids=posted_channel_ids,
+                        error_class=it.get("replication_error_class"),
+                        error_detail=it.get("replication_error_detail"),
+                        storage_status=it.get("storage_status"),
+                        main_storage_status=it.get("main_storage_status"),
+                        backup_storage_status=it.get("backup_storage_status"),
+                        metadata_status="resolved",
+                        publish_status=pub_st,
+                    )
+                    if ok_done:
+                        processed_count += 1
+                        emit_ingest_event(
+                            logger,
+                            "FILE_PROCESSING_COMPLETE",
+                            item_id=it["id"],
+                            chat_id=it.get("inbox_chat_id"),
+                            msg_id=it.get("inbox_message_id"),
+                            file_unique_id=it.get("file_unique_id"),
+                            file_name=it.get("file_name"),
+                            group_key=group_key,
+                            worker_id=worker_id,
+                            stage="completed",
+                            prev_state="claimed",
+                            new_state="completed",
+                            storage_status=it.get("storage_status"),
+                            main_db_status=it.get("main_storage_status"),
+                            backup_db_status=it.get("backup_storage_status"),
+                            metadata_status="resolved",
+                            reason=f"movie_id={movie_id} movie_file_id={it.get('movie_file_id')}",
+                        )
+                    else:
+                        lease_lost.set()
+                        break
 
         return processed_count, failed_count
     except _ChannelIngestLeaseLostError as lease_exc:
@@ -24850,17 +25771,21 @@ async def ingest_status_command(update: Update, context: ContextTypes.DEFAULT_TY
 
 
 async def ingest_retry_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Admin DLQ replay: /ingestretry [all | normal | adult | <item_id>]."""
+    """Admin DLQ replay: /ingestretry [all | normal | adult | metadata | storage | publish | <item_id>]."""
     if not update.effective_user or update.effective_user.id not in ADMIN_IDS:
         return
+    from services.channel_ingest import VALID_RETRY_SCOPES
+
     arg = (context.args[0].strip().lower() if context.args else "all")
     item_id = int(arg) if arg.isdigit() else None
     mode = arg if arg in ("normal", "adult") else None
+    scope = arg if arg in VALID_RETRY_SCOPES else None
 
     repo = _get_ingest_repo(background=False)
-    count = await run_interactive(repo.retry_dead_letters, item_id=item_id, mode=mode)
+    count = await run_interactive(repo.retry_dead_letters, item_id=item_id, mode=mode, scope=scope)
+    scope_txt = f" (scope=<code>{html_escape(scope)}</code>)" if scope else ""
     await update.message.reply_text(
-        f"🔁 <b>ChannelIngest Replay:</b> <b>{count}</b> item(s) re-queued for immediate processing.",
+        f"🔁 <b>ChannelIngest Replay{scope_txt}:</b> <b>{count}</b> item(s) re-queued for immediate processing.",
         parse_mode="HTML",
     )
 
