@@ -12,6 +12,7 @@ functions here are pure and unit-tested.
 
 from __future__ import annotations
 
+from difflib import SequenceMatcher
 import re
 import unicodedata
 from typing import Any, Dict, List, Optional, Tuple
@@ -48,6 +49,17 @@ INDIAN_OTT_PLATFORMS: Tuple[Tuple[str, str], ...] = (
     (r"\bdigimovieplex\b", "DigiMoviePlex"),
     (r"\brio\s*plus\b|\brioplus\b", "RioPlus"),
     (r"\bmirchi\s*ott\b|\bmirchiott\b", "Mirchi OTT"),
+    (r"\bjalva(?:\s*(?:originals?|exclusive|app))?\b", "Jalva"),
+    (r"\bprime\s*play\b|\bprimeplay\b", "PrimePlay"),
+    (r"\byessma\b", "Yessma"),
+    (r"\bbindas\s*times\b|\bbindastimes\b", "BindasTimes"),
+    (r"\bdream\s*films?\b|\bdreamfilms\b", "DreamFilms"),
+    (r"\bmasti\s*prime\b|\bmastiprime\b", "MastiPrime"),
+    (r"\bhot\s*masti\b|\bhotmasti\b", "HotMasti"),
+    (r"\bdesi\s*flix\b|\bdesiflix\b", "DesiFlix"),
+    (r"\bfeneom\b", "Feneom"),
+    (r"\bbollyfunt\b", "Bollyfunt"),
+    (r"\bxprime\b", "XPrime"),
     (r"\bmx\s*originals?\b|\bmx\s*player\b", "MX Player"),
     (r"\bhoichoi\b", "Hoichoi"),
     (r"\bshemaroo\s*me\b|\bshemaroo\b", "ShemarooMe"),
@@ -107,6 +119,21 @@ GENERIC_CHANNEL_TITLES = frozenset({
     "moodx",
     "moodx originals",
     "voovi",
+    "jalva",
+    "jalva originals",
+    "jalva exclusive",
+    "jalva app",
+    "primeplay",
+    "prime play",
+    "yessma",
+    "bindastimes",
+    "dreamfilms",
+    "mastiprime",
+    "hotmasti",
+    "desiflix",
+    "feneom",
+    "bollyfunt",
+    "xprime",
     "web series",
     "hindi web series",
     "full movie",
@@ -156,6 +183,12 @@ LANGUAGE_PATTERNS: Tuple[Tuple[str, str], ...] = (
 
 # Common Hindi / Hinglish spelling alternates for IMDb / TMDB query expansion
 HINGLISH_SPELLING_SWAPS: Tuple[Tuple[str, str], ...] = (
+    (r"\bsubah\b", "subha"),
+    (r"\bsubha\b", "subah"),
+    (r"\bnahin\b", "nahi"),
+    (r"\bnahi\b", "nahin"),
+    (r"\biss\b", "is"),
+    (r"\buss\b", "us"),
     (r"\bpyar\b", "pyaar"),
     (r"\bpyaar\b", "pyar"),
     (r"\bbhabhi\b", "bhabi"),
@@ -168,8 +201,32 @@ HINGLISH_SPELLING_SWAPS: Tuple[Tuple[str, str], ...] = (
     (r"\bgandi\b", "gandii"),
     (r"\bchawl\b", "chaul"),
     (r"\bmastani\b", "mastaani"),
+    (r"\bshaadi\b", "shadi"),
+    (r"\bshadi\b", "shaadi"),
+    (r"\bsaath\b", "sath"),
+    (r"\bjaan\b", "jan"),
+    (r"\bshaam\b", "sham"),
+    (r"\bdeewana\b", "diwana"),
+    (r"\bmohabbat\b", "mohobbat"),
+    (r"\bkhwahish\b", "khwaish"),
+    (r"\bchahat\b", "chaahat"),
     (r"\bpalangtod\b", "palang tod"),
     (r"\bpalang\s+tod\b", "palangtod"),
+)
+
+# Canonical single-direction Hinglish normalization used to produce a combined
+# multi-word spelling variant (e.g., "Iss Raat Ki Subah Nahin" -> "Is Raat Ki Subha Nahi")
+_HINGLISH_COMBINED_CANON_SWAPS: Tuple[Tuple[str, str], ...] = (
+    (r"\biss\b", "is"),
+    (r"\buss\b", "us"),
+    (r"\bsubah\b", "subha"),
+    (r"\bnahin\b", "nahi"),
+    (r"\bpyaar\b", "pyar"),
+    (r"\bbhabi\b", "bhabhi"),
+    (r"\bkhwaab\b", "khwab"),
+    (r"\bgandii\b", "gandi"),
+    (r"\bshaadi\b", "shadi"),
+    (r"\bsaath\b", "sath"),
 )
 
 JAV_CODE_RE = re.compile(
@@ -194,7 +251,7 @@ TECH_SPLIT_RE = re.compile(
     r"\b(?:UNRATED|UNCUT|UNCENSORED|EXTENDED|DIRECTOR'?S?\s*CUT|REMASTERED|THEATRICAL|COMBINED|COMPLETE|FULL\s*(?:MOVIE|SERIES|SEASON|EPISODE)|ALL\s*EPISODES)\b|"
     r"\b(?:WEB[\s._-]*SERIES|WEB[\s._-]*SE\b|ADULT\s*MOVIE|ADULT\s*FILM|SHORT\s*FILM|HOT\s*MOVIE|18\+|XXX|EROTIC|SOFTCORE|HARDCORE)\b|"
     r"\b(?:HINDI|ENGLISH|TAMIL|TELUGU|MALAYALAM|KANNADA|BENGALI|MARATHI|PUNJABI|KOREAN|JAPANESE|FRENCH|SPANISH|ITALIAN|RUSSIAN|THAI|FILIPINO|TAGALOG|DUAL[\s._-]*AUDIO|MULTI[\s._-]*AUDIO)\b|"
-    r"\b(?:ULLU|ALTBALAJI|ALTT|ATRANGII|PRIMESHOTS|PRIME\s*SHOTS|KOOKU|VOOVI|MOODX|MOOD\s*X|HUNTERS|RABBIT(?:\s*MOVIES?)?|RABBITMOVIES|BESHARAMS|HITPRIME|HOTHIT|FLIZ|NUEFLIKS|BIGMOVIEZOO|WOOW|NEONX|HOTX|AKKUOTT|CINEPRIME|CHEEKUFLIX|BOOMMOVIES|DIGIMOVIEPLEX|RIOPLUS|RIO\s*PLUS|MIRCHI\s*OTT|VIVAMAX|MX\s*ORIGINALS?|HOICHOI|ORIGINALS?)\b"
+    r"\b(?:ULLU|ALTBALAJI|ALTT|ATRANGII|PRIMESHOTS|PRIME\s*SHOTS|KOOKU|VOOVI|MOODX|MOOD\s*X|HUNTERS|RABBIT(?:\s*MOVIES?)?|RABBITMOVIES|BESHARAMS|HITPRIME|HOTHIT|FLIZ|NUEFLIKS|BIGMOVIEZOO|WOOW|NEONX|HOTX|AKKUOTT|CINEPRIME|CHEEKUFLIX|BOOMMOVIES|DIGIMOVIEPLEX|RIOPLUS|RIO\s*PLUS|MIRCHI\s*OTT|JALVA|PRIMEPLAY|PRIME\s*PLAY|YESSMA|BINDASTIMES|DREAMFILMS|MASTIPRIME|HOTMASTI|DESIFLIX|FENEOM|BOLLYFUNT|XPRIME|VIVAMAX|MX\s*ORIGINALS?|HOICHOI|ORIGINALS?|EXCLUSIVE)\b"
     r")",
     re.I,
 )
@@ -204,7 +261,7 @@ TRAILING_JUNK_WORDS = frozenset({
     "bengali", "bangla", "marathi", "punjabi", "korean", "japanese", "french",
     "spanish", "italian", "german", "russian", "thai", "filipino", "tagalog",
     "dub", "dubbed", "sub", "subbed", "esub", "msub", "dual", "multi", "audio",
-    "org", "original", "originals", "web", "series", "ser", "movie",
+    "org", "original", "originals", "exclusive", "web", "series", "ser", "movie",
     "movies", "film", "films", "short", "full", "all", "episodes", "episode",
     "ep", "season", "part", "vol", "volume", "complete", "combined", "uncut",
     "unrated", "uncensored", "extended", "remastered", "hot", "adult", "erotic",
@@ -215,7 +272,9 @@ TRAILING_JUNK_WORDS = frozenset({
     "ullu", "altbalaji", "altt", "atrangii", "primeshots", "kooku", "voovi",
     "moodx", "hunters", "rabbit", "rabbitmovies", "besharams", "hitprime", "hothit", "fliz",
     "nuefliks", "bigmoviezoo", "woow", "neonx", "hotx", "akkuott", "cineprime",
-    "cheekuflix", "boommovies", "digimovieplex", "rioplus", "mirchi", "vivamax", "hoichoi", "mx",
+    "cheekuflix", "boommovies", "digimovieplex", "rioplus", "mirchi", "jalva",
+    "primeplay", "yessma", "bindastimes", "dreamfilms", "mastiprime", "hotmasti",
+    "desiflix", "feneom", "bollyfunt", "xprime", "vivamax", "hoichoi", "mx",
     "nf", "amzn", "zee5", "sonyliv", "hotstar", "jio", "download", "watch",
     "online", "free", "new", "latest", "official", "release", "rip", "dl",
     "raw", "proper", "repack", "internal", "cut", "edition", "directors", "join",
@@ -726,16 +785,32 @@ def build_batch18_search_queries(title: str, platform: str = "", jav_code: str =
             if len(normalize_title_tokens(part)) >= 3 and not is_generic_channel_or_junk_title(part):
                 _add(part)
 
-    # Try Hinglish spelling swaps while preserving original capitalization
-    for pattern, replacement in HINGLISH_SPELLING_SWAPS:
-        if re.search(pattern, base, re.I):
-            def _match_case(m: re.Match) -> str:
+    # First add a combined canonical Hinglish variant when multiple words have alternates
+    # (e.g., "Iss Raat Ki Subah Nahin" -> "Is Raat Ki Subha Nahi")
+    combined_hinglish = base
+    for pattern, replacement in _HINGLISH_COMBINED_CANON_SWAPS:
+        if re.search(pattern, combined_hinglish, re.I):
+            def _match_case_canon(m: re.Match, repl: str = replacement) -> str:
                 src = m.group(0)
                 if src.isupper():
-                    return replacement.upper()
+                    return repl.upper()
                 if src[:1].isupper():
-                    return replacement.title()
-                return replacement
+                    return repl.title()
+                return repl
+            combined_hinglish = re.sub(pattern, _match_case_canon, combined_hinglish, flags=re.I)
+    if combined_hinglish.lower() != base.lower():
+        _add(combined_hinglish)
+
+    # Try individual Hinglish spelling swaps while preserving original capitalization
+    for pattern, replacement in HINGLISH_SPELLING_SWAPS:
+        if re.search(pattern, base, re.I):
+            def _match_case(m: re.Match, repl: str = replacement) -> str:
+                src = m.group(0)
+                if src.isupper():
+                    return repl.upper()
+                if src[:1].isupper():
+                    return repl.title()
+                return repl
             swapped = re.sub(pattern, _match_case, base, flags=re.I)
             _add(swapped)
 
@@ -1067,6 +1142,51 @@ def _clean_cast_value(raw_cast: str) -> str:
     return text[:220]
 
 
+_WP_MATCH_STOPWORDS = frozenset({
+    "the", "and", "for", "of", "to", "in", "on", "at", "is", "iss",
+    "ki", "ka", "ke", "se", "ko", "me", "mein", "ek", "ye", "yeh",
+})
+
+
+def _hinglish_canonical_token(token: str) -> str:
+    """Normalize common Hinglish spelling variations (double letters, trailing nasal 'n')."""
+    t = re.sub(r"[^a-z0-9]", "", str(token or "").lower())
+    if not t:
+        return ""
+    # Collapse repeated characters: iss->is, pyaar->pyar, gandii->gandi, shaadi->shadi
+    t = re.sub(r"([a-z])\1+", r"\1", t)
+    # Common Hinglish trailing nasal 'n': nahin->nahi, kahin->kahi, wahin->wahi, mein->mei, hain->hai
+    if len(t) >= 4 and t.endswith("in") and t[:-1] in ("nahi", "kahi", "wahi", "yahi", "mei", "hai"):
+        t = t[:-1]
+    return t
+
+
+def _hinglish_token_similarity(tok_a: str, tok_b: str) -> float:
+    """Return 0.0-1.0 similarity between two title tokens with Hinglish tolerance."""
+    if not tok_a or not tok_b:
+        return 0.0
+    if tok_a == tok_b:
+        return 1.0
+    ca = _hinglish_canonical_token(tok_a)
+    cb = _hinglish_canonical_token(tok_b)
+    if ca and ca == cb:
+        return 0.95
+    if min(len(tok_a), len(tok_b)) < 4:
+        return 0.0
+    # Adjacent transposition / same-letter Hinglish spelling (e.g. subah <-> subha)
+    if len(tok_a) == len(tok_b) and sorted(tok_a) == sorted(tok_b):
+        seq = SequenceMatcher(None, tok_a, tok_b).ratio()
+        if seq >= 0.75:
+            return 0.92
+    ratio = max(
+        SequenceMatcher(None, tok_a, tok_b).ratio(),
+        SequenceMatcher(None, ca, cb).ratio() if (ca and cb) else 0.0,
+    )
+    if ratio >= 0.78:
+        return ratio
+    return 0.0
+
+
 def _extract_clean_title_from_wp_rendered(raw_title: str) -> str:
     from html import unescape as html_unescape
 
@@ -1074,7 +1194,8 @@ def _extract_clean_title_from_wp_rendered(raw_title: str) -> str:
     plain = re.sub(r"^download\s+", "", plain, flags=re.I)
     plain = re.sub(r"^\[\s*18\+?\s*\]\s*", "", plain, flags=re.I)
     parsed = parse_batch18_text(plain)
-    return parsed.get("clean_title") or plain
+    extracted = parsed.get("title") or ""
+    return extracted if (extracted and extracted != "UNKNOWN") else plain
 
 
 def score_wp_catalog_candidate(
@@ -1086,7 +1207,8 @@ def score_wp_catalog_candidate(
 ) -> int:
     """
     Score a WordPress catalog post against the target /batch18 title & year.
-    Strictly rejects unrelated titles or large year mismatches (> 3 years).
+    Supports Hinglish spelling variants (e.g. Subah/Subha, Nahin/Nahi, Iss/Is)
+    while strictly rejecting unrelated titles or large year mismatches (> 3 years).
     """
     if not isinstance(post, dict):
         return -100
@@ -1121,13 +1243,31 @@ def score_wp_catalog_candidate(
     elif re.search(rf"\b{re.escape(q_norm)}\b", raw_norm) or re.search(rf"\b{re.escape(q_norm)}\b", slug_norm):
         score += 85
     else:
-        overlap = sum(1 for t in q_tokens if t in cand_tokens)
-        if not q_tokens or overlap == 0:
-            return -100
-        ratio = overlap / len(q_tokens)
-        if ratio < 0.75:
-            return -100
-        score += int(ratio * 70)
+        # Check close whole-title Hinglish similarity against extracted clean title / Full Name
+        best_whole_ratio = 0.0
+        for target_c in (c_norm, full_name_norm):
+            if target_c and len(target_c) >= 4:
+                best_whole_ratio = max(best_whole_ratio, SequenceMatcher(None, q_norm, target_c).ratio())
+        if best_whole_ratio >= 0.85:
+            score += 95
+        else:
+            if not q_tokens or not cand_tokens:
+                return -100
+            token_sims = [
+                max((_hinglish_token_similarity(qt, ct) for ct in cand_tokens), default=0.0)
+                for qt in q_tokens
+            ]
+            weighted_ratio = sum(token_sims) / len(q_tokens)
+            if weighted_ratio < 0.72:
+                return -100
+            # Guard against stopword-only accidental matches on multi-word titles
+            significant_pairs = [
+                (qt, sim) for qt, sim in zip(q_tokens, token_sims)
+                if len(qt) >= 3 and qt not in _WP_MATCH_STOPWORDS
+            ]
+            if significant_pairs and not any(sim >= 0.78 for _, sim in significant_pairs):
+                return -100
+            score += int(weighted_ratio * 95)
 
     # Extract year from title/slug/content
     cand_years = re.findall(r"\b((?:19|20)\d{2})\b", f"{raw_title} {slug_text}")

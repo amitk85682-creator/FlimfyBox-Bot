@@ -222,6 +222,84 @@ class TestBatch18PrioritySources(unittest.TestCase):
 
         asyncio.run(_run())
 
+    def test_jalva_platform_and_hinglish_variants_match_xprimehub(self):
+        from services.batch18_metadata import (
+            _extract_clean_title_from_wp_rendered,
+            build_batch18_search_queries,
+            reconcile_batch18_identity,
+        )
+
+        # Jalva Originals caption line must NOT hijack title as "Jalva"
+        rec = reconcile_batch18_identity(
+            caption_raw="Jalva Originals\nIs Raat Ki Subah Nahin (2023) Hindi",
+            filename_raw="Is.Raat.Ki.Subah.Nahin.2023.S01.Part.1.Jalva.720p.mkv",
+        )
+        self.assertEqual(rec["title"], "Is Raat Ki Subah Nahin")
+        self.assertEqual(rec["platform"], "Jalva")
+        self.assertEqual(rec["year"], "2023")
+        self.assertEqual(rec["content_type"], "Web Series")
+
+        # Combined Hinglish canonical variant must be generated automatically
+        variants = build_batch18_search_queries("Iss Raat Ki Subah Nahin", "Jalva")
+        self.assertIn("Is Raat Ki Subha Nahi", variants)
+
+        xprime_post = {
+            "slug": "download-is-raat-ki-subha-nahi-2023-season-1-part-2-hindi-jalva-web-series",
+            "link": "https://xprimehub.rest/download-is-raat-ki-subha-nahi-2023-season-1-part-2-hindi-jalva-web-series/",
+            "title": {
+                "rendered": "Download [18+] Is Raat Ki Subha Nahi (2023) S01 Part 2 Hindi Jalva Complete WEB Series 480p | 720p | 1080p WEB-DL"
+            },
+            "content": {
+                "rendered": (
+                    "<p><strong>Full Name:</strong> Is Raat Ki Subha Nahi<br/>"
+                    "<strong>Cast:</strong> Aayushi Jaiswal, Ashraf Saifi<br/>"
+                    "<strong>Language:</strong> Hindi<br/>"
+                    "<strong>Released Year:</strong> 2023<br/>"
+                    "<strong>Genre:</strong> Erotic, Hot, Romance</p>"
+                )
+            },
+            "_embedded": {
+                "wp:featuredmedia": [
+                    {"source_url": "https://xprimehub.rest/wp-content/uploads/2023/12/Is-Raat-Ki-Subha-Nahi-1.png"}
+                ]
+            },
+        }
+
+        # Clean title extractor must strip Download/[18+]/year/quality cleanly
+        self.assertEqual(
+            _extract_clean_title_from_wp_rendered(xprime_post["title"]["rendered"]),
+            "Is Raat Ki Subha Nahi",
+        )
+
+        # All realistic Hinglish spelling variants must score well above threshold (75)
+        for q in (
+            "Is Raat Ki Subha Nahi",
+            "Is Raat Ki Subah Nahi",
+            "Is Raat Ki Subah Nahin",
+            "Iss Raat Ki Subah Nahi",
+            "Iss Raat Ki Subah Nahin",
+        ):
+            sc = score_wp_catalog_candidate(xprime_post, q, query_year="2023", platform_hint="Jalva", source_key="xprimehub")
+            self.assertGreaterEqual(sc, 100, f"Expected strong match for {q!r}, got {sc}")
+
+        # Unrelated titles and large year mismatches must STILL be strictly rejected
+        self.assertLess(
+            score_wp_catalog_candidate(xprime_post, "Is Raat Ki Subah Nahin", query_year="1996", source_key="xprimehub"),
+            0,
+        )
+        self.assertLess(
+            score_wp_catalog_candidate(xprime_post, "Chawl House", query_year="2023", source_key="xprimehub"),
+            0,
+        )
+        self.assertLess(
+            score_wp_catalog_candidate(xprime_post, "Is Ki Kahani", query_year="2023", source_key="xprimehub"),
+            0,
+        )
+
+        parsed = parse_xprimehub_post(xprime_post, fallback_title="Is Raat Ki Subah Nahin")
+        self.assertEqual(parsed["platform"], "Jalva")
+        self.assertEqual(parsed["poster_url"], "https://xprimehub.rest/wp-content/uploads/2023/12/Is-Raat-Ki-Subha-Nahi-1.png")
+
 
 if __name__ == "__main__":
     unittest.main()

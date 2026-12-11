@@ -1717,18 +1717,26 @@ async def get_poster_bytes(url):
         return None
         
     try:
-        # Fake browser details taaki Amazon block na kare
+        from urllib.parse import urlparse
+        parsed_url = urlparse(url)
+        host_low = (parsed_url.netloc or "").lower()
+        referer = (
+            "https://www.imdb.com/"
+            if ("imdb.com" in host_low or "media-amazon.com" in host_low or "amazonaws.com" in host_low)
+            else (f"{parsed_url.scheme}://{parsed_url.netloc}/" if parsed_url.scheme and parsed_url.netloc else "https://www.imdb.com/")
+        )
         headers = {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
             'Accept': 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
-            'Referer': 'https://www.imdb.com/'
+            'Referer': referer,
         }
         
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5)) as session:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=12)) as session:
             async with session.get(url, headers=headers) as response:
                 if response.status == 200:
                     image_data = await response.read()
                     return BytesIO(image_data) # Image ko bytes me convert kar diya
+                logger.warning("Poster download returned HTTP %s for %s", response.status, url[:120])
         return None
     except Exception as e:
         logger.error(f"Error downloading poster: {e}")
@@ -17873,9 +17881,23 @@ async def _batch18_fetch_priority_web_sources(
         "content_type": "",
     }
 
-    search_terms = [q for q in (query_variants or [movie_name]) if q and str(q).strip()][:2]
-    if movie_name and movie_name not in search_terms:
-        search_terms.insert(0, movie_name)
+    search_terms = []
+    for q in (query_variants or [movie_name]):
+        qs = str(q or "").strip()
+        if qs and qs.lower() not in {x.lower() for x in search_terms}:
+            search_terms.append(qs)
+    if movie_name and movie_name.strip().lower() not in {x.lower() for x in search_terms}:
+        search_terms.insert(0, movie_name.strip())
+    search_terms = search_terms[:4]
+
+    # Optional shorter core-keyword fallback for multi-word titles in case WP AND-search misses on one spelling variant
+    core_fallback_term = ""
+    raw_words = [w for w in str(movie_name or "").strip().split() if len(w) >= 2]
+    if len(raw_words) >= 4:
+        core_cand = " ".join(raw_words[:3]).strip()
+        if core_cand.lower() not in {x.lower() for x in search_terms}:
+            core_fallback_term = core_cand
+
     is_movie_hint = "movie" in str(content_type_hint or "").lower()
 
     for src in PRIORITY_WEB_SOURCES:
@@ -17904,43 +17926,119 @@ async def _batch18_fetch_priority_web_sources(
         best_post = None
         best_score = -100
         best_endpoint = ""
+        total_posts_seen = 0
 
-        for q_term in search_terms:
-            for ep in endpoints:
-                api_url = f"{base_url}{ep}"
+        async def _query_wp_endpoint(api_url: str, q_val: str):
+            last_err = None
+            for attempt in range(2):
                 try:
                     resp = await run_async(
                         requests.get,
                         api_url,
-                        params={"search": q_term, "_embed": "1", "per_page": 8},
+                        params={"search": q_val, "_embed": "1", "per_page": 8},
                         headers=headers,
-                        timeout=7,
+                        timeout=12,
                     )
-                    if resp.status_code != 200:
+                    if resp.status_code >= 500 and attempt == 0:
                         continue
+                    return resp, None
+                except Exception as exc:
+                    last_err = exc
+                    if attempt == 0:
+                        continue
+            return None, last_err
+
+        active_terms = list(search_terms)
+        term_idx = 0
+        fallback_appended = False
+        while term_idx < len(active_terms):
+            q_term = active_terms[term_idx]
+            term_idx += 1
+            for ep in endpoints:
+                api_url = f"{base_url}{ep}"
+                resp, req_err = await _query_wp_endpoint(api_url, q_term)
+                if req_err is not None:
+                    logger.warning(
+                        "⚠️ Batch18 priority source %s (%s) error for '%s': %s",
+                        src_label,
+                        ep,
+                        q_term,
+                        type(req_err).__name__,
+                    )
+                    continue
+                if resp is None:
+                    continue
+                if resp.status_code != 200:
+                    logger.warning(
+                        "⚠️ Batch18 priority source %s (%s) returned HTTP %s for '%s'",
+                        src_label,
+                        ep,
+                        resp.status_code,
+                        q_term,
+                    )
+                    continue
+                try:
                     posts = resp.json()
-                    if not isinstance(posts, list) or not posts:
-                        continue
-                    for post in posts:
-                        sc = score_wp_catalog_candidate(
+                except Exception as json_exc:
+                    logger.warning(
+                        "⚠️ Batch18 priority source %s (%s) invalid JSON for '%s': %s",
+                        src_label,
+                        ep,
+                        q_term,
+                        type(json_exc).__name__,
+                    )
+                    continue
+                if not isinstance(posts, list) or not posts:
+                    continue
+                total_posts_seen += len(posts)
+                for post in posts:
+                    sc = score_wp_catalog_candidate(
+                        post,
+                        movie_name,
+                        query_year=movie_year,
+                        platform_hint=platform_hint,
+                        source_key=src_key,
+                    )
+                    if (
+                        q_term != core_fallback_term
+                        and q_term.lower() != str(movie_name or "").strip().lower()
+                    ):
+                        alt_sc = score_wp_catalog_candidate(
                             post,
-                            movie_name,
+                            q_term,
                             query_year=movie_year,
                             platform_hint=platform_hint,
                             source_key=src_key,
                         )
-                        if sc > best_score:
-                            best_score = sc
-                            best_post = post
-                            best_endpoint = ep
-                except Exception as exc:
-                    logger.info("Batch18 priority source %s (%s) skipped: %s", src_label, ep, type(exc).__name__)
+                        if alt_sc > sc:
+                            sc = alt_sc
+                    if sc > best_score:
+                        best_score = sc
+                        best_post = post
+                        best_endpoint = ep
                 if best_score >= 120:
                     break
             if best_score >= 110:
                 break
+            if (
+                term_idx == len(active_terms)
+                and not fallback_appended
+                and core_fallback_term
+                and best_score < 75
+                and total_posts_seen == 0
+            ):
+                active_terms.append(core_fallback_term)
+                fallback_appended = True
 
         if not best_post or best_score < 75:
+            if total_posts_seen > 0:
+                logger.info(
+                    "⏭️ Batch18 priority source %s checked %d post(s) for '%s' but best_score=%s < 75",
+                    src_label,
+                    total_posts_seen,
+                    movie_name,
+                    best_score,
+                )
             continue
 
         parsed = {}
@@ -17950,7 +18048,7 @@ async def _batch18_fetch_priority_web_sources(
                 # If WP _embedded lacked featuredmedia, fetch detail page for og:image fallback
                 if not parsed.get("poster_url") and best_post.get("link"):
                     try:
-                        page_resp = await run_async(requests.get, best_post["link"], headers=headers, timeout=7)
+                        page_resp = await run_async(requests.get, best_post["link"], headers=headers, timeout=12)
                         if page_resp.status_code == 200:
                             from services.batch18_metadata import extract_wp_featured_image
                             parsed["poster_url"] = extract_wp_featured_image(best_post, html_fallback=page_resp.text)
@@ -17960,7 +18058,7 @@ async def _batch18_fetch_priority_web_sources(
                 page_html = ""
                 if best_post.get("link"):
                     try:
-                        page_resp = await run_async(requests.get, best_post["link"], headers=headers, timeout=7)
+                        page_resp = await run_async(requests.get, best_post["link"], headers=headers, timeout=12)
                         if page_resp.status_code == 200:
                             page_html = page_resp.text
                     except Exception:
@@ -17970,7 +18068,7 @@ async def _batch18_fetch_priority_web_sources(
                 page_html = ""
                 if best_post.get("link"):
                     try:
-                        page_resp = await run_async(requests.get, best_post["link"], headers=headers, timeout=7)
+                        page_resp = await run_async(requests.get, best_post["link"], headers=headers, timeout=12)
                         if page_resp.status_code == 200:
                             page_html = page_resp.text
                     except Exception:
