@@ -1328,7 +1328,10 @@ const tg = window.Telegram?.WebApp || {
         };
 
         document.addEventListener('keydown', event => {
-            if (event.key === 'Escape') closeInfoModal();
+            if (event.key === 'Escape') {
+                closeExplicitDetail();
+                closeInfoModal();
+            }
         });
         document.body.classList.toggle('compact-cards', localStorage.getItem('flimfybox-compact') === 'on');
 
@@ -4307,9 +4310,26 @@ document.addEventListener('keydown', (e) => {
                     ? '<i class="fas fa-eye-slash" aria-hidden="true"></i><span>Safe Blur: ON</span>'
                     : '<i class="fas fa-eye" aria-hidden="true"></i><span>Safe Blur: OFF</span>';
             }
-            document.querySelectorAll('.explicit-stage').forEach(el => {
+            document.querySelectorAll('.explicit-poster-frame').forEach(el => {
                 el.classList.toggle('is-blurred', blurOn);
             });
+            const detailHero = document.getElementById('explicitDetailHero');
+            const detailPosterWrap = document.getElementById('explicitDetailPosterWrap');
+            const detailBlurBtn = document.getElementById('explicitDetailBlurBtn');
+            const detailBlurHint = document.getElementById('explicitDetailBlurHint');
+            if (detailHero) detailHero.classList.toggle('is-blurred', blurOn);
+            if (detailPosterWrap) detailPosterWrap.classList.toggle('is-blurred', blurOn);
+            if (detailBlurBtn) {
+                detailBlurBtn.classList.toggle('is-active', blurOn);
+                detailBlurBtn.innerHTML = blurOn
+                    ? '<i class="fas fa-eye-slash" aria-hidden="true"></i><span>Blur: ON</span>'
+                    : '<i class="fas fa-eye" aria-hidden="true"></i><span>Blur: OFF</span>';
+            }
+            if (detailBlurHint) {
+                detailBlurHint.innerHTML = blurOn
+                    ? '<i class="fas fa-eye-slash" aria-hidden="true"></i> Tap to reveal'
+                    : '<i class="fas fa-eye" aria-hidden="true"></i> Tap to blur';
+            }
         }
 
         function promptAgeGate18(title, description, onConfirm) {
@@ -4558,16 +4578,26 @@ document.addEventListener('keydown', (e) => {
             openExplicitScreen();
         };
 
-        function renderExplicitTagButtons(tags) {
+        function renderExplicitTagButtons(tags, counts) {
             const bar = document.getElementById('explicitTagBar');
             if (!bar) return;
-            const list = ['all', ...(tags || [])];
+            const list = ['all', ...(Array.isArray(tags) ? tags : [])];
+            const countMap = counts && typeof counts === 'object' ? counts : {};
             bar.innerHTML = list.map(tag => {
                 const isAll = tag === 'all';
                 const active = explicitState.tag.toLowerCase() === tag.toLowerCase();
-                return `<button type="button" class="tier-filter-btn ${active ? 'is-active' : ''}" aria-pressed="${active}" data-tag="${escapeHtml(tag)}" onclick="setExplicitTag(this.dataset.tag)">${isAll ? 'All Tags' : escapeHtml(tag)}</button>`;
+                const cnt = !isAll && Number(countMap[tag]) > 0 ? ` (${Number(countMap[tag])})` : '';
+                return `<button type="button" class="tier-filter-btn ${active ? 'is-active' : ''}" aria-pressed="${active}" data-tag="${escapeHtml(tag)}" onclick="setExplicitTag(this.dataset.tag)">${isAll ? 'All Tags' : `${escapeHtml(tag)}${cnt}`}</button>`;
             }).join('');
         }
+
+        window.resetExplicitFilters = function() {
+            explicitState.tag = 'all';
+            explicitState.query = '';
+            const searchEl = document.getElementById('explicitSearchInput');
+            if (searchEl) searchEl.value = '';
+            loadExplicitVideos(true);
+        };
 
         window.setExplicitTag = function(tag) {
             explicitState.tag = tag || 'all';
@@ -4595,46 +4625,157 @@ document.addEventListener('keydown', (e) => {
 
         function renderExplicitCards(items) {
             const blurOn = isExplicitBlurEnabled();
-            return items.map(video => {
-                const thumbUrl = video.backdrop_url || video.poster_url || '';
-                const safeThumb = /^https?:\/\/|^\/static\//i.test(thumbUrl) ? thumbUrl : '';
-                const metaParts = [
-                    video.studio || '',
+            return items.map((video, idx) => {
+                const rawPoster = video.poster_url || video.backdrop_url || '';
+                const safePoster = /^https?:\/\/|^\/static\//i.test(rawPoster) ? rawPoster : '';
+                const metaLine = [
                     video.year ? String(video.year) : '',
                     video.quality || 'HD',
-                    video.duration_label || '',
                     video.file_size || '',
+                ].filter(Boolean).join(' · ');
+                const subLine = [
+                    video.studio || '',
+                    video.language || '',
                     video.views ? `${video.views} views` : '',
-                ].filter(Boolean);
-                const tagLine = (video.tag_list || []).slice(0, 4).join(' · ');
-                const performersLine = video.performers ? String(video.performers).trim() : '';
-                const descLine = video.description ? String(video.description).trim() : '';
+                ].filter(Boolean).join(' · ');
+                const safeTitle = escapeHtml(video.title || 'Explicit Clip');
                 return `
-                    <article class="explicit-card">
-                        <div class="explicit-stage ${blurOn ? 'is-blurred' : ''} ${safeThumb ? 'has-thumb' : ''}" onclick="requestExplicitVideoLink(${Number(video.id)}, this.parentElement.querySelector('.explicit-send-btn'))">
-                            ${safeThumb ? `<img class="explicit-stage-img" src="${escapeHtml(safeThumb)}" alt="${escapeHtml(video.title)}" loading="lazy" decoding="async" onerror="this.remove()">` : ''}
-                            <div class="explicit-stage-ambient" aria-hidden="true"></div>
-                            <div class="explicit-stage-center">
-                                <span class="explicit-play-ring" aria-hidden="true"><i class="fas fa-play"></i></span>
-                                <span class="explicit-privacy-label">${blurOn ? 'Safe Blur Active · Tap to Send' : 'Tap to Send to Bot PM'}</span>
+                    <article class="explicit-poster-card" style="--vault-idx:${Math.min(idx, 12)}" tabindex="0" role="button" aria-label="${safeTitle}" onclick="triggerExplicitCardTap(${Number(video.id)}, this)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();triggerExplicitCardTap(${Number(video.id)}, this);}">
+                        <div class="explicit-poster-frame ${blurOn ? 'is-blurred' : ''} ${safePoster ? 'has-poster' : ''}">
+                            ${safePoster
+                                ? `<img class="explicit-poster-img" src="${escapeHtml(safePoster)}" alt="${safeTitle}" referrerpolicy="no-referrer" loading="lazy" decoding="async" onerror="this.parentElement.classList.remove('has-poster');this.remove();">`
+                                : ''}
+                            <div class="explicit-poster-fallback" aria-hidden="true">
+                                <span class="explicit-fallback-mark"><i class="fas fa-play"></i></span>
                             </div>
-                            ${video.duration_label ? `<span class="explicit-duration-overlay">${escapeHtml(video.duration_label)}</span>` : ''}
+                            <div class="explicit-poster-vignette" aria-hidden="true"></div>
+                            <span class="explicit-poster-blur-veil" aria-hidden="true"><i class="fas fa-eye-slash"></i></span>
+                            ${video.duration_label ? `<span class="explicit-duration-stamp">${escapeHtml(video.duration_label)}</span>` : ''}
+                            <span class="explicit-poster-tap-ring" aria-hidden="true"><i class="fas fa-play"></i></span>
                         </div>
-                        <div class="explicit-card-body">
-                            <h3 class="explicit-card-title">${escapeHtml(video.title)}</h3>
-                            <p class="explicit-meta-line">${escapeHtml(metaParts.join(' · '))}</p>
-                            ${performersLine ? `<p class="explicit-performers-line">${escapeHtml(performersLine)}</p>` : ''}
-                            ${descLine ? `<p class="explicit-desc-line">${escapeHtml(descLine)}</p>` : ''}
-                            ${tagLine ? `<p class="explicit-tags-line">${escapeHtml(tagLine)}</p>` : ''}
-                            <button type="button" class="explicit-send-btn" onclick="requestExplicitVideoLink(${Number(video.id)}, this)">
-                                <i class="fab fa-telegram-plane" aria-hidden="true"></i>
-                                <span>Send to Bot PM</span>
-                            </button>
+                        <div class="explicit-poster-meta">
+                            <h3 class="explicit-poster-title">${safeTitle}</h3>
+                            ${metaLine ? `<p class="explicit-poster-sub">${escapeHtml(metaLine)}</p>` : ''}
+                            ${subLine ? `<p class="explicit-poster-foot">${escapeHtml(subLine)}</p>` : ''}
                         </div>
                     </article>
                 `;
             }).join('');
         }
+
+        let activeExplicitDetailId = null;
+
+        window.triggerExplicitCardTap = function(videoId, cardEl) {
+            tg.HapticFeedback?.impactOccurred?.('medium');
+            if (cardEl) {
+                cardEl.classList.remove('is-bobbling');
+                void cardEl.offsetWidth;
+                cardEl.classList.add('is-bobbling');
+                setTimeout(() => cardEl.classList.remove('is-bobbling'), 460);
+            }
+            setTimeout(() => {
+                openExplicitDetail(videoId);
+            }, 130);
+        };
+
+        window.openExplicitDetail = function(videoId) {
+            const video = explicitState.items.find(item => Number(item.id) === Number(videoId));
+            const modal = document.getElementById('explicitDetailModal');
+            if (!video || !modal) return;
+            activeExplicitDetailId = Number(video.id);
+
+            const rawPoster = video.poster_url || video.backdrop_url || '';
+            const safePoster = /^https?:\/\/|^\/static\//i.test(rawPoster) ? rawPoster : '';
+            const heroBg = document.getElementById('explicitDetailHeroBg');
+            const posterImg = document.getElementById('explicitDetailPosterImg');
+            const posterFallback = document.getElementById('explicitDetailPosterFallback');
+            const titleEl = document.getElementById('explicitDetailTitle');
+            const metaEl = document.getElementById('explicitDetailMeta');
+            const performersEl = document.getElementById('explicitDetailPerformers');
+            const descEl = document.getElementById('explicitDetailDesc');
+            const tagsEl = document.getElementById('explicitDetailTags');
+            const sendBtn = document.getElementById('explicitDetailSendBtn');
+
+            if (heroBg) {
+                heroBg.style.backgroundImage = safePoster ? `url("${safePoster.replace(/"/g, '\\"')}")` : '';
+            }
+            if (posterImg && posterFallback) {
+                if (safePoster) {
+                    posterImg.src = safePoster;
+                    posterImg.alt = video.title || 'Explicit clip poster';
+                    posterImg.hidden = false;
+                    posterFallback.hidden = true;
+                    posterImg.onerror = () => {
+                        posterImg.hidden = true;
+                        posterFallback.hidden = false;
+                    };
+                } else {
+                    posterImg.src = '';
+                    posterImg.hidden = true;
+                    posterFallback.hidden = false;
+                }
+            }
+
+            if (titleEl) titleEl.textContent = video.title || 'Explicit Clip';
+            if (metaEl) {
+                const parts = [
+                    video.studio || '',
+                    video.year ? String(video.year) : '',
+                    video.quality || 'HD',
+                    video.duration_label || '',
+                    video.file_size || '',
+                    video.language || '',
+                    video.views ? `${video.views} views` : '',
+                ].filter(Boolean);
+                metaEl.textContent = parts.join(' · ');
+            }
+            if (performersEl) {
+                const perf = String(video.performers || '').trim();
+                performersEl.textContent = perf ? `Featuring: ${perf}` : '';
+                performersEl.hidden = !perf;
+            }
+            if (descEl) {
+                const desc = String(video.description || '').trim();
+                descEl.textContent = desc;
+                descEl.hidden = !desc;
+            }
+            if (tagsEl) {
+                const tags = Array.isArray(video.tag_list) ? video.tag_list.filter(Boolean) : [];
+                tagsEl.innerHTML = tags.map(t => `<span class="explicit-detail-tag">${escapeHtml(t)}</span>`).join('');
+                tagsEl.hidden = tags.length === 0;
+            }
+            if (sendBtn) {
+                sendBtn.disabled = false;
+                sendBtn.innerHTML = '<i class="fab fa-telegram-plane" aria-hidden="true"></i><span>Send to Bot PM</span>';
+                sendBtn.onclick = () => {
+                    sendBtn.classList.remove('is-bobbling');
+                    void sendBtn.offsetWidth;
+                    sendBtn.classList.add('is-bobbling');
+                    setTimeout(() => sendBtn.classList.remove('is-bobbling'), 460);
+                    requestExplicitVideoLink(Number(video.id), sendBtn);
+                };
+            }
+
+            syncAdultUiPreferences();
+            modal.hidden = false;
+            requestAnimationFrame(() => {
+                modal.classList.add('is-open');
+            });
+            document.body.classList.add('explicit-detail-open');
+        };
+
+        window.closeExplicitDetail = function() {
+            const modal = document.getElementById('explicitDetailModal');
+            if (!modal || modal.hidden) return;
+            modal.classList.remove('is-open');
+            document.body.classList.remove('explicit-detail-open');
+            activeExplicitDetailId = null;
+            setTimeout(() => {
+                if (!modal.classList.contains('is-open')) {
+                    modal.hidden = true;
+                }
+            }, 240);
+        };
 
         async function loadExplicitVideos(reset = true) {
             const grid = document.getElementById('explicitGrid');
@@ -4665,16 +4806,22 @@ document.addEventListener('keydown', (e) => {
                 if (!response.ok || data.status !== 'success') {
                     throw new Error(data.message || 'Could not load Explicit Vault');
                 }
-                if (!explicitState.tagsLoaded && Array.isArray(data.available_tags)) {
+                if (Array.isArray(data.available_tags)) {
                     explicitState.tagsLoaded = true;
-                    renderExplicitTagButtons(data.available_tags);
+                    renderExplicitTagButtons(data.available_tags, data.tag_counts || {});
                 }
                 const incoming = Array.isArray(data.items) ? data.items : [];
                 explicitState.items = reset ? incoming : [...explicitState.items, ...incoming];
                 explicitState.hasMore = Boolean(data.has_more);
 
                 if (!explicitState.items.length) {
-                    grid.innerHTML = '<div class="empty-my-list">No clips in the vault yet.<br><span>Forward clips to your Explicit Inbox channel (EXPLICIT_INBOX_CHANNEL_ID) to index them here privately.</span></div>';
+                    const hasFilter = explicitState.tag !== 'all' || Boolean(explicitState.query);
+                    const resetBtn = hasFilter
+                        ? '<br><button type="button" class="btn-request" style="margin-top:10px" onclick="resetExplicitFilters()">Show All Clips</button>'
+                        : '';
+                    grid.innerHTML = hasFilter
+                        ? `<div class="empty-my-list">No clips matched this filter.<br><span>Try another tag or view all clips.</span>${resetBtn}</div>`
+                        : '<div class="empty-my-list">No clips in the vault yet.<br><span>Forward clips to your Explicit Inbox channel to index them here privately.</span></div>';
                 } else {
                     grid.innerHTML = renderExplicitCards(explicitState.items);
                 }
@@ -4685,6 +4832,25 @@ document.addEventListener('keydown', (e) => {
             } finally {
                 if (reqId === explicitState.requestId) explicitState.loading = false;
             }
+        }
+
+        function normalizeTelegramBotDeepLink(rawUrl) {
+            const url = String(rawUrl || '').trim();
+            if (!url) return '';
+            if (/^https:\/\/t\.me\//i.test(url)) return url;
+            const tgResolveMatch = url.match(/^tg:\/\/resolve\?(.+)$/i);
+            if (tgResolveMatch) {
+                const sp = new URLSearchParams(tgResolveMatch[1]);
+                const domain = String(sp.get('domain') || '').replace(/^@/, '').trim();
+                const start = String(sp.get('start') || '').trim();
+                if (domain && start) {
+                    return `https://t.me/${encodeURIComponent(domain)}?start=${encodeURIComponent(start)}`;
+                }
+                if (domain) {
+                    return `https://t.me/${encodeURIComponent(domain)}`;
+                }
+            }
+            return url;
         }
 
         window.requestExplicitVideoLink = async function(videoId, buttonEl) {
@@ -4706,12 +4872,14 @@ document.addEventListener('keydown', (e) => {
                 if (!response.ok || !data.url) {
                     throw new Error(data.message || 'Could not generate private link');
                 }
-                if (tg && typeof tg.openTelegramLink === 'function' && String(data.url).startsWith('https://t.me/')) {
-                    tg.openTelegramLink(data.url);
-                } else if (tg && typeof tg.openLink === 'function') {
-                    tg.openLink(data.url);
+                const tmeUrl = normalizeTelegramBotDeepLink(data.url);
+                if (!tmeUrl) {
+                    throw new Error('Could not build Telegram bot link');
+                }
+                if (tg && typeof tg.openTelegramLink === 'function' && /^https:\/\/t\.me\//i.test(tmeUrl)) {
+                    tg.openTelegramLink(tmeUrl);
                 } else {
-                    window.location.href = data.url;
+                    window.location.href = tmeUrl;
                 }
                 showToast('Opening bot PM…');
             } catch (error) {

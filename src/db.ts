@@ -902,6 +902,57 @@ export async function fetchUnratedPageFromDb(options: {
   return null;
 }
 
+export async function fetchExplicitTagsFromDb(): Promise<{
+  tags: string[];
+  counts: Record<string, number>;
+} | null> {
+  if (!isDatabaseActive() || !pool) return null;
+  if (!hasAdultVideosTable) return { tags: [], counts: {} };
+  try {
+    const studioCol = hasAdultVideosRichColumns ? "COALESCE(studio, '') AS studio," : "'' AS studio,";
+    const res = await pool.query(
+      `SELECT COALESCE(tags, '') AS tags, COALESCE(language, '') AS language,
+              COALESCE(category, '') AS category, ${studioCol}
+              COALESCE(quality, '') AS quality
+       FROM adult_videos`,
+    );
+    const counts: Record<string, number> = {};
+    const canonicalByLower = new Map<string, string>();
+    const addToken = (raw: string) => {
+      const cleaned = raw.replace(/\s+/g, ' ').trim();
+      if (!cleaned || cleaned.length > 32) return;
+      const key = cleaned.toLowerCase();
+      if (['general', 'other', 'unknown', 'n/a', 'none'].includes(key)) return;
+      const label = canonicalByLower.get(key) || cleaned;
+      if (!canonicalByLower.has(key)) canonicalByLower.set(key, label);
+      counts[label] = (counts[label] || 0) + 1;
+    };
+
+    for (const row of res.rows as Array<Record<string, unknown>>) {
+      const rowSeen = new Set<string>();
+      const pushUnique = (raw: string) => {
+        const cleaned = raw.replace(/\s+/g, ' ').trim();
+        const key = cleaned.toLowerCase();
+        if (!cleaned || rowSeen.has(key)) return;
+        rowSeen.add(key);
+        addToken(cleaned);
+      };
+      for (const part of String(row.tags || '').split(/[,/|]+/)) pushUnique(part);
+      for (const part of String(row.language || '').split(/[,/|]+/)) pushUnique(part);
+      if (row.studio) pushUnique(String(row.studio));
+      if (row.category) pushUnique(String(row.category));
+    }
+
+    const tags = Object.entries(counts)
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([label]) => label);
+    return { tags, counts };
+  } catch (err) {
+    logEvent('warn', 'db_explicit_tags_failed', { error: err });
+    return null;
+  }
+}
+
 export async function fetchExplicitVideosFromDb(options: {
   page: number;
   limit: number;
@@ -921,17 +972,26 @@ export async function fetchExplicitVideosFromDb(options: {
 
       if (options.tag && options.tag.toLowerCase() !== 'all') {
         params.push(`%${options.tag}%`);
-        conditions.push(`COALESCE(tags, '') ILIKE $${params.length}`);
+        const tIdx = params.length;
+        if (hasAdultVideosRichColumns) {
+          conditions.push(
+            `(COALESCE(tags, '') ILIKE $${tIdx} OR COALESCE(language, '') ILIKE $${tIdx} OR COALESCE(category, '') ILIKE $${tIdx} OR COALESCE(studio, '') ILIKE $${tIdx} OR COALESCE(quality, '') ILIKE $${tIdx})`,
+          );
+        } else {
+          conditions.push(
+            `(COALESCE(tags, '') ILIKE $${tIdx} OR COALESCE(language, '') ILIKE $${tIdx} OR COALESCE(category, '') ILIKE $${tIdx} OR COALESCE(quality, '') ILIKE $${tIdx})`,
+          );
+        }
       }
       if (options.search) {
         params.push(`%${options.search}%`);
         const qIdx = params.length;
         if (hasAdultVideosRichColumns) {
           conditions.push(
-            `(title ILIKE $${qIdx} OR COALESCE(tags, '') ILIKE $${qIdx} OR COALESCE(performers, '') ILIKE $${qIdx} OR COALESCE(studio, '') ILIKE $${qIdx} OR COALESCE(description, '') ILIKE $${qIdx})`,
+            `(title ILIKE $${qIdx} OR COALESCE(tags, '') ILIKE $${qIdx} OR COALESCE(performers, '') ILIKE $${qIdx} OR COALESCE(studio, '') ILIKE $${qIdx} OR COALESCE(description, '') ILIKE $${qIdx} OR COALESCE(language, '') ILIKE $${qIdx})`,
           );
         } else {
-          conditions.push(`(title ILIKE $${qIdx} OR COALESCE(tags, '') ILIKE $${qIdx})`);
+          conditions.push(`(title ILIKE $${qIdx} OR COALESCE(tags, '') ILIKE $${qIdx} OR COALESCE(language, '') ILIKE $${qIdx})`);
         }
       }
       const whereSql = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';

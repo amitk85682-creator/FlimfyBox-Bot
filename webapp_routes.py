@@ -4889,23 +4889,57 @@ def register_webapp_routes(
             """)
             has_rich_cols = cur.fetchone() is not None
 
+            # Dynamically discover active tags/languages/studios present in adult_videos
+            studio_col = "COALESCE(studio, '')" if has_rich_cols else "''"
+            cur.execute(
+                f"SELECT COALESCE(tags, ''), COALESCE(language, ''), COALESCE(category, ''), {studio_col} FROM adult_videos"
+            )
+            tag_counts = {}
+            canonical_by_lower = {}
+            for t_tags, t_lang, t_cat, t_studio in cur.fetchall():
+                row_seen = set()
+                for raw_field in (t_tags, t_lang, t_studio, t_cat):
+                    for part in re.split(r'[,/|]+', str(raw_field or '')):
+                        cleaned = re.sub(r'\s+', ' ', part).strip()
+                        key = cleaned.lower()
+                        if not cleaned or len(cleaned) > 32 or key in {'general', 'other', 'unknown', 'n/a', 'none'} or key in row_seen:
+                            continue
+                        row_seen.add(key)
+                        label = canonical_by_lower.setdefault(key, cleaned)
+                        tag_counts[label] = tag_counts.get(label, 0) + 1
+            dynamic_tags = [
+                label for label, _cnt in sorted(tag_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+            ]
+
             conditions = []
             params = []
             if tag and tag.lower() != 'all':
-                conditions.append("COALESCE(tags, '') ILIKE %s")
-                params.append(f'%{tag}%')
+                t_pat = f'%{tag}%'
+                if has_rich_cols:
+                    conditions.append(
+                        "(COALESCE(tags, '') ILIKE %s OR COALESCE(language, '') ILIKE %s "
+                        "OR COALESCE(category, '') ILIKE %s OR COALESCE(studio, '') ILIKE %s "
+                        "OR COALESCE(quality, '') ILIKE %s)"
+                    )
+                    params.extend([t_pat, t_pat, t_pat, t_pat, t_pat])
+                else:
+                    conditions.append(
+                        "(COALESCE(tags, '') ILIKE %s OR COALESCE(language, '') ILIKE %s "
+                        "OR COALESCE(category, '') ILIKE %s OR COALESCE(quality, '') ILIKE %s)"
+                    )
+                    params.extend([t_pat, t_pat, t_pat, t_pat])
             if query:
                 q_pat = f'%{query}%'
                 if has_rich_cols:
                     conditions.append(
                         "(title ILIKE %s OR COALESCE(tags, '') ILIKE %s "
                         "OR COALESCE(performers, '') ILIKE %s OR COALESCE(studio, '') ILIKE %s "
-                        "OR COALESCE(description, '') ILIKE %s)"
+                        "OR COALESCE(description, '') ILIKE %s OR COALESCE(language, '') ILIKE %s)"
                     )
-                    params.extend([q_pat, q_pat, q_pat, q_pat, q_pat])
+                    params.extend([q_pat, q_pat, q_pat, q_pat, q_pat, q_pat])
                 else:
-                    conditions.append("(title ILIKE %s OR COALESCE(tags, '') ILIKE %s)")
-                    params.extend([q_pat, q_pat])
+                    conditions.append("(title ILIKE %s OR COALESCE(tags, '') ILIKE %s OR COALESCE(language, '') ILIKE %s)")
+                    params.extend([q_pat, q_pat, q_pat])
 
             where_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ''
             order_sql = 'ORDER BY COALESCE(views, 0) DESC, id DESC' if sort == 'popular' else 'ORDER BY created_at DESC NULLS LAST, id DESC'
@@ -4972,7 +5006,8 @@ def register_webapp_routes(
                 'items': items,
                 'has_more': has_more,
                 'page': page,
-                'available_tags': list(EXPLICIT_FILTER_TAGS),
+                'available_tags': dynamic_tags,
+                'tag_counts': tag_counts,
             })
         except Exception as e:
             logger.error('Error in /api/explicit: %s', e)
@@ -5008,8 +5043,8 @@ def register_webapp_routes(
         finally:
             close_db_connection(conn)
 
-        bot_username = os.environ.get('BOT_USERNAME', 'FlimfyBoxBot')
-        tg_url = f"tg://resolve?domain={bot_username}&start={token}"
+        bot_username = os.environ.get('BOT_USERNAME', 'FlimfyBoxBot').lstrip('@')
+        tg_url = f"https://t.me/{bot_username}?start={token}"
         return jsonify({'status': 'success', 'url': tg_url})
 
     @flask_app.route('/webapp')

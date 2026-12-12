@@ -23985,6 +23985,7 @@ def _get_explicit_inbox_channels():
         os.environ.get("EXPLICIT_INBOX_CHANNEL_ID"),
         os.environ.get("EXPLICIT_INBOX_CHANNELS"),
         os.environ.get("EXPLICIT_INBOX_CHANNEL"),
+        os.environ.get("XPLICIT_INBOX_CHANNEL_ID"),
     )
 
 

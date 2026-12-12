@@ -10,6 +10,7 @@ import { sendApiError, sendApiSuccess } from './src/contracts.ts';
 import {
   fetchCatalogMovieFromDb,
   fetchCatalogPageFromDb,
+  fetchExplicitTagsFromDb,
   fetchExplicitVideosFromDb,
   fetchGlobalChatFromDb,
   fetchUnratedPageFromDb,
@@ -2353,20 +2354,30 @@ app.get('/api/explicit', async (req: Request, res: Response, next: NextFunction)
     const sort: 'latest' | 'popular' =
       String(req.query.sort || 'latest').trim().toLowerCase() === 'popular' ? 'popular' : 'latest';
 
-    const dbPage = await fetchExplicitVideosFromDb({
-      page,
-      limit,
-      tag,
-      search,
-      sort,
-    });
+    const tagCacheKey = 'explicit-tags:v1';
+    let tagSummary = getCached<{ tags: string[]; counts: Record<string, number> }>(tagCacheKey);
+    const [dbPage, freshTags] = await Promise.all([
+      fetchExplicitVideosFromDb({
+        page,
+        limit,
+        tag,
+        search,
+        sort,
+      }),
+      tagSummary ? Promise.resolve(null) : fetchExplicitTagsFromDb(),
+    ]);
+    if (freshTags) {
+      tagSummary = freshTags;
+      setCached(tagCacheKey, freshTags, 60_000);
+    }
 
     res.json({
       status: 'success',
       items: dbPage ? dbPage.items : [],
       has_more: dbPage ? dbPage.hasMore : false,
       page,
-      available_tags: EXPLICIT_FILTER_TAGS,
+      available_tags: tagSummary ? tagSummary.tags : EXPLICIT_FILTER_TAGS,
+      tag_counts: tagSummary ? tagSummary.counts : {},
     });
   } catch (err) {
     next(err);
@@ -2396,7 +2407,7 @@ app.post('/api/explicit/:videoId/gen_link', chatAndLinkRateLimiter, async (req: 
     }
     res.json({
       status: 'success',
-      url: `tg://resolve?domain=${BOT_USERNAME}&start=${persisted.token}`,
+      url: `https://t.me/${BOT_USERNAME}?start=${persisted.token}`,
       storage: persisted.storage,
       expires_in_seconds: persisted.expires_in_seconds,
     });
