@@ -89,6 +89,7 @@ from services.bot_reliability import (
     cached_search_lookup,
     format_file_extra_display,
     is_valid_temp_link_token,
+    resolve_file_display_language,
 )
 
 search_cache = FastCache(ttl_seconds=30, max_entries=1024)  # 30 Seconds cache for SQL/Fuzzy searches
@@ -2740,8 +2741,13 @@ async def fallback_extraction(caption_text):
                 insert_at + len(subsplease_episode.group(1)):]
         
         # A movie split into Part 1/Part 2 is still a movie. Only real
-        # season/episode evidence may switch the catalogue type to series.
-        season_pattern = re.compile(r'\b(S\d{1,2}(?:E\d{1,3})?|Season\s*\d+|\[?E\d{1,3}\s*(?:[-~_]|to)\s*(?:e|ep)?\d{1,3}\]?|EP\s*\d{1,3}(?:\s*(?:[-~_]|to)\s*(?:e|ep)?\d{1,3})?|Episode\s*\d+)\b', re.IGNORECASE)
+        # season/episode evidence (including S01P01 / S01P02) may switch the catalogue type to series.
+        season_pattern = re.compile(
+            r'\b(S\d{1,2}(?:(?:E|EP|P)\d{1,3}(?:\s*(?:[-~_]|to)\s*(?:E|EP|P)?\d{1,3})?)?'
+            r'|Season\s*\d+|\[?E\d{1,3}\s*(?:[-~_]|to)\s*(?:e|ep)?\d{1,3}\]?'
+            r'|EP\s*\d{1,3}(?:\s*(?:[-~_]|to)\s*(?:e|ep)?\d{1,3})?|Episode\s*\d+)\b',
+            re.IGNORECASE,
+        )
         season_match = season_pattern.search(text)
         if season_match:
             # Use existing web series logic (kept from original)
@@ -2877,9 +2883,10 @@ async def _extract_web_series(text, original):
         # 2. Find season/episode/part position to split title
         split_pos = None
         season_patterns = [
+            r'\bS\d{1,2}P\d{1,3}\b', r'\bS\d{1,2}E\d{1,3}\b',
             r'\bPart\s*\d+\b', r'\bP\d+\b',
             r'\bS\d{1,2}\b', r'\bSeason\s*\d+\b',
-            r'\bS\d{1,2}E\d{1,3}\b', r'\[?E\d{1,3}[-~_]\d{1,3}\]?',
+            r'\[?E\d{1,3}[-~_]\d{1,3}\]?',
             r'\bEP\s*\d{1,3}(?:[-~_]\d{1,3})?\b', r'\bEpisode\s*\d+\b'
         ]
         for pattern in season_patterns:
@@ -2934,16 +2941,11 @@ async def _extract_web_series(text, original):
 
         # Extra info (season/episodes/parts)
         extra_parts = []
-        
-        # Pehle Part dhoondo (e.g., P1, Part 1)
-        p_match = re.search(r'(?i)\b(Part\s*\d+|P\d+)\b', text)
-        if p_match:
-            extra_parts.append(p_match.group().upper())
-            
+
         s_match = re.search(r'(?i)(s\d{1,2}|season\s*\d+)', text)
         if s_match:
             extra_parts.append(s_match.group().upper())
-        
+
         # Episode detection — S04E01 combined format + standalone E01/EP01
         e_match = re.search(
             r'(?i)(?:'
@@ -2956,11 +2958,24 @@ async def _extract_web_series(text, original):
             ep = re.sub(r'[\[\]]', '', ep).upper()
             if ep:
                 extra_parts.append(ep)
-            
+
+        # Part detection — compact S01P01 / S01P01-P02 + standalone Part 1 / Pt 1 / P01
+        p_match = re.search(
+            r'(?i)(?:'
+            r'S\d{1,2}[\s._-]*((?:Part|Pt\.?|P)[\s._-]*0*\d{1,3}(?:\s*(?:[-~_]|to)\s*(?:Part|Pt\.?|P)?[\s._-]*0*\d{1,3})?)'
+            r'|\b((?:Part|Pt\.?|P)[\s._-]*0*\d{1,3}(?:\s*(?:[-~_]|to)\s*(?:Part|Pt\.?|P)?[\s._-]*0*\d{1,3})?)\b'
+            r')',
+            text,
+        )
+        if p_match:
+            part_tok = (p_match.group(1) or p_match.group(2) or '').strip().upper()
+            if part_tok:
+                extra_parts.append(part_tok)
+
         if re.search(r'(?i)(combined|complete|batch)', text):
             extra_parts.append('COMBINED')
-            
-        extra_info = ' '.join(extra_parts)
+
+        extra_info = ' '.join(dict.fromkeys(extra_parts))
 
         # Category
         category = "Web Series"
@@ -8063,41 +8078,54 @@ def _load_movie_page_delivery_sync(movie_id: int):
         close_db_connection(conn)
 
 
-def _load_send_movie_meta_sync(movie_id: int, url: Optional[str] = None, file_id: Optional[str] = None, need_movie_meta: bool = True, need_extra_info: bool = True):
-    """Fetch movie caption metadata and specific file extra_info in ONE DB checkout."""
+def _load_send_movie_meta_sync(
+    movie_id: int,
+    url: Optional[str] = None,
+    file_id: Optional[str] = None,
+    need_movie_meta: bool = True,
+    need_extra_info: bool = True,
+    need_file_languages: bool = True,
+):
+    """Fetch movie caption metadata and specific file extra_info/languages in ONE DB checkout."""
     conn = get_db_connection()
     if not conn:
-        return None, ""
+        return None, "", ""
     try:
         cur = conn.cursor()
         cur.execute("SET LOCAL statement_timeout = '5s'")
         movie_row = None
         extra_val = ""
+        file_langs = ""
         if need_movie_meta:
             cur.execute(
                 "SELECT genre, year, language, seasons_data FROM movies WHERE id = %s",
                 (movie_id,),
             )
             movie_row = cur.fetchone()
-        if need_extra_info and (file_id or url):
+        if (need_extra_info or need_file_languages) and (file_id or url):
+            res = None
             if file_id:
                 cur.execute(
-                    "SELECT extra_info FROM movie_files WHERE file_id = %s LIMIT 1",
+                    "SELECT extra_info, languages FROM movie_files WHERE file_id = %s LIMIT 1",
                     (file_id,),
                 )
-            else:
+                res = cur.fetchone()
+            if res is None and url:
                 cur.execute(
-                    "SELECT extra_info FROM movie_files WHERE url = %s LIMIT 1",
+                    "SELECT extra_info, languages FROM movie_files WHERE url = %s LIMIT 1",
                     (url,),
                 )
-            res = cur.fetchone()
-            if res and res[0]:
-                extra_val = str(res[0]).strip()
+                res = cur.fetchone()
+            if res:
+                if res[0]:
+                    extra_val = str(res[0]).strip()
+                if len(res) > 1 and res[1]:
+                    file_langs = str(res[1]).strip()
         cur.close()
-        return movie_row, extra_val
+        return movie_row, extra_val, file_langs
     except Exception as e:
         logger.error(f"Error fetching movie delivery metadata for {movie_id}: {e}")
-        return None, ""
+        return None, "", ""
     finally:
         close_db_connection(conn)
 
@@ -8148,7 +8176,7 @@ def _consume_temp_link_sync(token: str):
         if movie_file_id:
             cur.execute("""
                 SELECT m.title, mf.url, mf.file_id,
-                       m.genre, m.year, m.language, m.seasons_data, mf.extra_info
+                       m.genre, m.year, m.language, m.seasons_data, mf.extra_info, mf.languages
                 FROM movie_files mf
                 JOIN movies m ON m.id = mf.movie_id
                 WHERE mf.id = %s AND mf.movie_id = %s
@@ -8159,7 +8187,8 @@ def _consume_temp_link_sync(token: str):
             if not selected_file:
                 return {'status': 'file_missing', 'movie_id': movie_id}
 
-            title, url, file_id, db_genre, db_year, db_lang, db_seasons, extra_info = selected_file
+            title, url, file_id, db_genre, db_year, db_lang, db_seasons, extra_info, file_languages = selected_file
+            clean_file_langs = str(file_languages or '').strip()
             return {
                 'status': 'file',
                 'movie_id': movie_id,
@@ -8170,7 +8199,8 @@ def _consume_temp_link_sync(token: str):
                 'meta': {
                     'genre': db_genre,
                     'year': db_year,
-                    'language': db_lang,
+                    'language': resolve_file_display_language(clean_file_langs, db_lang),
+                    'file_languages': clean_file_langs,
                     'seasons_data': db_seasons,
                     'extra_info': str(extra_info or '').strip(),
                 },
@@ -8245,14 +8275,21 @@ def _load_file_click_payload_sync(movie_id: int, file_index: int):
             return {'status': 'not_found'}
         file_data = qualities[file_index]
         title = movie_row[0] if movie_row and movie_row[0] else "Requested File"
-        meta = {}
+        file_languages = str(file_data[4] or '').strip() if len(file_data) > 4 and file_data[4] else ''
+        file_extra_info = str(file_data[5] or '').strip() if len(file_data) > 5 and file_data[5] else ''
         if movie_row:
             meta = {
                 'genre': movie_row[1],
                 'year': movie_row[2],
-                'language': movie_row[3],
+                'language': resolve_file_display_language(file_languages, movie_row[3]),
+                'file_languages': file_languages,
                 'seasons_data': movie_row[4],
-                'extra_info': str(file_data[5] or '').strip() if len(file_data) > 5 else '',
+                'extra_info': file_extra_info,
+            }
+        else:
+            meta = {
+                'file_languages': file_languages,
+                'extra_info': file_extra_info,
             }
         return {
             'status': 'ok',
@@ -8303,7 +8340,11 @@ async def deliver_movie_page_on_start(update: Update, context: ContextTypes.DEFA
         'seasons_data': seasons_data,
     }
     for file_data in page_files:
-        metadata['extra_info'] = str(file_data[5]).strip() if len(file_data) > 5 and file_data[5] else ""
+        file_languages = str(file_data[4]).strip() if len(file_data) > 4 and file_data[4] else ""
+        file_meta = dict(metadata)
+        file_meta['file_languages'] = file_languages
+        file_meta['language'] = resolve_file_display_language(file_languages, language)
+        file_meta['extra_info'] = str(file_data[5]).strip() if len(file_data) > 5 and file_data[5] else ""
         await send_movie_to_user(
             update,
             context,
@@ -8312,7 +8353,7 @@ async def deliver_movie_page_on_start(update: Update, context: ContextTypes.DEFA
             file_data[1],
             file_data[2],
             send_warning=False,
-            pre_fetched_meta=dict(metadata),
+            pre_fetched_meta=file_meta,
             suppress_delete_notice=True,
         )
         await asyncio.sleep(0.3)
@@ -8394,43 +8435,57 @@ async def send_movie_to_user(update: Update, context: ContextTypes.DEFAULT_TYPE,
         'genre' in pre_fetched_meta or 'year' in pre_fetched_meta or 'language' in pre_fetched_meta
     ))
     has_extra_key = bool(pre_fetched_meta is not None and 'extra_info' in pre_fetched_meta)
+    has_file_lang_key = bool(pre_fetched_meta is not None and 'file_languages' in pre_fetched_meta)
     pre_extra = str(pre_fetched_meta.get('extra_info') or '').strip() if pre_fetched_meta else ''
+    pre_file_langs = str(pre_fetched_meta.get('file_languages') or '').strip() if pre_fetched_meta else ''
 
     need_movie_meta = not has_movie_meta
     need_extra_info = bool((url or file_id) and not has_extra_key)
+    need_file_languages = bool((url or file_id) and not has_file_lang_key)
 
+    movie_lang = None
     if has_movie_meta:
         db_genre = pre_fetched_meta.get('genre')
         db_year = pre_fetched_meta.get('year')
-        db_lang = pre_fetched_meta.get('language')
+        movie_lang = pre_fetched_meta.get('language')
         seasons_data_db = pre_fetched_meta.get('seasons_data')
         if db_genre and db_genre != 'Unknown':
             genre = f"🎭 <b>Genre:</b> {db_genre}\n"
         if db_year and db_year > 0:
             year = f"📅 <b>Year:</b> {db_year}\n"
-        if db_lang and str(db_lang).strip():
-            lang_display = f"🔊 <b>Language:</b> {db_lang}\n"
 
     extra_val = pre_extra
-    if need_movie_meta or need_extra_info:
-        movie_row, fetched_extra = await run_interactive(
+    file_langs_val = pre_file_langs
+    if need_movie_meta or need_extra_info or need_file_languages:
+        meta_result = await run_interactive(
             _load_send_movie_meta_sync,
             movie_id,
             url,
             file_id,
             need_movie_meta,
             need_extra_info,
+            need_file_languages,
         )
+        if isinstance(meta_result, tuple) and len(meta_result) >= 3:
+            movie_row, fetched_extra, fetched_file_langs = meta_result[:3]
+        else:
+            movie_row, fetched_extra = meta_result
+            fetched_file_langs = ""
         if need_movie_meta and movie_row:
             db_genre, db_year, db_lang, seasons_data_db = movie_row
+            movie_lang = db_lang
             if db_genre and db_genre != 'Unknown':
                 genre = f"🎭 <b>Genre:</b> {db_genre}\n"
             if db_year and db_year > 0:
                 year = f"📅 <b>Year:</b> {db_year}\n"
-            if db_lang and str(db_lang).strip():
-                lang_display = f"🔊 <b>Language:</b> {db_lang}\n"
         if need_extra_info and fetched_extra:
             extra_val = fetched_extra
+        if need_file_languages and fetched_file_langs:
+            file_langs_val = fetched_file_langs
+
+    resolved_lang = resolve_file_display_language(file_langs_val, movie_lang)
+    if resolved_lang:
+        lang_display = f"🔊 <b>Language:</b> {html_escape(resolved_lang)}\n"
 
     if extra_val:
         try:
@@ -8487,10 +8542,11 @@ async def send_movie_to_user(update: Update, context: ContextTypes.DEFAULT_TYPE,
                 e_info = re.sub(r'(?i)t\.me/[^\s]+', '', e_info)
                 e_info = re.sub(r'@[a-zA-Z0-9_]+', '', e_info)
                 
+                lang_name = str(f_data[4]).strip() if len(f_data) > 4 and f_data[4] else ""
                 # ✅ NAYA: HTML wala Neela (Inline) link
                 real_idx = all_qualities.index(f_data)
                 label = html_escape(
-                    _format_file_link_label(f_size, title, e_info, q_name)
+                    _format_file_link_label(f_size, title, e_info, q_name, lang_name)
                 )
                 text += f"<b>{idx}.</b> <b><a href='https://t.me/{bot_username}?start=file_{movie_id}_{real_idx}'>{label}</a></b>\n\n"
             
@@ -9483,25 +9539,74 @@ def _format_file_link_label(file_size, title, extra_info, quality, language=""):
         if value.strip()
     )
     episode_pattern = re.compile(
-        r"(?i)\b(?:S\d{1,2}E\d{1,3}|S\d{1,2}|E\d{1,3}|EP\d{1,3}|"
-        r"Season\s*\d+|Episode\s*\d+)\b"
+        r"(?i)\b(?:"
+        r"S\d{1,2}E\d{1,3}(?:\s*(?:[-~_]|to)\s*(?:E|EP)?\d{1,3})?"
+        r"|S\d{1,2}P\d{1,3}(?:\s*(?:[-~_]|to)\s*P?\d{1,3})?"
+        r"|S\d{1,2}"
+        r"|Season\s*\d{1,2}"
+        r"|EP\s*\d{1,3}(?:\s*(?:[-~_]|to)\s*(?:E|EP)?\d{1,3})?"
+        r"|Episode\s*\d{1,3}(?:\s*(?:[-~_]|to)\s*(?:Episode|EP|E)?\s*\d{1,3})?"
+        r"|E\d{1,3}(?:\s*(?:[-~_]|to)\s*(?:E|EP)?\d{1,3})?"
+        r"|Part\s*\d{1,3}(?:\s*(?:[-~_]|to)\s*(?:Part|Pt\.?|P)?\s*\d{1,3})?"
+        r"|Pt\.?\s*\d{1,3}(?:\s*(?:[-~_]|to)\s*(?:Part|Pt\.?|P)?\s*\d{1,3})?"
+        r"|P\d{1,3}(?:\s*(?:[-~_]|to)\s*P?\d{1,3})?"
+        r"|Vol(?:ume)?\.?\s*(?:[IVX]{1,4}|\d{1,2})"
+        r"|Complete|Combined"
+        r")\b"
     )
     episodes = []
     for match in episode_pattern.finditer(metadata):
-        token = match.group(0).upper()
-        combined = re.fullmatch(r"S(\d{1,2})E(\d{1,3})", token)
-        if combined:
-            tokens = (f"S{int(combined.group(1)):02}", f"E{int(combined.group(2)):02}")
-        elif token.startswith("SEASON"):
+        token = re.sub(r"\s+", " ", match.group(0)).strip().upper()
+        combined_se = re.fullmatch(
+            r"S(\d{1,2})E(\d{1,3})(?:\s*(?:[-~_]|TO)\s*(?:E|EP)?(\d{1,3}))?",
+            token,
+        )
+        combined_sp = re.fullmatch(
+            r"S(\d{1,2})P(\d{1,3})(?:\s*(?:[-~_]|TO)\s*P?(\d{1,3}))?",
+            token,
+        )
+        ep_match = re.fullmatch(
+            r"(?:EPISODE|EP|E)\s*(\d{1,3})(?:\s*(?:[-~_]|TO)\s*(?:EPISODE|EP|E)?\s*(\d{1,3}))?",
+            token,
+        )
+        part_match = re.fullmatch(
+            r"(?:PART|PT\.?|P)\s*(\d{1,3})(?:\s*(?:[-~_]|TO)\s*(?:PART|PT\.?|P)?\s*(\d{1,3}))?",
+            token,
+        )
+        vol_match = re.fullmatch(r"VOL(?:UME)?\.?\s*([IVX]{1,4}|\d{1,2})", token)
+
+        if combined_se:
+            s_num = int(combined_se.group(1))
+            e1 = int(combined_se.group(2))
+            e2 = int(combined_se.group(3)) if combined_se.group(3) else None
+            ep_label = f"E{e1:02}-E{e2:02}" if e2 and e2 > e1 else f"E{e1:02}"
+            tokens = (f"S{s_num:02}", ep_label)
+        elif combined_sp:
+            s_num = int(combined_sp.group(1))
+            p1 = int(combined_sp.group(2))
+            p2 = int(combined_sp.group(3)) if combined_sp.group(3) else None
+            part_label = f"Part {p1}-{p2}" if p2 and p2 > p1 else f"Part {p1}"
+            tokens = (f"S{s_num:02}", part_label)
+        elif token.startswith("SEASON") or re.fullmatch(r"S\d{1,2}", token):
             season = re.search(r"\d+", token)
             tokens = (f"S{int(season.group()):02}",) if season else ()
-        elif token.startswith("EPISODE") or token.startswith("EP"):
-            episode = re.search(r"\d+", token)
-            tokens = (f"E{int(episode.group()):02}",) if episode else ()
+        elif ep_match:
+            e1 = int(ep_match.group(1))
+            e2 = int(ep_match.group(2)) if ep_match.group(2) else None
+            tokens = (f"E{e1:02}-E{e2:02}" if e2 and e2 > e1 else f"E{e1:02}",)
+        elif part_match:
+            p1 = int(part_match.group(1))
+            p2 = int(part_match.group(2)) if part_match.group(2) else None
+            tokens = (f"Part {p1}-{p2}" if p2 and p2 > p1 else f"Part {p1}",)
+        elif vol_match:
+            vol_val = vol_match.group(1)
+            vol_display = str(int(vol_val)) if vol_val.isdigit() else vol_val.upper()
+            tokens = (f"Vol {vol_display}",)
+        elif token in ("COMPLETE", "COMBINED"):
+            tokens = (token.title(),)
         else:
-            number = re.search(r"\d+", token)
-            prefix = "S" if token.startswith("S") else "E"
-            tokens = (f"{prefix}{int(number.group()):02}",) if number else ()
+            tokens = ()
+
         for item in tokens:
             if item not in episodes:
                 episodes.append(item)
@@ -9561,10 +9666,11 @@ async def process_movie_exact_match(
     for idx, file_data in enumerate(qualities[:10], start=1):
         quality = file_data[0]
         file_size = file_data[3] if len(file_data) > 3 else "Unknown Size"
+        lang_name = str(file_data[4]).strip() if len(file_data) > 4 and file_data[4] else ""
         extra_info = file_data[5] if len(file_data) > 5 else ""
         real_idx = qualities.index(file_data)
         label = html_escape(
-            _format_file_link_label(file_size, title, extra_info, quality)
+            _format_file_link_label(file_size, title, extra_info, quality, lang_name)
         )
         file_list_text += f"<b>{idx}.</b> <b><a href='https://t.me/{bot_username}?start=file_{movie_id}_{real_idx}'>{label}</a></b>\n\n"
 
@@ -10789,9 +10895,14 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             url = file_data[1]
             file_id = file_data[2]
             
-            # Har file ka extra_info directly qualities tuple se nikal lo (DB call nahi lagegi)
+            # Har file ka language aur extra_info directly qualities tuple se nikal lo (DB call nahi lagegi)
+            file_languages = str(file_data[4]).strip() if len(file_data) > 4 and file_data[4] else ""
             file_extra_info = str(file_data[5]).strip() if len(file_data) > 5 and file_data[5] else ""
             file_meta = dict(pre_fetched_meta)  # Copy banao taaki original change na ho
+            file_meta['file_languages'] = file_languages
+            file_meta['language'] = resolve_file_display_language(
+                file_languages, pre_fetched_meta.get('language')
+            )
             file_meta['extra_info'] = file_extra_info  # Ye pass karo taaki send_movie_to_user DB na hit kare
             
             try:
@@ -11052,10 +11163,11 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             for idx, file_data in enumerate(qualities[:10], start=1):
                 quality = file_data[0]
                 file_size = file_data[3] if len(file_data) > 3 else "Unknown Size"
+                lang_name = str(file_data[4]).strip() if len(file_data) > 4 and file_data[4] else ""
                 extra_info = file_data[5] if len(file_data) > 5 else ""
                 real_idx = qualities.index(file_data)
                 label = html_escape(
-                    _format_file_link_label(file_size, title, extra_info, quality)
+                    _format_file_link_label(file_size, title, extra_info, quality, lang_name)
                 )
                 file_list_text += f"<b>{idx}.</b> <b><a href='https://t.me/{bot_username}?start=file_{movie_id}_{real_idx}'>{label}</a></b>\n\n"
 
@@ -11587,7 +11699,12 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 file_id = file_data[2]
                 
                 if quality == selected_quality:
-                    chosen_file = {'url': url, 'file_id': file_id}
+                    chosen_file = {
+                        'url': url,
+                        'file_id': file_id,
+                        'file_languages': str(file_data[4]).strip() if len(file_data) > 4 and file_data[4] else "",
+                        'extra_info': str(file_data[5]).strip() if len(file_data) > 5 and file_data[5] else "",
+                    }
                     break
 
             if not chosen_file:
@@ -11603,7 +11720,11 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 movie_id,
                 title,
                 chosen_file['url'],
-                chosen_file['file_id']
+                chosen_file['file_id'],
+                pre_fetched_meta={
+                    'file_languages': chosen_file['file_languages'],
+                    'extra_info': chosen_file['extra_info'],
+                },
             )
 
             if 'selected_movie_data' in context.user_data:

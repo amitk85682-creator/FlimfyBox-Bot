@@ -200,14 +200,22 @@ def format_file_extra_display(
         return "", current_year_html
 
     ext = cleaned.upper()
+    has_season = bool(re.search(r"\b(?:S\d{1,2}|SEASON\s*\d+)\b", ext) or re.search(r"\bS\d{1,2}[EP]\d", ext))
+    has_episode = bool(re.search(r"\b(?:E|EP|EPISODE)\s*\d+\b", ext) or re.search(r"\bS\d{1,2}E\d", ext))
+    has_part = bool(re.search(r"\b(?:PART|PT\.?|P)\s*\d+\b", ext) or re.search(r"\bS\d{1,2}P\d", ext))
+
     if any(word in ext for word in _EDITION_KEYWORDS):
         extra_display = f"📌 <b>Edition:</b> {cleaned}\n"
-    elif "S" in ext and "E" in ext:
+    elif has_season and has_episode:
         extra_display = f"📌 <b>Season & Episode:</b> {cleaned}\n"
-    elif "S" in ext:
+    elif has_season and has_part:
+        extra_display = f"📌 <b>Season & Part:</b> {cleaned}\n"
+    elif has_season:
         extra_display = f"📌 <b>Season:</b> {cleaned}\n"
-    elif "E" in ext:
+    elif has_episode:
         extra_display = f"📌 <b>Episode:</b> {cleaned}\n"
+    elif has_part:
+        extra_display = f"📌 <b>Part:</b> {cleaned}\n"
     else:
         extra_display = f"📌 <b>Info:</b> {cleaned}\n"
 
@@ -231,3 +239,51 @@ def format_file_extra_display(
                     year_html = f"📅 <b>Year:</b> {specific_year}\n"
 
     return extra_display, year_html
+
+
+_PLACEHOLDER_LANGUAGE_TOKENS = frozenset({
+    "",
+    "unknown",
+    "n/a",
+    "na",
+    "none",
+    "null",
+    "-",
+})
+
+
+def resolve_file_display_language(
+    file_languages: Optional[str] = None,
+    movie_language: Optional[str] = None,
+) -> str:
+    """Return the caption language string for a delivered file.
+
+    Always prefers the specific file's `movie_files.languages` (e.g.
+    "Hindi, Telugu, Dual Audio" or "Hindi, Dual Audio") over the catalog-level
+    original language (`movies.language`, e.g. "Telugu"), falling back to
+    `movie_language` only when the file has no usable language metadata.
+    """
+    def _clean(raw: Optional[str]) -> str:
+        if not raw:
+            return ""
+        text = re.sub(r"\s+", " ", str(raw)).strip()
+        if text.casefold() in _PLACEHOLDER_LANGUAGE_TOKENS:
+            return ""
+        # Remove whole-token "N/A" before splitting on "/" so it isn't split into "N, A".
+        text = re.sub(r"(?i)(?:^|(?<=[\s,|]))n/a(?:$|(?=[\s,|]))", "", text)
+        seen: set[str] = set()
+        parts: list[str] = []
+        for token in re.split(r"[,/|]+", text):
+            cleaned = re.sub(r"\s+", " ", token).strip()
+            key = cleaned.casefold()
+            if not cleaned or key in _PLACEHOLDER_LANGUAGE_TOKENS or key in seen:
+                continue
+            seen.add(key)
+            parts.append(cleaned)
+        return ", ".join(parts)
+
+    file_lang_text = _clean(file_languages)
+    if file_lang_text:
+        return file_lang_text
+    return _clean(movie_language)
+

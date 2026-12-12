@@ -422,7 +422,11 @@ def _extract_extra_and_series_flags(text: str) -> Tuple[str, bool]:
     extras: List[str] = []
     has_season_or_ep = False
 
-    compact_sp = re.search(r"\bS(?:EASON)?[\s._-]*0*(\d{1,2})[\s._-]*P(?:ART)?[\s._-]*0*(\d{1,3})\b", text, re.I)
+    compact_sp = re.search(
+        r"\bS(?:EASON)?[\s._-]*0*(\d{1,2})[\s._-]*(?:PART|PT\.?|P)[\s._-]*0*(\d{1,3})(?:\s*(?:[-~_]|to)\s*(?:PART|PT\.?|P)?[\s._-]*0*(\d{1,3}))?\b",
+        text,
+        re.I,
+    )
     compact_se = re.search(
         r"\bS(?:EASON)?[\s._-]*0*(\d{1,2})[\s._-]*E(?:P(?:ISODE)?)?[\s._-]*0*(\d{1,3})(?:\s*(?:[-~_]|to)\s*(?:E|EP)?0*(\d{1,3}))?\b",
         text,
@@ -434,7 +438,11 @@ def _extract_extra_and_series_flags(text: str) -> Tuple[str, bool]:
         text,
         re.I,
     )
-    part_only = re.search(r"(?:\b|(?<=\d))P(?:ART)?[\s._-]*0*(\d{1,3})\b", text, re.I)
+    part_only = re.search(
+        r"(?:\b|(?<=\d))(?:PART|PT\.?|P)[\s._-]*0*(\d{1,3})(?:\s*(?:[-~_]|to)\s*(?:PART|PT\.?|P)?[\s._-]*0*(\d{1,3}))?\b",
+        text,
+        re.I,
+    )
     vol_only = re.search(r"\bVOL(?:UME)?\.?[\s._-]*([IVX]{1,4}|\d{1,2})\b", text, re.I)
 
     if compact_se:
@@ -446,8 +454,10 @@ def _extract_extra_and_series_flags(text: str) -> Tuple[str, bool]:
         extras.append(f"EP{e1:02d}-{e2:02d}" if e2 and e2 > e1 else f"EP{e1:02d}")
     elif compact_sp:
         has_season_or_ep = True
+        p1 = int(compact_sp.group(2))
+        p2 = int(compact_sp.group(3)) if compact_sp.group(3) else None
         extras.append(f"S{int(compact_sp.group(1)):02d}")
-        extras.append(f"P{int(compact_sp.group(2)):02d}")
+        extras.append(f"P{p1:02d}-P{p2:02d}" if p2 and p2 > p1 else f"P{p1:02d}")
     else:
         if season_only:
             has_season_or_ep = True
@@ -458,7 +468,9 @@ def _extract_extra_and_series_flags(text: str) -> Tuple[str, bool]:
             e2 = int(ep_only.group(2)) if ep_only.group(2) else None
             extras.append(f"EP{e1:02d}-{e2:02d}" if e2 and e2 > e1 else f"EP{e1:02d}")
         if part_only:
-            extras.append(f"P{int(part_only.group(1)):02d}")
+            p1 = int(part_only.group(1))
+            p2 = int(part_only.group(2)) if part_only.group(2) else None
+            extras.append(f"P{p1:02d}-P{p2:02d}" if p2 and p2 > p1 else f"P{p1:02d}")
 
     if vol_only and not any(x.startswith("P") for x in extras):
         extras.append(f"VOL {vol_only.group(1).upper()}")
