@@ -29,7 +29,7 @@ from services.batch18_metadata import reconcile_batch18_identity
 logger = logging.getLogger(__name__)
 
 PAUSE_LOCK_KEY = "system:ingest_paused"
-VALID_MODES = ("normal", "adult")
+VALID_MODES = ("normal", "adult", "explicit")
 TERMINAL_STATES = ("completed", "duplicate", "downgrade_blocked", "skipped_junk", "dead_letter", "cancelled")
 VALID_RETRY_SCOPES = ("metadata", "storage", "publish")
 
@@ -107,11 +107,19 @@ def resolve_inbox_mode(
     *,
     normal_archive_ids: Iterable[int] = (),
     adult_archive_ids: Iterable[int] = (),
+    explicit_ids: Iterable[int] = (),
 ) -> Optional[str]:
-    """Determine whether an incoming Telegram channel post belongs to normal or adult inbox."""
+    """Determine whether an incoming Telegram channel post belongs to normal, adult (Unrated OTT), or explicit inbox."""
     if chat_id is None:
         return None
     incoming_variants = channel_id_variants(chat_id)
+
+    explicit_variants: Set[int] = set()
+    for cid in list(explicit_ids):
+        explicit_variants.update(channel_id_variants(cid))
+    if incoming_variants & explicit_variants:
+        return "explicit"
+
     adult_variants: Set[int] = set()
     for cid in list(adult_ids) + list(adult_archive_ids):
         adult_variants.update(channel_id_variants(cid))
@@ -139,11 +147,14 @@ def should_auto_post_inbox(
     Decide whether a file ingested from `chat_id` is eligible for public broadcast posting.
 
     Safety-first rules:
+      - `explicit` inbox items are NEVER auto-posted to regular public channels.
       - Any channel listed in `*_archive_ids` is ALWAYS silent (DB + Storage only, NO public post),
         even if accidentally also listed in active inbox env vars.
       - When active inbox channel IDs are configured for `mode`, ONLY files originating from
         those active inbox channels are auto-posted.
     """
+    if mode == "explicit":
+        return False
     if chat_id is None:
         return True
     incoming_variants = channel_id_variants(chat_id)
@@ -173,7 +184,7 @@ def should_auto_post_inbox(
 
 
 def parse_worker_modes(raw_modes: Optional[str]) -> Tuple[str, ...]:
-    """Parse INGEST_WORKER_MODES env var into a safe tuple of ('normal', 'adult')."""
+    """Parse INGEST_WORKER_MODES env var into a safe tuple of ('normal', 'adult', 'explicit')."""
     if not raw_modes:
         return VALID_MODES
     chosen: List[str] = []
@@ -270,6 +281,18 @@ def compute_ingest_group_identity(
     fallback_id: str = "",
 ) -> Dict[str, str]:
     """Compute a stable deterministic (group_key, title, year) for queue coalescing."""
+    if mode == "explicit":
+        from services.adult_catalog import parse_explicit_video_metadata
+
+        parsed = parse_explicit_video_metadata(
+            caption=caption or "",
+            file_name=file_name or "",
+        )
+        title = (parsed.get("title") or "").strip() or (file_name or "Explicit Video")[:120]
+        # Never coalesce unrelated explicit clips into one movie group.
+        key = f"explicit:{fallback_id or uuid.uuid4().hex[:10]}"
+        return {"group_key": key[:160], "title": title[:120], "year": ""}
+
     if mode == "adult":
         reconciled = reconcile_batch18_identity(
             caption_raw=caption or "",
@@ -677,6 +700,8 @@ def format_ingest_dashboard_html(
     storage_channels: Sequence[int],
     normal_archive_channels: Sequence[int] = (),
     adult_archive_channels: Sequence[int] = (),
+    explicit_channels: Sequence[int] = (),
+    explicit_storage_channels: Sequence[int] = (),
 ) -> str:
     """Render an executive HTML ops report for /ingeststatus."""
     from html import escape as html_escape
@@ -700,7 +725,7 @@ def format_ingest_dashboard_html(
     catalogued = int(pipeline_totals.get("catalogued") or 0)
 
     storage_variants: Set[int] = set()
-    for cid in storage_channels:
+    for cid in list(storage_channels) + list(explicit_storage_channels):
         storage_variants.update(channel_id_variants(cid))
 
     def _fmt_ch_list(cids: Sequence[int]) -> str:
@@ -718,10 +743,13 @@ def format_ingest_dashboard_html(
         "",
         f"📥 <b>Normal Inbox (Auto-Post ON):</b> {_fmt_ch_list(normal_channels)}",
         f"🗄️ <b>Normal Archive Inbox (Silent / Post OFF):</b> {_fmt_ch_list(normal_archive_channels)}",
-        f"🔞 <b>Adult Inbox:</b> {_fmt_ch_list(adult_channels)}",
+        f"🔞 <b>Unrated / 18+ OTT Inbox:</b> {_fmt_ch_list(adult_channels)}",
     ]
     if adult_archive_channels:
-        lines.append(f"🗄️ <b>Adult Archive Inbox (Silent / Post OFF):</b> {_fmt_ch_list(adult_archive_channels)}")
+        lines.append(f"🗄️ <b>Unrated Archive Inbox (Silent / Post OFF):</b> {_fmt_ch_list(adult_archive_channels)}")
+    lines.append(f"🔒 <b>Explicit Videos Inbox (Isolated / Silent):</b> {_fmt_ch_list(explicit_channels)}")
+    if explicit_storage_channels:
+        lines.append(f"🔐 <b>Explicit Storage Channels:</b> {_fmt_ch_list(explicit_storage_channels)}")
     lines.extend([
         "",
         "📊 <b>Queue Telemetry:</b>",

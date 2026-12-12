@@ -8161,7 +8161,7 @@ def _consume_temp_link_sync(token: str):
         cur = conn.cursor()
         cur.execute("SET LOCAL statement_timeout = '5s'")
         cur.execute("""
-            SELECT movie_id, movie_file_id
+            SELECT movie_id, movie_file_id, adult_video_id
             FROM temp_links
             WHERE token = %s
               AND created_at >= NOW() - INTERVAL '1 minute'
@@ -8172,7 +8172,48 @@ def _consume_temp_link_sync(token: str):
             conn.commit()
             return {'status': 'expired'}
 
-        movie_id, movie_file_id = res
+        movie_id = res[0]
+        movie_file_id = res[1] if len(res) > 1 else None
+        adult_video_id = res[2] if len(res) > 2 else None
+        if adult_video_id:
+            cur.execute("""
+                SELECT id, title, duration_seconds, file_size, quality, tags,
+                       category, language, storage_url, file_id, backup_map
+                FROM adult_videos
+                WHERE id = %s
+            """, (adult_video_id,))
+            vid = cur.fetchone()
+            if not vid:
+                cur.close()
+                conn.commit()
+                return {'status': 'file_missing', 'movie_id': None, 'adult_video_id': adult_video_id}
+
+            cur.execute(
+                "UPDATE adult_videos SET views = COALESCE(views, 0) + 1 WHERE id = %s",
+                (adult_video_id,),
+            )
+            cur.close()
+            conn.commit()
+            (
+                v_id, v_title, v_duration, v_size, v_quality, v_tags,
+                v_category, v_language, v_storage_url, v_file_id, v_backup_map,
+            ) = vid
+            return {
+                'status': 'adult_video',
+                'movie_id': None,
+                'adult_video_id': v_id,
+                'title': v_title or 'Explicit Video',
+                'duration_seconds': int(v_duration or 0),
+                'file_size': str(v_size or '').strip(),
+                'quality': str(v_quality or 'HD').strip(),
+                'tags': str(v_tags or '').strip(),
+                'category': str(v_category or 'Explicit').strip(),
+                'language': str(v_language or '').strip(),
+                'storage_url': str(v_storage_url or '').strip() or None,
+                'file_id': str(v_file_id or '').strip() or None,
+                'backup_map': v_backup_map if isinstance(v_backup_map, dict) else {},
+            }
+
         if movie_file_id:
             cur.execute("""
                 SELECT m.title, mf.url, mf.file_id,
@@ -8756,6 +8797,112 @@ async def send_movie_to_user(update: Update, context: ContextTypes.DEFAULT_TYPE,
             pass
         return False
 
+
+async def send_explicit_video_to_user(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    video_payload: dict,
+) -> bool:
+    """Deliver an isolated Tier-3 explicit video directly in PM with 2-minute auto-delete."""
+    from services.adult_catalog import format_duration_seconds
+
+    target_chat_id = update.effective_user.id if getattr(update, "effective_user", None) else update.effective_chat.id
+    title = html_escape(str(video_payload.get("title") or "Explicit Video").strip())
+    quality = html_escape(str(video_payload.get("quality") or "HD").strip())
+    duration_text = format_duration_seconds(video_payload.get("duration_seconds") or 0)
+    file_size = html_escape(str(video_payload.get("file_size") or "").strip())
+    tags_raw = str(video_payload.get("tags") or "").strip()
+    tags_line = f"🏷️ <b>Tags:</b> {html_escape(tags_raw)}\n" if tags_raw else ""
+
+    meta_bits = [bit for bit in (quality, duration_text, file_size) if bit]
+    meta_line = f"📼 <b>Info:</b> {' · '.join(meta_bits)}\n" if meta_bits else ""
+    caption_text = (
+        f"<b>━━━━━ 🔒 18+ Private Delivery ━━━━━</b>\n"
+        f"✦ <b>{title}</b>\n"
+        f"{meta_line}"
+        f"{tags_line}"
+        f"<i>⚠️ Auto-deletes in 2 minutes. Forward/save if needed.</i>\n"
+        f"<b>━━━━━━━━━━━━━━━━━━━━━━━━</b>"
+    )
+
+    storage_url = str(video_payload.get("storage_url") or "").strip()
+    file_id = str(video_payload.get("file_id") or "").strip()
+    backup_map = video_payload.get("backup_map") if isinstance(video_payload.get("backup_map"), dict) else {}
+
+    sent_msg = None
+    copy_sources = []
+    if storage_url and ("t.me/c/" in storage_url or "t.me/" in storage_url) and "http" in storage_url:
+        try:
+            parts = storage_url.rstrip("/").split("/")
+            msg_id = int(parts[-1])
+            from_chat_id = int("-100" + parts[-2]) if "t.me/c/" in storage_url else f"@{parts[-2]}"
+            copy_sources.append((from_chat_id, msg_id))
+        except Exception:
+            pass
+
+    for b_chat, b_msg in backup_map.items():
+        try:
+            cand = (int(str(b_chat).strip()), int(b_msg))
+            if cand not in copy_sources:
+                copy_sources.append(cand)
+        except Exception:
+            continue
+
+    try:
+        for from_chat_id, msg_id in copy_sources:
+            try:
+                sent_msg = await safe_send(lambda fc=from_chat_id, mi=msg_id: context.bot.copy_message(
+                    chat_id=target_chat_id,
+                    from_chat_id=fc,
+                    message_id=mi,
+                    caption=caption_text,
+                    parse_mode="HTML",
+                ))
+                if sent_msg:
+                    break
+            except Exception as exc:
+                logger.warning("Explicit video copy failed from %s/%s: %s", from_chat_id, msg_id, exc)
+
+        if not sent_msg and file_id:
+            try:
+                sent_msg = await safe_send(lambda: context.bot.send_video(
+                    chat_id=target_chat_id,
+                    video=file_id,
+                    caption=caption_text,
+                    parse_mode="HTML",
+                ))
+            except telegram.error.BadRequest:
+                sent_msg = await safe_send(lambda: context.bot.send_document(
+                    chat_id=target_chat_id,
+                    document=file_id,
+                    caption=caption_text,
+                    parse_mode="HTML",
+                ))
+
+        if sent_msg:
+            track_message_for_deletion(
+                context,
+                target_chat_id,
+                sent_msg.message_id,
+                USER_FILE_DELETE_SECONDS,
+            )
+            return True
+
+        err_msg = await safe_send(lambda: context.bot.send_message(
+            chat_id=target_chat_id,
+            text="❌ This video is currently unavailable. Please try another clip from the Mini App.",
+        ))
+        if err_msg:
+            track_message_for_deletion(context, target_chat_id, err_msg.message_id, USER_TEXT_DELETE_SECONDS)
+        return False
+    except telegram.error.Forbidden:
+        logger.warning("User %s blocked bot during explicit video delivery.", target_chat_id)
+        return bool(sent_msg)
+    except Exception:
+        logger.exception("Explicit video delivery failed video_id=%s", video_payload.get("adult_video_id"))
+        return bool(sent_msg)
+
+
 # ==================== TELEGRAM BOT HANDLERS ====================
 # ============================================================================
 # NEW BACKGROUND SEARCH & START LOGIC
@@ -9176,7 +9323,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         track_message_for_deletion(context, chat_id, msg.message_id, USER_TEXT_DELETE_SECONDS)
                         return
 
-                    movie_id = token_result['movie_id']
+                    movie_id = token_result.get('movie_id')
                     movie_file_id = token_result.get('movie_file_id')
                     if status == 'file_missing':
                         await context.bot.send_message(
@@ -9186,7 +9333,9 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         return
 
                     processing_stage = "delivery"
-                    if status == 'file':
+                    if status == 'adult_video':
+                        delivered = await send_explicit_video_to_user(update, context, token_result)
+                    elif status == 'file':
                         delivered = await send_movie_to_user(
                             update,
                             context,
@@ -19240,6 +19389,7 @@ async def _batch18_prepare_title_session(group: dict) -> dict:
                         description = CASE WHEN COALESCE(LENGTH(description), 0) < 25 AND COALESCE(LENGTH(%s), 0) > 20 THEN %s ELSE description END,
                         "cast" = CASE WHEN COALESCE(TRIM("cast"), '') = '' AND COALESCE(TRIM(%s), '') <> '' THEN %s ELSE "cast" END,
                         category = %s,
+                        content_tier = 'unrated',
                         content_type = %s,
                         trailer_key = COALESCE(%s, NULLIF(NULLIF(trailer_key, ''), 'NOT_FOUND')),
                         updated_at = NOW()
@@ -19253,14 +19403,14 @@ async def _batch18_prepare_title_session(group: dict) -> dict:
                     ),
                 )
                 mid = cur.fetchone()[0]
-                logger.info("🔄 Batch18 auto-session updated existing 18+ title: %s (ID: %s)", title, mid)
+                logger.info("🔄 Batch18 auto-session updated existing 18+ Unrated title: %s (ID: %s)", title, mid)
             else:
                 cur.execute(
                     """
                     INSERT INTO movies
                     (title, url, imdb_id, tmdb_id, poster_url, year, genre, rating,
-                     description, category, content_type, language, extra_info, "cast", trailer_key)
-                    VALUES (%s, '', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                     description, category, content_tier, content_type, language, extra_info, "cast", trailer_key)
+                    VALUES (%s, '', %s, %s, %s, %s, %s, %s, %s, %s, 'unrated', %s, %s, %s, %s, %s)
                     RETURNING id
                     """,
                     (
@@ -19269,7 +19419,7 @@ async def _batch18_prepare_title_session(group: dict) -> dict:
                     ),
                 )
                 mid = cur.fetchone()[0]
-                logger.info("✅ Batch18 auto-session created new 18+ title: %s (ID: %s, type: %s)", title, mid, final_content_type)
+                logger.info("✅ Batch18 auto-session created new 18+ Unrated title: %s (ID: %s, type: %s)", title, mid, final_content_type)
 
             conn.commit()
             cur.close()
@@ -23829,6 +23979,137 @@ def _get_adult_archive_inbox_channels():
     )
 
 
+def _get_explicit_inbox_channels():
+    from services.channel_ingest import parse_channel_id_set
+    return parse_channel_id_set(
+        os.environ.get("EXPLICIT_INBOX_CHANNEL_ID"),
+        os.environ.get("EXPLICIT_INBOX_CHANNELS"),
+        os.environ.get("EXPLICIT_INBOX_CHANNEL"),
+    )
+
+
+def _get_explicit_storage_channels():
+    from services.channel_ingest import parse_channel_id_set
+    raw = parse_channel_id_set(
+        os.environ.get("EXPLICIT_STORAGE_CHANNELS"),
+        os.environ.get("EXPLICIT_STORAGE_CHANNEL_ID"),
+    )
+    return sorted(raw)
+
+
+def _commit_explicit_video_db(item: dict, storage_map: dict, storage_channels: list) -> int:
+    """Persist an isolated Tier-3 explicit video directly into `adult_videos` (no TMDB/Gemini)."""
+    from services.adult_catalog import parse_explicit_video_metadata
+
+    raw_dur = 0
+    detected_year_str = str(item.get("detected_year") or "").strip()
+    if detected_year_str.startswith("dur:"):
+        try:
+            raw_dur = int(detected_year_str.split(":", 1)[1])
+        except (TypeError, ValueError):
+            raw_dur = 0
+
+    parsed = parse_explicit_video_metadata(
+        caption=item.get("caption") or "",
+        file_name=item.get("file_name") or "",
+        duration_seconds=raw_dur,
+        file_size_bytes=int(item.get("file_size") or 0),
+    )
+
+    storage_url = ""
+    ordered_chats = [str(c) for c in (storage_channels or [])] + [str(k) for k in (storage_map or {}).keys()]
+    for ch_key in ordered_chats:
+        if ch_key in (storage_map or {}):
+            msg_id = storage_map[ch_key]
+            clean_ch = str(ch_key).replace("-100", "").lstrip("-")
+            storage_url = f"https://t.me/c/{clean_ch}/{msg_id}"
+            break
+
+    if not storage_url and item.get("inbox_chat_id") and item.get("inbox_message_id"):
+        clean_ch = str(item["inbox_chat_id"]).replace("-100", "").lstrip("-")
+        storage_url = f"https://t.me/c/{clean_ch}/{item['inbox_message_id']}"
+
+    file_unique_id = str(item.get("file_unique_id") or "").strip() or None
+    file_id = str(item.get("file_id") or "").strip() or None
+    backup_json = json.dumps(storage_map or {})
+
+    conn = get_background_db_connection()
+    if not conn:
+        raise RuntimeError("Database connection unavailable for adult_videos commit")
+    try:
+        cur = conn.cursor()
+        if file_unique_id:
+            cur.execute(
+                """
+                INSERT INTO adult_videos (
+                    title, duration_seconds, file_size, quality, tags,
+                    category, language, storage_url, file_id, file_unique_id, backup_map
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)
+                ON CONFLICT (file_unique_id) DO UPDATE SET
+                    title = CASE WHEN LENGTH(EXCLUDED.title) > LENGTH(adult_videos.title) THEN EXCLUDED.title ELSE adult_videos.title END,
+                    duration_seconds = GREATEST(COALESCE(adult_videos.duration_seconds, 0), EXCLUDED.duration_seconds),
+                    file_size = COALESCE(NULLIF(EXCLUDED.file_size, ''), adult_videos.file_size),
+                    quality = COALESCE(NULLIF(EXCLUDED.quality, ''), adult_videos.quality),
+                    tags = COALESCE(NULLIF(EXCLUDED.tags, ''), adult_videos.tags),
+                    language = COALESCE(NULLIF(EXCLUDED.language, ''), adult_videos.language),
+                    storage_url = COALESCE(NULLIF(EXCLUDED.storage_url, ''), adult_videos.storage_url),
+                    file_id = COALESCE(NULLIF(EXCLUDED.file_id, ''), adult_videos.file_id),
+                    backup_map = COALESCE(adult_videos.backup_map, '{}'::jsonb) || EXCLUDED.backup_map,
+                    updated_at = NOW()
+                RETURNING id
+                """,
+                (
+                    parsed["title"],
+                    int(parsed["duration_seconds"] or 0),
+                    parsed["file_size"],
+                    parsed["quality"],
+                    parsed["tags"],
+                    parsed["category"],
+                    parsed["language"],
+                    storage_url,
+                    file_id,
+                    file_unique_id,
+                    backup_json,
+                ),
+            )
+        else:
+            cur.execute(
+                """
+                INSERT INTO adult_videos (
+                    title, duration_seconds, file_size, quality, tags,
+                    category, language, storage_url, file_id, backup_map
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)
+                RETURNING id
+                """,
+                (
+                    parsed["title"],
+                    int(parsed["duration_seconds"] or 0),
+                    parsed["file_size"],
+                    parsed["quality"],
+                    parsed["tags"],
+                    parsed["category"],
+                    parsed["language"],
+                    storage_url,
+                    file_id,
+                    backup_json,
+                ),
+            )
+        vid_id = int(cur.fetchone()[0])
+        conn.commit()
+        cur.close()
+        return vid_id
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        raise
+    finally:
+        close_db_connection(conn)
+
+
 def _is_ingest_worker_enabled() -> bool:
     raw = str(os.environ.get("INGEST_WORKER_ENABLED", "true")).strip().lower()
     return raw not in ("0", "false", "no", "off")
@@ -23849,8 +24130,8 @@ async def channel_inbox_listener(update: Update, context: ContextTypes.DEFAULT_T
     """
     Passive zero-lock listener for Private Inbox / Storage Channels.
     Any bot that is Admin in NORMAL_INBOX_CHANNEL_ID, NORMAL_ARCHIVE_INBOX_CHANNEL_ID,
-    ADULT_INBOX_CHANNEL_ID, or ADULT_ARCHIVE_INBOX_CHANNEL_ID idempotently records
-    incoming videos/documents into PostgreSQL `channel_ingest_queue`.
+    ADULT_INBOX_CHANNEL_ID, ADULT_ARCHIVE_INBOX_CHANNEL_ID, or EXPLICIT_INBOX_CHANNEL_ID
+    idempotently records incoming videos/documents into PostgreSQL `channel_ingest_queue`.
     """
     channel_post = getattr(update, "channel_post", None)
     msg = channel_post or getattr(update, "message", None)
@@ -23883,10 +24164,16 @@ async def channel_inbox_listener(update: Update, context: ContextTypes.DEFAULT_T
         _os.environ.get("ADULT_ARCHIVE_INBOX_CHANNELS"),
         _os.environ.get("ADULT_ARCHIVE_INBOX_CHANNEL"),
     )
-    if not normal_ids and not normal_archive_ids and not adult_ids and not adult_archive_ids:
+    _fn_explicit = globals().get("_get_explicit_inbox_channels")
+    explicit_ids = _fn_explicit() if callable(_fn_explicit) else parse_channel_id_set(
+        _os.environ.get("EXPLICIT_INBOX_CHANNEL_ID"),
+        _os.environ.get("EXPLICIT_INBOX_CHANNELS"),
+        _os.environ.get("EXPLICIT_INBOX_CHANNEL"),
+    )
+    if not normal_ids and not normal_archive_ids and not adult_ids and not adult_archive_ids and not explicit_ids:
         if channel_post is not None:
             logger.info(
-                "⏭️ ChannelIngest ignored channel_post chat=%s msg=%s (no NORMAL_INBOX_CHANNEL_ID/NORMAL_ARCHIVE_INBOX_CHANNEL_ID/ADULT_INBOX_CHANNEL_ID configured)",
+                "⏭️ ChannelIngest ignored channel_post chat=%s msg=%s (no inbox channels configured)",
                 msg.chat.id,
                 msg.message_id,
             )
@@ -23898,22 +24185,25 @@ async def channel_inbox_listener(update: Update, context: ContextTypes.DEFAULT_T
         adult_ids,
         normal_archive_ids=normal_archive_ids,
         adult_archive_ids=adult_archive_ids,
+        explicit_ids=explicit_ids,
     )
     if not mode:
         if channel_post is not None:
             logger.info(
-                "⏭️ ChannelIngest ignored channel_post chat=%s msg=%s (configured normal=%s normal_archive=%s adult=%s)",
+                "⏭️ ChannelIngest ignored channel_post chat=%s msg=%s (configured normal=%s normal_archive=%s adult=%s explicit=%s)",
                 msg.chat.id,
                 msg.message_id,
                 sorted(normal_ids),
                 sorted(normal_archive_ids),
                 sorted(adult_ids),
+                sorted(explicit_ids),
             )
         return
 
     media_type = "video" if getattr(msg, "video", None) is not None and getattr(msg, "document", None) is None else "document"
     file_name = getattr(media, "file_name", None) or f"{media_type}_{msg.message_id}"
     file_size = int(getattr(media, "file_size", 0) or 0)
+    media_duration = int(getattr(media, "duration", 0) or 0)
     file_unique_id = getattr(media, "file_unique_id", None)
     file_id = getattr(media, "file_id", None)
     mime_type = getattr(media, "mime_type", None) or ""
@@ -23952,6 +24242,7 @@ async def channel_inbox_listener(update: Update, context: ContextTypes.DEFAULT_T
         reason=f"mode={mode} size={file_size} junk={is_junk}",
     )
 
+    detected_year_val = f"dur:{media_duration}" if (mode == "explicit" and media_duration > 0) else ident["year"]
     enqueue_kwargs = dict(
         mode=mode,
         inbox_chat_id=msg.chat.id,
@@ -23965,7 +24256,7 @@ async def channel_inbox_listener(update: Update, context: ContextTypes.DEFAULT_T
         forward_title=forward_title,
         group_key=ident["group_key"],
         detected_title=ident["title"],
-        detected_year=ident["year"],
+        detected_year=detected_year_val,
         ingested_by_bot=bot_username,
         initial_state="skipped_junk" if is_junk else "pending",
         initial_stage="completed" if is_junk else "queued",
@@ -24401,7 +24692,11 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
 
     renew_task = asyncio.create_task(_lease_renewer())
     try:
-        storage_channels = get_storage_channels()
+        storage_channels = (
+            (_get_explicit_storage_channels() or get_storage_channels())
+            if mode == "explicit"
+            else get_storage_channels()
+        )
         primary_channel = storage_channels[0] if storage_channels else None
 
         for it in items:
@@ -25042,6 +25337,77 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                     backup_storage_status=st_bkp,
                 )
                 failed_count += 1
+
+        # ── ISOLATED EXPLICIT FAST-PATH (TIER 3: adult_videos, ZERO TMDB/AI/BROADCAST) ──
+        if mode == "explicit":
+            for it in archived_items:
+                _assert_lease_alive()
+                if _shutdown_requested.is_set():
+                    break
+                item_id = it["id"]
+                try:
+                    adult_vid_id = await run_async(
+                        _commit_explicit_video_db,
+                        it,
+                        it.get("storage_map") or {},
+                        storage_channels,
+                    )
+                    ok_done = await run_async(
+                        repo.mark_item_terminal,
+                        item_id,
+                        lease_token,
+                        "completed",
+                        stage="completed",
+                        storage_map=it.get("storage_map"),
+                        posted_channel_ids=[],
+                        error_class=it.get("replication_error_class"),
+                        error_detail=it.get("replication_error_detail"),
+                        storage_status=it.get("storage_status"),
+                        main_storage_status=it.get("main_storage_status"),
+                        backup_storage_status=it.get("backup_storage_status"),
+                        metadata_status="resolved",
+                        publish_status="skipped_explicit",
+                    )
+                    if not ok_done:
+                        raise _ChannelIngestLeaseLostError(f"Lease lost finalizing explicit item {item_id}")
+                    emit_ingest_event(
+                        logger,
+                        "EXPLICIT_VIDEO_COMMITTED",
+                        item_id=item_id,
+                        chat_id=it.get("inbox_chat_id"),
+                        msg_id=it.get("inbox_message_id"),
+                        file_unique_id=it.get("file_unique_id"),
+                        file_name=it.get("file_name"),
+                        group_key=group_key,
+                        worker_id=worker_id,
+                        stage="completed",
+                        new_state="completed",
+                        storage_status=it.get("storage_status"),
+                        metadata_status="resolved",
+                        reason=f"adult_video_id={adult_vid_id} publish_status=skipped_explicit",
+                    )
+                    processed_count += 1
+                except _ChannelIngestLeaseLostError:
+                    raise
+                except Exception as exp_exc:
+                    err_cls = type(exp_exc).__name__
+                    err_msg = _sanitize_db_error(exp_exc) or str(exp_exc)[:240]
+                    await run_async(
+                        repo.mark_item_retry_or_dlq,
+                        item_id,
+                        lease_token,
+                        attempts=it["attempts"],
+                        max_attempts=it["max_attempts"],
+                        error_class=err_cls,
+                        error_detail=err_msg,
+                        stage="storage_archived",
+                        force_dlq=is_permanent_ingest_error(exp_exc),
+                        storage_status=it.get("storage_status"),
+                        main_storage_status=it.get("main_storage_status"),
+                        backup_storage_status=it.get("backup_storage_status"),
+                    )
+                    failed_count += 1
+            return processed_count, failed_count
 
         # ── STAGE C: INDEPENDENT METADATA EXTRACTION & IDENTITY RESOLUTION ──────
         # Runs ONLY on durably archived items. One failed/ambiguous file NEVER fails peers.
@@ -26140,20 +26506,22 @@ async def ingest_status_command(update: Update, context: ContextTypes.DEFAULT_TY
         normal_archive_channels=sorted(_get_normal_archive_inbox_channels()),
         adult_channels=sorted(_get_adult_inbox_channels()),
         adult_archive_channels=sorted(_get_adult_archive_inbox_channels()),
+        explicit_channels=sorted(_get_explicit_inbox_channels()),
+        explicit_storage_channels=_get_explicit_storage_channels(),
         storage_channels=get_storage_channels(),
     )
     await update.message.reply_text(report, parse_mode="HTML")
 
 
 async def ingest_retry_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Admin DLQ replay: /ingestretry [all | normal | adult | metadata | storage | publish | <item_id>]."""
+    """Admin DLQ replay: /ingestretry [all | normal | adult | explicit | metadata | storage | publish | <item_id>]."""
     if not update.effective_user or update.effective_user.id not in ADMIN_IDS:
         return
     from services.channel_ingest import VALID_RETRY_SCOPES
 
     arg = (context.args[0].strip().lower() if context.args else "all")
     item_id = int(arg) if arg.isdigit() else None
-    mode = arg if arg in ("normal", "adult") else None
+    mode = arg if arg in ("normal", "adult", "explicit") else None
     scope = arg if arg in VALID_RETRY_SCOPES else None
 
     repo = _get_ingest_repo(background=False)

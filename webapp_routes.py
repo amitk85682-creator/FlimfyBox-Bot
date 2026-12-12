@@ -356,6 +356,60 @@ def register_webapp_routes(
             return f'NOT {has_file}'
         return 'TRUE'
 
+    content_tier_col_state = {'checked': False, 'exists': True}
+    content_tier_col_lock = threading.Lock()
+
+    def _movies_has_content_tier_column():
+        if content_tier_col_state['checked']:
+            return content_tier_col_state['exists']
+        with content_tier_col_lock:
+            if content_tier_col_state['checked']:
+                return content_tier_col_state['exists']
+            conn = None
+            try:
+                conn = get_db_connection()
+                if conn is not None:
+                    with conn.cursor() as cur:
+                        cur.execute(
+                            """
+                            SELECT 1 FROM information_schema.columns
+                            WHERE table_schema = 'public'
+                              AND table_name = 'movies'
+                              AND column_name = 'content_tier'
+                            LIMIT 1
+                            """
+                        )
+                        content_tier_col_state['exists'] = cur.fetchone() is not None
+                        content_tier_col_state['checked'] = True
+            except Exception:
+                # Fall back to category-only filtering on probe failure
+                return False
+            finally:
+                if conn is not None:
+                    try:
+                        close_db_connection(conn)
+                    except Exception:
+                        pass
+            return content_tier_col_state['exists']
+
+    def standard_catalog_filter_sql(alias='m'):
+        cat_exclusion = (
+            f"LOWER(COALESCE({alias}.category, '')) NOT IN "
+            f"('adult', 'unrated', '18+', '18+ ott', 'adult/18+', 'erotic', 'adult ott')"
+        )
+        if not _movies_has_content_tier_column():
+            return cat_exclusion
+        return f"(COALESCE({alias}.content_tier, 'standard') = 'standard' AND {cat_exclusion})"
+
+    def unrated_catalog_filter_sql(alias='m'):
+        cat_inclusion = (
+            f"LOWER(COALESCE({alias}.category, '')) IN "
+            f"('adult', 'unrated', '18+', '18+ ott', 'adult/18+', 'erotic', 'adult ott')"
+        )
+        if not _movies_has_content_tier_column():
+            return cat_inclusion
+        return f"(COALESCE({alias}.content_tier, 'standard') = 'unrated' OR {cat_inclusion})"
+
     def tmdb_cached_request(
         path, params, cache_key, negative=False, ttl_seconds=None,
         attempts=2, request_timeout=6, stale_while_revalidate=False,
@@ -1827,7 +1881,7 @@ def register_webapp_routes(
     @flask_app.route('/api/home/catalogue-rows', methods=['GET'])
     def get_home_catalogue_rows():
         """Return independent home collections instead of one paginated slice."""
-        cache_key = 'home_catalogue_rows_v5'
+        cache_key = 'home_catalogue_rows_v6'
         now = time.time()
         with home_response_cache_lock:
             cached = home_response_cache.get(cache_key)
@@ -1870,6 +1924,7 @@ def register_webapp_routes(
                            END AS rating_value
                     FROM movies m
                     WHERE m.poster_url IS NOT NULL AND m.poster_url <> ''
+                      AND {standard_catalog_filter_sql('m')}
                 ),
                 ranked AS (
                     SELECT *, ROW_NUMBER() OVER (
@@ -1998,7 +2053,7 @@ def register_webapp_routes(
         tomorrow = datetime.combine(today + timedelta(days=1), datetime.min.time(), india_tz)
         signed_in_user = telegram_user_from_request()
         user_key = str(signed_in_user['id']) if signed_in_user else 'guest'
-        cache_key = f'home_daily_picks_v1:{today.isoformat()}:{user_key}'
+        cache_key = f'home_daily_picks_v2:{today.isoformat()}:{user_key}'
         now = time.time()
         with home_response_cache_lock:
             cached = home_response_cache.get(cache_key)
@@ -2051,6 +2106,7 @@ def register_webapp_routes(
                        {has_file_sql} AS is_available
                 FROM movies m
                 WHERE NOT COALESCE(m.is_unreleased, FALSE)
+                  AND {standard_catalog_filter_sql('m')}
                   AND {has_file_sql}
                 ORDER BY m.id DESC
                 LIMIT 1200
@@ -2769,7 +2825,7 @@ def register_webapp_routes(
         browse_type = request.args.get('type', 'all').lower()
         if browse_type not in {'all', 'movies', 'tv'}:
             return jsonify({'status': 'error', 'message': 'Invalid genre type'}), 400
-        cache_key = f'api_genres_{browse_type}_v2'
+        cache_key = f'api_genres_{browse_type}_v3'
         cached = api_movies_cache.get(cache_key)
         if cached:
             return jsonify(cached)
@@ -2778,10 +2834,11 @@ def register_webapp_routes(
             return jsonify({'status': 'error', 'message': 'Database connection failed'}), 500
         try:
             cur = conn.cursor()
-            cur.execute("""
+            cur.execute(f"""
                 SELECT genre, category, content_type, seasons_data, poster_url, rating, id
                 FROM movies
                 WHERE genre IS NOT NULL AND genre <> ''
+                  AND {standard_catalog_filter_sql('movies')}
                 ORDER BY
                     CASE
                         WHEN BTRIM(COALESCE(rating, '')) ~ '^[0-9]+([.][0-9]+)?$'
@@ -2846,7 +2903,7 @@ def register_webapp_routes(
         browse_type = request.args.get('type', 'all').lower()
         if browse_type not in {'all', 'movies', 'tv'}:
             return jsonify({'status': 'error', 'message': 'Invalid genre type'}), 400
-        cache_key = f'api_genre_{genre_id}_{browse_type}_v2'
+        cache_key = f'api_genre_{genre_id}_{browse_type}_v3'
         cached = api_movies_cache.get(cache_key)
         if cached:
             return jsonify(cached)
@@ -2859,6 +2916,7 @@ def register_webapp_routes(
                 SELECT id, title, year, poster_url, backdrop_poster_url, rating, genre, category, language, content_type, seasons_data,
                        {local_movie_has_file_sql('movies')} AS is_available
                 FROM movies
+                WHERE {standard_catalog_filter_sql('movies')}
                 ORDER BY id DESC
             """)
             movies = []
@@ -2906,7 +2964,7 @@ def register_webapp_routes(
         browse_type = request.args.get('type', 'all').lower()
         if browse_type not in {'all', 'movies', 'tv'}:
             return jsonify({'status': 'error', 'message': 'Invalid browse type'}), 400
-        cache_key = f'api_browse_{browse_type}_v2'
+        cache_key = f'api_browse_{browse_type}_v3'
         cached = api_movies_cache.get(cache_key)
         if cached:
             return jsonify(cached)
@@ -2920,6 +2978,7 @@ def register_webapp_routes(
                        {local_movie_has_file_sql('movies')} AS is_available
                 FROM movies
                 WHERE poster_url IS NOT NULL AND poster_url <> '' AND year IS NOT NULL
+                  AND {standard_catalog_filter_sql('movies')}
                 ORDER BY year DESC NULLS LAST, id DESC
             """)
             rows = cur.fetchall()
@@ -3062,6 +3121,7 @@ def register_webapp_routes(
                            {has_file_sql} AS is_available
                     FROM movies m
                     WHERE NOT COALESCE(m.is_unreleased, FALSE)
+                      AND {standard_catalog_filter_sql('m')}
                       {where_availability}{where_type}
                     ORDER BY m.id DESC
                     LIMIT 1200
@@ -3162,7 +3222,7 @@ def register_webapp_routes(
                 'message': 'Page must be positive and limit must be between 1 and 100.'
             }), 400
         
-        cache_key = f"api_movies_v5_{availability}_{page}_{limit}"
+        cache_key = f"api_movies_v6_{availability}_{page}_{limit}"
         cached = api_movies_cache.get(cache_key)
         if cached:
             return jsonify(cached)
@@ -3185,6 +3245,7 @@ def register_webapp_routes(
                        {has_file_sql} AS is_available
                 FROM movies m
                 WHERE m.poster_url IS NOT NULL AND m.poster_url <> ''
+                  AND {standard_catalog_filter_sql('m')}
                   AND ({availability_sql})
                 ORDER BY m.created_at DESC NULLS LAST, m.id DESC
                 LIMIT %s OFFSET %s
@@ -3682,7 +3743,7 @@ def register_webapp_routes(
         if not normalized_query:
             return jsonify({'status': 'success', 'results': []})
     
-        cache_key = f"api-search:v4:{'prefix' if autocomplete else 'full'}:{limit}:{query.casefold()}"
+        cache_key = f"api-search:v5:{'prefix' if autocomplete else 'full'}:{limit}:{query.casefold()}"
         cached = search_cache.get(cache_key)
         if cached:
             return jsonify(cached)
@@ -3713,6 +3774,7 @@ def register_webapp_routes(
         else:
             try:
                 cur = conn.cursor()
+                std_filter = standard_catalog_filter_sql('movies')
                 select_sql = """
                     SELECT id, title, year, poster_url, rating, genre, category,
                            tmdb_id, content_type, is_unreleased,
@@ -3735,16 +3797,20 @@ def register_webapp_routes(
                     # text_pattern_ops B-tree index (migration 14). Normalizing
                     # first also strips SQL wildcard characters from user input.
                     normalized_prefix = normalized_query + '%'
-                    cur.execute(select_sql + """
-                        WHERE regexp_replace(LOWER(title), '[^a-z0-9]', '', 'g') LIKE %s
+                    cur.execute(select_sql + f"""
+                        WHERE {std_filter}
+                          AND regexp_replace(LOWER(title), '[^a-z0-9]', '', 'g') LIKE %s
                         ORDER BY year DESC NULLS LAST, LOWER(title), id DESC
                         LIMIT %s
                     """, (normalized_prefix, limit))
                 else:
-                    cur.execute(select_sql + """
-                    WHERE title ILIKE %s
-                       OR title ILIKE %s
-                       OR (%s <> '' AND regexp_replace(LOWER(title), '[^a-z0-9]', '', 'g') LIKE %s)
+                    cur.execute(select_sql + f"""
+                    WHERE {std_filter}
+                      AND (
+                          title ILIKE %s
+                          OR title ILIKE %s
+                          OR (%s <> '' AND regexp_replace(LOWER(title), '[^a-z0-9]', '', 'g') LIKE %s)
+                      )
                     ORDER BY year DESC NULLS LAST, id DESC
                     LIMIT %s
                 """, (
@@ -3777,8 +3843,9 @@ def register_webapp_routes(
                 if not local_results and not autocomplete:
                     # The trigram index narrows candidates in PostgreSQL;
                     # never transfer and score the entire catalogue per key.
-                    cur.execute(select_sql + """
-                        WHERE title %% %s
+                    cur.execute(select_sql + f"""
+                        WHERE {std_filter}
+                          AND title %% %s
                         ORDER BY SIMILARITY(title, %s) DESC, id DESC
                         LIMIT 80
                     """, (query, query))
@@ -4642,7 +4709,309 @@ def register_webapp_routes(
         bot_username = os.environ.get('BOT_USERNAME', 'FlimfyBoxBot')
         tg_url = f"tg://resolve?domain={bot_username}&start={token}"
         return jsonify({"url": tg_url})
-    
+
+    # 🔞 TIER 2: UNRATED (18+ OTT WEB SERIES & MOVIES)
+    @flask_app.route('/api/unrated', methods=['GET'])
+    def get_unrated_catalogue():
+        from services.adult_catalog import extract_unrated_ott_platform
+
+        try:
+            page = int(request.args.get('page', '1'))
+            limit = int(request.args.get('limit', '24'))
+        except (TypeError, ValueError):
+            return jsonify({'status': 'error', 'message': 'Page and limit must be integers.'}), 400
+        if page < 1 or limit < 1 or limit > 60:
+            return jsonify({'status': 'error', 'message': 'Invalid page or limit.'}), 400
+
+        platform = request.args.get('platform', 'all').strip()
+        browse_type = request.args.get('type', 'all').strip().lower()
+        if browse_type not in {'all', 'movies', 'tv'}:
+            return jsonify({'status': 'error', 'message': 'Type must be all, movies, or tv.'}), 400
+        query = request.args.get('q', '').strip()[:120]
+
+        conn = get_db_connection()
+        if not conn:
+            return jsonify({'status': 'error', 'message': 'Database connection failed'}), 500
+        try:
+            cur = conn.cursor()
+            has_file_sql = local_movie_has_file_sql('m')
+            base_tier_sql = unrated_catalog_filter_sql('m')
+            tv_sql = (
+                "(LOWER(COALESCE(m.content_type, '')) IN ('web series', 'tv series') "
+                "OR LOWER(COALESCE(m.category, '')) = 'web series' "
+                "OR (m.seasons_data IS NOT NULL AND m.seasons_data <> '{}'::jsonb))"
+            )
+            type_conditions = [base_tier_sql]
+            if browse_type == 'tv':
+                type_conditions.append(tv_sql)
+            elif browse_type == 'movies':
+                type_conditions.append(f'NOT {tv_sql}')
+
+            # Dynamically discover active OTT platforms present in this tier/type
+            cur.execute(f"""
+                SELECT m.title, COALESCE(m.extra_info, ''), COALESCE(m.genre, ''), COALESCE(m.description, '')
+                FROM movies m
+                WHERE {' AND '.join(type_conditions)}
+            """)
+            platform_counts = {}
+            for p_title, p_extra, p_genre, p_desc in cur.fetchall():
+                detected = extract_unrated_ott_platform(p_desc, p_extra, p_genre, p_title)
+                if detected:
+                    platform_counts[detected] = platform_counts.get(detected, 0) + 1
+            active_platforms = [
+                label for label, _cnt in sorted(platform_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+            ]
+
+            conditions = list(type_conditions)
+            params = []
+
+            if platform and platform.lower() != 'all':
+                pat = f'%{platform}%'
+                compact_plat = re.sub(r'[^a-z0-9]', '', platform.lower()) or platform.lower()
+                norm_pat = f'%{compact_plat}%'
+                conditions.append(
+                    "("
+                    "COALESCE(m.extra_info, '') ILIKE %s OR COALESCE(m.genre, '') ILIKE %s "
+                    "OR COALESCE(m.title, '') ILIKE %s OR COALESCE(m.description, '') ILIKE %s "
+                    "OR regexp_replace(LOWER(COALESCE(m.description, '') || ' ' || COALESCE(m.extra_info, '')), '[^a-z0-9]', '', 'g') LIKE %s "
+                    "OR EXISTS ("
+                    "  SELECT 1 FROM movie_files mf "
+                    "  WHERE mf.movie_id = m.id "
+                    "    AND (COALESCE(mf.extra_info, '') ILIKE %s "
+                    "         OR regexp_replace(LOWER(COALESCE(mf.extra_info, '')), '[^a-z0-9]', '', 'g') LIKE %s)"
+                    ")"
+                    ")"
+                )
+                params.extend([pat, pat, pat, pat, norm_pat, pat, norm_pat])
+
+            if query:
+                q_pat = f'%{query}%'
+                conditions.append(
+                    "(m.title ILIKE %s OR COALESCE(m.extra_info, '') ILIKE %s "
+                    "OR COALESCE(m.genre, '') ILIKE %s OR COALESCE(m.description, '') ILIKE %s)"
+                )
+                params.extend([q_pat, q_pat, q_pat, q_pat])
+
+            where_clause = ' AND '.join(conditions)
+            offset = (page - 1) * limit
+            params.extend([limit + 1, offset])
+
+            cur.execute(f"""
+                SELECT m.id, m.title, m.year, m.poster_url, m.backdrop_poster_url,
+                       m.rating, m.genre, m.category,
+                       COALESCE(m.language, '') AS language,
+                       COALESCE(m.content_type, 'Web Series') AS content_type,
+                       COALESCE(m.extra_info, '') AS extra_info,
+                       m.created_at,
+                       {has_file_sql} AS is_available,
+                       COALESCE(m.description, '') AS description
+                FROM movies m
+                WHERE {where_clause}
+                ORDER BY m.updated_at DESC NULLS LAST, m.id DESC
+                LIMIT %s OFFSET %s
+            """, tuple(params))
+
+            rows = cur.fetchall()
+            has_more = len(rows) > limit
+            rows = rows[:limit]
+            items = []
+            for r in rows:
+                is_available = bool(r[12])
+                ott_platform = extract_unrated_ott_platform(r[13], r[10], r[6], r[1])
+                items.append({
+                    'id': r[0],
+                    'title': r[1],
+                    'year': r[2] if r[2] else '',
+                    'image': r[3] if r[3] else '/static/miniapp/poster-placeholder.svg',
+                    'backdrop': r[4] or r[3] or '/static/miniapp/poster-placeholder.svg',
+                    'rating': r[5] if r[5] else '18+',
+                    'genre': r[6] if r[6] else 'Unrated 18+',
+                    'category': r[7] if r[7] else 'Adult',
+                    'language': r[8],
+                    'content_type': r[9],
+                    'extra_info': r[10],
+                    'ott_platform': ott_platform,
+                    'content_tier': 'unrated',
+                    'source': 'local',
+                    'created_at': r[11].isoformat() if r[11] else None,
+                    'is_available': is_available,
+                    'availability_state': 'available' if is_available else 'unavailable',
+                })
+            cur.close()
+            return jsonify({
+                'status': 'success',
+                'items': items,
+                'has_more': has_more,
+                'page': page,
+                'platforms': active_platforms,
+                'platform_counts': platform_counts,
+            })
+        except Exception as e:
+            logger.error('Error in /api/unrated: %s', e)
+            return jsonify({'status': 'error', 'message': 'Could not load Unrated catalog'}), 500
+        finally:
+            close_db_connection(conn)
+
+    # 🔒 TIER 3: ISOLATED EXPLICIT VIDEOS (OPT-IN 18+ ONLY, NEVER MIXED INTO MOVIES)
+    @flask_app.route('/api/explicit', methods=['GET'])
+    def get_explicit_videos():
+        from services.adult_catalog import EXPLICIT_FILTER_TAGS, format_duration_seconds
+
+        age_confirmed = str(request.args.get('age_confirmed', '')).strip().lower()
+        if age_confirmed not in {'1', 'true', 'yes'}:
+            return jsonify({'status': 'error', 'message': '18+ confirmation required.'}), 403
+
+        try:
+            page = int(request.args.get('page', '1'))
+            limit = int(request.args.get('limit', '24'))
+        except (TypeError, ValueError):
+            return jsonify({'status': 'error', 'message': 'Page and limit must be integers.'}), 400
+        if page < 1 or limit < 1 or limit > 60:
+            return jsonify({'status': 'error', 'message': 'Invalid page or limit.'}), 400
+
+        tag = request.args.get('tag', 'all').strip()[:48]
+        query = request.args.get('q', '').strip()[:120]
+        sort = request.args.get('sort', 'latest').strip().lower()
+        if sort not in {'latest', 'popular'}:
+            sort = 'latest'
+
+        conn = get_db_connection()
+        if not conn:
+            return jsonify({'status': 'error', 'message': 'Database connection failed'}), 500
+        try:
+            cur = conn.cursor()
+            cur.execute("""
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = 'adult_videos'
+                  AND column_name = 'poster_url'
+                LIMIT 1
+            """)
+            has_rich_cols = cur.fetchone() is not None
+
+            conditions = []
+            params = []
+            if tag and tag.lower() != 'all':
+                conditions.append("COALESCE(tags, '') ILIKE %s")
+                params.append(f'%{tag}%')
+            if query:
+                q_pat = f'%{query}%'
+                if has_rich_cols:
+                    conditions.append(
+                        "(title ILIKE %s OR COALESCE(tags, '') ILIKE %s "
+                        "OR COALESCE(performers, '') ILIKE %s OR COALESCE(studio, '') ILIKE %s "
+                        "OR COALESCE(description, '') ILIKE %s)"
+                    )
+                    params.extend([q_pat, q_pat, q_pat, q_pat, q_pat])
+                else:
+                    conditions.append("(title ILIKE %s OR COALESCE(tags, '') ILIKE %s)")
+                    params.extend([q_pat, q_pat])
+
+            where_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ''
+            order_sql = 'ORDER BY COALESCE(views, 0) DESC, id DESC' if sort == 'popular' else 'ORDER BY created_at DESC NULLS LAST, id DESC'
+            offset = (page - 1) * limit
+            params.extend([limit + 1, offset])
+
+            rich_select = (
+                "COALESCE(poster_url, ''), COALESCE(backdrop_url, ''), "
+                "COALESCE(description, ''), COALESCE(performers, ''), "
+                "COALESCE(studio, ''), year,"
+                if has_rich_cols
+                else "'', '', '', '', '', NULL::integer,"
+            )
+
+            cur.execute(f"""
+                SELECT id, title, {rich_select}
+                       duration_seconds, file_size, quality, tags,
+                       category, language, views, created_at
+                FROM adult_videos
+                {where_sql}
+                {order_sql}
+                LIMIT %s OFFSET %s
+            """, tuple(params))
+            rows = cur.fetchall()
+            has_more = len(rows) > limit
+            rows = rows[:limit]
+
+            def _safe_img(val):
+                s = str(val or '').strip()
+                if s and s != 'N/A' and (s.startswith(('http://', 'https://', '/static/'))):
+                    return s
+                return ''
+
+            items = []
+            for r in rows:
+                poster_url = _safe_img(r[2])
+                backdrop_url = _safe_img(r[3]) or poster_url
+                tags_str = str(r[11] or '').strip()
+                tag_list = [t.strip() for t in tags_str.split(',') if t.strip()]
+                dur_sec = int(r[8] or 0)
+                items.append({
+                    'id': int(r[0]),
+                    'title': r[1] or 'Explicit Video',
+                    'poster_url': poster_url,
+                    'backdrop_url': backdrop_url,
+                    'description': str(r[4] or '').strip(),
+                    'performers': str(r[5] or '').strip(),
+                    'studio': str(r[6] or '').strip(),
+                    'year': int(r[7]) if r[7] else None,
+                    'duration_seconds': dur_sec,
+                    'duration_label': format_duration_seconds(dur_sec),
+                    'file_size': str(r[9] or '').strip(),
+                    'quality': str(r[10] or 'HD').strip(),
+                    'tags': tags_str,
+                    'tag_list': tag_list,
+                    'category': str(r[12] or 'Explicit').strip(),
+                    'language': str(r[13] or '').strip(),
+                    'views': int(r[14] or 0),
+                    'created_at': r[15].isoformat() if r[15] else None,
+                })
+            cur.close()
+            return jsonify({
+                'status': 'success',
+                'items': items,
+                'has_more': has_more,
+                'page': page,
+                'available_tags': list(EXPLICIT_FILTER_TAGS),
+            })
+        except Exception as e:
+            logger.error('Error in /api/explicit: %s', e)
+            return jsonify({'status': 'error', 'message': 'Could not load explicit videos'}), 500
+        finally:
+            close_db_connection(conn)
+
+    @flask_app.route('/api/explicit/<int:video_id>/gen_link', methods=['POST'])
+    def gen_explicit_secure_link(video_id):
+        if video_id <= 0:
+            return jsonify({'status': 'error', 'message': 'Invalid video id'}), 400
+        token = 'tmp_' + secrets.token_hex(6)
+        conn = get_db_connection()
+        if not conn:
+            return jsonify({'status': 'error', 'message': 'Database connection failed'}), 500
+        try:
+            cur = conn.cursor()
+            cur.execute("DELETE FROM temp_links WHERE created_at < NOW() - INTERVAL '1 minute'")
+            cur.execute("SELECT id FROM adult_videos WHERE id = %s", (video_id,))
+            if not cur.fetchone():
+                cur.close()
+                return jsonify({'status': 'error', 'message': 'Video not found'}), 404
+            cur.execute(
+                "INSERT INTO temp_links (token, movie_id, movie_file_id, adult_video_id) VALUES (%s, NULL, NULL, %s)",
+                (token, video_id),
+            )
+            conn.commit()
+            cur.close()
+        except Exception as e:
+            conn.rollback()
+            logger.error('Explicit link token error: %s', e)
+            return jsonify({'status': 'error', 'message': 'Could not create secure link'}), 500
+        finally:
+            close_db_connection(conn)
+
+        bot_username = os.environ.get('BOT_USERNAME', 'FlimfyBoxBot')
+        tg_url = f"tg://resolve?domain={bot_username}&start={token}"
+        return jsonify({'status': 'success', 'url': tg_url})
+
     @flask_app.route('/webapp')
     def serve_mini_app():
         return render_template("mini_app.html")

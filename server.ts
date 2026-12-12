@@ -10,14 +10,19 @@ import { sendApiError, sendApiSuccess } from './src/contracts.ts';
 import {
   fetchCatalogMovieFromDb,
   fetchCatalogPageFromDb,
+  fetchExplicitVideosFromDb,
   fetchGlobalChatFromDb,
+  fetchUnratedPageFromDb,
+  fetchUnratedPlatformsFromDb,
   getActiveDataMode,
   getDatabaseStatus,
   insertGlobalChatInDb,
   isDatabaseActive,
   persistDownloadTokenInDb,
+  persistExplicitDownloadTokenInDb,
   searchCatalogInDb,
   verifyDatabaseConnection,
+  verifyExplicitVideoInDb,
   verifyMovieAndFileInDb,
 } from './src/db.ts';
 import { attachRequestContext, logEvent } from './src/logger.ts';
@@ -2250,6 +2255,155 @@ async function handleGenLink(req: Request, res: Response, next: NextFunction): P
 
 app.post('/api/gen_link/:movieId', chatAndLinkRateLimiter, handleGenLink);
 app.post('/api/gen_link/:movieId/file/:movieFileId', chatAndLinkRateLimiter, handleGenLink);
+
+// ---------- Tier 2: Unrated (18+ OTT) & Tier 3: Isolated Explicit Videos ----------
+
+const UNRATED_PLATFORMS = [
+  'Ullu', 'PrimeShots', 'Kooku', 'Atrangii', 'ALTBalaji', 'MoodX', 'Voovi',
+  'Hunters', 'Besharams', 'Rabbit', 'Nuefliks', 'HotShots', 'Feneo', 'MastiPrime',
+  'Cineprime', 'Kangan', 'Fliz', 'JAV',
+];
+
+const EXPLICIT_FILTER_TAGS = [
+  'Indian', 'Desi', 'JAV', 'Step', 'MILF', 'Solo', 'Couple', 'Amateur',
+  'HD', '4K', 'Uncensored', 'Bhabhi', 'College', 'Massage', 'Lesbian', 'Threesome',
+];
+
+app.get('/api/unrated', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const page = Number(req.query.page || 1);
+    const limit = Number(req.query.limit || 24);
+    if (!Number.isInteger(page) || page < 1 || !Number.isInteger(limit) || limit < 1 || limit > 60) {
+      sendApiError(res, 400, 'INVALID_PAGINATION', 'Invalid page or limit.');
+      return;
+    }
+    const platform = String(req.query.platform || 'all').trim().slice(0, 48);
+    const rawType = String(req.query.type || 'all').trim().toLowerCase();
+    const browseType: 'all' | 'movies' | 'tv' =
+      rawType === 'movies' || rawType === 'tv' ? rawType : 'all';
+    const search = String(req.query.q || '').trim().slice(0, 120);
+
+    const platformCacheKey = `unrated-platforms:v1:${browseType}`;
+    let platformSummary = getCached<{ platforms: string[]; counts: Record<string, number> }>(platformCacheKey);
+    const [dbPage, freshPlatforms] = await Promise.all([
+      fetchUnratedPageFromDb({
+        page,
+        limit,
+        platform,
+        type: browseType,
+        search,
+      }),
+      platformSummary ? Promise.resolve(null) : fetchUnratedPlatformsFromDb(browseType),
+    ]);
+    if (freshPlatforms) {
+      platformSummary = freshPlatforms;
+      setCached(platformCacheKey, freshPlatforms, 60_000);
+    }
+
+    const activePlatforms = platformSummary ? platformSummary.platforms : UNRATED_PLATFORMS;
+    const platformCounts = platformSummary ? platformSummary.counts : {};
+
+    if (dbPage) {
+      res.json({
+        status: 'success',
+        items: dbPage.items.map((item) => ({
+          ...serializeMovieCard(item),
+          extra_info: item.extra_info,
+          ott_platform: item.ott_platform || '',
+          content_tier: 'unrated',
+        })),
+        has_more: dbPage.hasMore,
+        page,
+        platforms: activePlatforms,
+        platform_counts: platformCounts,
+      });
+      return;
+    }
+
+    res.json({
+      status: 'success',
+      items: [],
+      has_more: false,
+      page,
+      platforms: activePlatforms,
+      platform_counts: platformCounts,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/explicit', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const ageConfirmed = String(req.query.age_confirmed || '').trim().toLowerCase();
+    if (!['1', 'true', 'yes'].includes(ageConfirmed)) {
+      sendApiError(res, 403, 'AGE_CONFIRMATION_REQUIRED', '18+ confirmation required.');
+      return;
+    }
+
+    const page = Number(req.query.page || 1);
+    const limit = Number(req.query.limit || 24);
+    if (!Number.isInteger(page) || page < 1 || !Number.isInteger(limit) || limit < 1 || limit > 60) {
+      sendApiError(res, 400, 'INVALID_PAGINATION', 'Invalid page or limit.');
+      return;
+    }
+
+    const tag = String(req.query.tag || 'all').trim().slice(0, 48);
+    const search = String(req.query.q || '').trim().slice(0, 120);
+    const sort: 'latest' | 'popular' =
+      String(req.query.sort || 'latest').trim().toLowerCase() === 'popular' ? 'popular' : 'latest';
+
+    const dbPage = await fetchExplicitVideosFromDb({
+      page,
+      limit,
+      tag,
+      search,
+      sort,
+    });
+
+    res.json({
+      status: 'success',
+      items: dbPage ? dbPage.items : [],
+      has_more: dbPage ? dbPage.hasMore : false,
+      page,
+      available_tags: EXPLICIT_FILTER_TAGS,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/explicit/:videoId/gen_link', chatAndLinkRateLimiter, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const videoId = Number(req.params.videoId);
+    if (!Number.isInteger(videoId) || videoId <= 0) {
+      sendApiError(res, 400, 'INVALID_VIDEO_ID', 'Invalid video id.');
+      return;
+    }
+    if (!isDatabaseActive()) {
+      sendApiError(res, 503, 'DATABASE_UNAVAILABLE', 'Database connection required for private video delivery.');
+      return;
+    }
+    const exists = await verifyExplicitVideoInDb(videoId);
+    if (!exists) {
+      sendApiError(res, 404, 'VIDEO_NOT_FOUND', 'Video not found.');
+      return;
+    }
+    const persisted = await persistExplicitDownloadTokenInDb(videoId);
+    if (!persisted) {
+      sendApiError(res, 500, 'TOKEN_PERSIST_FAILED', 'Could not create secure link.');
+      return;
+    }
+    res.json({
+      status: 'success',
+      url: `tg://resolve?domain=${BOT_USERNAME}&start=${persisted.token}`,
+      storage: persisted.storage,
+      expires_in_seconds: persisted.expires_in_seconds,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
 
 // Ensure unknown /api/* routes always return structured JSON instead of HTML
 app.use('/api', (_req: Request, res: Response) => {

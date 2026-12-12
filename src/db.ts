@@ -9,6 +9,9 @@ import type { AppUser, ChatMessage } from './store.ts';
 let pool: Pool | null = null;
 let dbConnected = false;
 let lastDbError: string | null = null;
+let hasContentTierColumn = false;
+let hasAdultVideosTable = false;
+let hasAdultVideosRichColumns = false;
 
 function getDatabaseUrl(): string {
   if (String(process.env.APP_DATA_MODE || '').trim().toLowerCase() === 'demo') {
@@ -53,6 +56,162 @@ export function initDatabasePool(): Pool | null {
   return pool;
 }
 
+async function probeThreeTierSchema(activePool: Pool): Promise<{
+  hasContentTier: boolean;
+  hasAdultVideos: boolean;
+  hasAdultVideosRich: boolean;
+}> {
+  const [colRes, tblRes, richRes] = await Promise.all([
+    activePool.query(
+      `SELECT 1 FROM information_schema.columns
+       WHERE table_schema = 'public' AND table_name = 'movies' AND column_name = 'content_tier'
+       LIMIT 1`,
+    ),
+    activePool.query(
+      `SELECT 1 FROM information_schema.tables
+       WHERE table_schema = 'public' AND table_name = 'adult_videos'
+       LIMIT 1`,
+    ),
+    activePool.query(
+      `SELECT 1 FROM information_schema.columns
+       WHERE table_schema = 'public' AND table_name = 'adult_videos' AND column_name = 'poster_url'
+       LIMIT 1`,
+    ),
+  ]);
+  return {
+    hasContentTier: (colRes.rowCount || 0) > 0,
+    hasAdultVideos: (tblRes.rowCount || 0) > 0,
+    hasAdultVideosRich: (richRes.rowCount || 0) > 0,
+  };
+}
+
+async function ensureThreeTierSchema(activePool: Pool): Promise<void> {
+  try {
+    const initial = await probeThreeTierSchema(activePool);
+    hasContentTierColumn = initial.hasContentTier;
+    hasAdultVideosTable = initial.hasAdultVideos;
+    hasAdultVideosRichColumns = initial.hasAdultVideosRich;
+    if (hasContentTierColumn && hasAdultVideosTable && hasAdultVideosRichColumns) {
+      return;
+    }
+
+    // Attempt idempotent DDL matching Python migrations 27 & 28 so the Node server
+    // works even if started before the Python bot runs run_migrations().
+    if (!hasContentTierColumn) {
+      await activePool.query(
+        "ALTER TABLE movies ADD COLUMN IF NOT EXISTS content_tier TEXT NOT NULL DEFAULT 'standard'",
+      );
+      await activePool.query(`
+        DO $$
+        BEGIN
+          IF NOT EXISTS (
+            SELECT 1 FROM pg_constraint WHERE conname = 'movies_content_tier_check'
+          ) THEN
+            ALTER TABLE movies
+            ADD CONSTRAINT movies_content_tier_check
+            CHECK (content_tier IN ('standard', 'unrated', 'explicit'));
+          END IF;
+        END
+        $$;
+      `);
+      await activePool.query(`
+        UPDATE movies
+        SET content_tier = 'unrated'
+        WHERE content_tier = 'standard'
+          AND (
+            LOWER(COALESCE(category, '')) IN ('adult', 'unrated', '18+', 'erotic', 'adult ott')
+            OR LOWER(COALESCE(category, '')) LIKE '%adult%'
+            OR LOWER(COALESCE(category, '')) LIKE '%unrated%'
+          )
+      `);
+      await activePool.query(
+        'CREATE INDEX IF NOT EXISTS idx_movies_content_tier ON movies (content_tier, id DESC)',
+      );
+    }
+
+    if (!hasAdultVideosTable) {
+      await activePool.query(`
+        CREATE TABLE IF NOT EXISTS adult_videos (
+          id SERIAL PRIMARY KEY,
+          title TEXT NOT NULL,
+          poster_url TEXT NOT NULL DEFAULT '',
+          backdrop_url TEXT NOT NULL DEFAULT '',
+          description TEXT NOT NULL DEFAULT '',
+          performers TEXT NOT NULL DEFAULT '',
+          studio TEXT NOT NULL DEFAULT '',
+          year INTEGER,
+          duration_seconds INTEGER NOT NULL DEFAULT 0,
+          file_size TEXT NOT NULL DEFAULT '',
+          quality TEXT NOT NULL DEFAULT '',
+          tags TEXT NOT NULL DEFAULT '',
+          category TEXT NOT NULL DEFAULT 'General',
+          language TEXT NOT NULL DEFAULT '',
+          thumbnail_file_id TEXT,
+          storage_url TEXT NOT NULL DEFAULT '',
+          file_id TEXT,
+          file_unique_id TEXT UNIQUE,
+          backup_map JSONB NOT NULL DEFAULT '{}'::jsonb,
+          views INTEGER NOT NULL DEFAULT 0,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+      `);
+      await activePool.query(
+        'CREATE INDEX IF NOT EXISTS idx_adult_videos_created_at ON adult_videos (created_at DESC, id DESC)',
+      );
+      await activePool.query(
+        'CREATE INDEX IF NOT EXISTS idx_adult_videos_views ON adult_videos (views DESC, id DESC)',
+      );
+      await activePool.query(
+        'ALTER TABLE temp_links ADD COLUMN IF NOT EXISTS adult_video_id INTEGER REFERENCES adult_videos(id) ON DELETE CASCADE',
+      );
+      try {
+        await activePool.query('ALTER TABLE adult_videos ENABLE ROW LEVEL SECURITY');
+      } catch {
+        // Ignore if role cannot alter RLS; Python migration 27 enforces full RLS remediation.
+      }
+    } else if (!hasAdultVideosRichColumns) {
+      await activePool.query(`
+        ALTER TABLE adult_videos
+          ADD COLUMN IF NOT EXISTS poster_url TEXT NOT NULL DEFAULT '',
+          ADD COLUMN IF NOT EXISTS backdrop_url TEXT NOT NULL DEFAULT '',
+          ADD COLUMN IF NOT EXISTS description TEXT NOT NULL DEFAULT '',
+          ADD COLUMN IF NOT EXISTS performers TEXT NOT NULL DEFAULT '',
+          ADD COLUMN IF NOT EXISTS studio TEXT NOT NULL DEFAULT '',
+          ADD COLUMN IF NOT EXISTS year INTEGER
+      `);
+    }
+
+    const verified = await probeThreeTierSchema(activePool);
+    hasContentTierColumn = verified.hasContentTier;
+    hasAdultVideosTable = verified.hasAdultVideos;
+    hasAdultVideosRichColumns = verified.hasAdultVideosRich;
+    logEvent('info', 'db_three_tier_schema_ready', {
+      has_content_tier: hasContentTierColumn,
+      has_adult_videos: hasAdultVideosTable,
+      has_adult_videos_rich: hasAdultVideosRichColumns,
+    });
+  } catch (err) {
+    // Re-probe so we know exact schema capabilities and safely fall back if DDL is disallowed.
+    try {
+      const probed = await probeThreeTierSchema(activePool);
+      hasContentTierColumn = probed.hasContentTier;
+      hasAdultVideosTable = probed.hasAdultVideos;
+      hasAdultVideosRichColumns = probed.hasAdultVideosRich;
+    } catch {
+      hasContentTierColumn = false;
+      hasAdultVideosTable = false;
+      hasAdultVideosRichColumns = false;
+    }
+    logEvent('warn', 'db_three_tier_schema_bootstrap_fallback', {
+      error: err,
+      has_content_tier: hasContentTierColumn,
+      has_adult_videos: hasAdultVideosTable,
+      has_adult_videos_rich: hasAdultVideosRichColumns,
+    });
+  }
+}
+
 export async function verifyDatabaseConnection(): Promise<boolean> {
   const activePool = initDatabasePool();
   if (!activePool) return false;
@@ -60,6 +219,7 @@ export async function verifyDatabaseConnection(): Promise<boolean> {
     await activePool.query('SELECT 1');
     dbConnected = true;
     lastDbError = null;
+    await ensureThreeTierSchema(activePool);
     logEvent('info', 'db_connected', { mode: getActiveDataMode() });
     return true;
   } catch (err) {
@@ -142,7 +302,97 @@ export async function persistDownloadTokenInDb(
   };
 }
 
+export async function verifyExplicitVideoInDb(videoId: number): Promise<boolean | null> {
+  if (!isDatabaseActive() || !pool) return null;
+  if (!hasAdultVideosTable) return false;
+  const res = await pool.query('SELECT id FROM adult_videos WHERE id = $1 LIMIT 1', [videoId]);
+  return (res.rowCount || 0) > 0;
+}
+
+export async function persistExplicitDownloadTokenInDb(
+  videoId: number,
+): Promise<DownloadTokenResult | null> {
+  if (!isDatabaseActive() || !pool || !hasAdultVideosTable) return null;
+  const token = `tmp_${crypto.randomBytes(8).toString('hex')}`;
+  await pool.query("DELETE FROM temp_links WHERE created_at < NOW() - INTERVAL '10 minutes'");
+  await pool.query(
+    'INSERT INTO temp_links (token, movie_id, movie_file_id, adult_video_id, created_at) VALUES ($1, NULL, NULL, $2, NOW())',
+    [token, videoId],
+  );
+  return {
+    token,
+    storage: 'postgres',
+    expires_in_seconds: 600,
+  };
+}
+
 // ---------- PostgreSQL Catalog Read Helpers ----------
+
+const UNRATED_CATEGORIES_SQL =
+  "('adult', 'unrated', '18+', '18+ ott', 'adult/18+', 'erotic', 'adult ott')";
+
+function getStandardCatalogFilterSql(alias = 'm'): string {
+  const categoryExclusion = `LOWER(COALESCE(${alias}.category, '')) NOT IN ${UNRATED_CATEGORIES_SQL}`;
+  if (!hasContentTierColumn) {
+    return categoryExclusion;
+  }
+  return `(COALESCE(${alias}.content_tier, 'standard') = 'standard' AND ${categoryExclusion})`;
+}
+
+function getUnratedCatalogFilterSql(alias = 'm'): string {
+  const categoryInclusion = `LOWER(COALESCE(${alias}.category, '')) IN ${UNRATED_CATEGORIES_SQL}`;
+  if (!hasContentTierColumn) {
+    return categoryInclusion;
+  }
+  return `(COALESCE(${alias}.content_tier, 'standard') = 'unrated' OR ${categoryInclusion})`;
+}
+
+function isMissingContentTierError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return msg.toLowerCase().includes('content_tier');
+}
+
+export interface ExplicitVideoItem {
+  id: number;
+  title: string;
+  poster_url: string;
+  backdrop_url: string;
+  description: string;
+  performers: string;
+  studio: string;
+  year: number | null;
+  duration_seconds: number;
+  duration_label: string;
+  file_size: string;
+  quality: string;
+  tags: string;
+  tag_list: string[];
+  category: string;
+  language: string;
+  views: number;
+  created_at: string | null;
+}
+
+function sanitizeImageUrl(raw: unknown): string {
+  const value = String(raw || '').trim();
+  if (!value || value === 'N/A') return '';
+  if (/^https?:\/\//i.test(value) || value.startsWith('/static/')) {
+    return value;
+  }
+  return '';
+}
+
+function formatDurationSeconds(totalSeconds: number): string {
+  const sec = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+  if (sec <= 0) return '';
+  const hours = Math.floor(sec / 3600);
+  const mins = Math.floor((sec % 3600) / 60);
+  const rem = sec % 60;
+  if (hours > 0) {
+    return `${hours}:${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+  }
+  return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+}
 
 function normalizeSeasonsData(
   raw: unknown,
@@ -271,38 +521,43 @@ export async function fetchCatalogPageFromDb(options: {
   availability?: string;
 }): Promise<{ movies: CatalogMovie[]; total: number } | null> {
   if (!isDatabaseActive() || !pool) return null;
-  const conditions: string[] = [];
-  const params: unknown[] = [];
 
-  if (options.search) {
-    params.push(`%${options.search}%`);
-    conditions.push(`m.title ILIKE $${params.length}`);
-  }
-  if (options.category && options.category.toLowerCase() !== 'all') {
-    params.push(options.category);
-    conditions.push(`LOWER(COALESCE(m.category, '')) = LOWER($${params.length})`);
-  }
-  if (options.availability === 'available') {
-    conditions.push('EXISTS (SELECT 1 FROM movie_files mf WHERE mf.movie_id = m.id)');
-  } else if (options.availability === 'unavailable') {
-    conditions.push('NOT EXISTS (SELECT 1 FROM movie_files mf WHERE mf.movie_id = m.id)');
-  }
+  const buildQuery = () => {
+    const conditions: string[] = [getStandardCatalogFilterSql('m')];
+    const params: unknown[] = [];
 
-  const whereSql = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
-  const offset = (options.page - 1) * options.limit;
-  params.push(options.limit + 1, offset);
+    if (options.search) {
+      params.push(`%${options.search}%`);
+      conditions.push(`m.title ILIKE $${params.length}`);
+    }
+    if (options.category && options.category.toLowerCase() !== 'all') {
+      params.push(options.category);
+      conditions.push(`LOWER(COALESCE(m.category, '')) = LOWER($${params.length})`);
+    }
+    if (options.availability === 'available') {
+      conditions.push('EXISTS (SELECT 1 FROM movie_files mf WHERE mf.movie_id = m.id)');
+    } else if (options.availability === 'unavailable') {
+      conditions.push('NOT EXISTS (SELECT 1 FROM movie_files mf WHERE mf.movie_id = m.id)');
+    }
 
-  const sql = `SELECT m.id, m.tmdb_id, m.imdb_id, m.title, m.year, m.poster_url, m.backdrop_poster_url,
-              m.rating, m.genre, m.category, m.language, m.content_type, m.description,
-              m."cast" AS cast_list, m.trailer_key, m.seasons_data, m.created_at,
-              m.is_unreleased,
-              EXISTS (SELECT 1 FROM movie_files mf WHERE mf.movie_id = m.id) AS has_files
-       FROM movies m
-       ${whereSql}
-       ORDER BY m.id DESC
-       LIMIT $${params.length - 1} OFFSET $${params.length}`;
+    const whereSql = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+    const offset = (options.page - 1) * options.limit;
+    params.push(options.limit + 1, offset);
+
+    const sql = `SELECT m.id, m.tmdb_id, m.imdb_id, m.title, m.year, m.poster_url, m.backdrop_poster_url,
+                m.rating, m.genre, m.category, m.language, m.content_type, m.description,
+                m."cast" AS cast_list, m.trailer_key, m.seasons_data, m.created_at,
+                m.is_unreleased,
+                EXISTS (SELECT 1 FROM movie_files mf WHERE mf.movie_id = m.id) AS has_files
+         FROM movies m
+         ${whereSql}
+         ORDER BY m.id DESC
+         LIMIT $${params.length - 1} OFFSET $${params.length}`;
+    return { sql, params, offset };
+  };
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
+    const { sql, params, offset } = buildQuery();
     try {
       const listRes = await pool.query(sql, params);
       const hasMore = listRes.rows.length > options.limit;
@@ -316,6 +571,9 @@ export async function fetchCatalogPageFromDb(options: {
         total: offset + movies.length + (hasMore ? 1 : 0),
       };
     } catch (err) {
+      if (isMissingContentTierError(err)) {
+        hasContentTierColumn = false;
+      }
       if (attempt === 0) {
         logEvent('warn', 'db_catalog_page_retry', { error: err, page: options.page, limit: options.limit });
         continue;
@@ -334,8 +592,13 @@ export async function searchCatalogInDb(options: {
   limit: number;
 }): Promise<CatalogMovie[] | null> {
   if (!isDatabaseActive() || !pool) return null;
-  try {
-    const { query, normalizedQuery, autocomplete, limit } = options;
+  const { query, normalizedQuery, autocomplete, limit } = options;
+  const params = autocomplete
+    ? [`${normalizedQuery}%`, limit]
+    : [`%${query}%`, `%${query.replace(/\s+/g, '%')}%`, normalizedQuery, `%${normalizedQuery}%`, limit];
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const standardFilter = getStandardCatalogFilterSql('m');
     const sql = autocomplete
       ? `SELECT m.id, m.tmdb_id, m.imdb_id, m.title, m.year, m.poster_url, m.backdrop_poster_url,
                 m.rating, m.genre, m.category, m.language, m.content_type, m.description,
@@ -350,7 +613,8 @@ export async function searchCatalogInDb(options: {
                   )
                 ) AS has_files
          FROM movies m
-         WHERE regexp_replace(LOWER(m.title), '[^a-z0-9]', '', 'g') LIKE $1
+         WHERE ${standardFilter}
+           AND regexp_replace(LOWER(m.title), '[^a-z0-9]', '', 'g') LIKE $1
          ORDER BY m.year DESC NULLS LAST, LOWER(m.title), m.id DESC
          LIMIT $2`
       : `SELECT m.id, m.tmdb_id, m.imdb_id, m.title, m.year, m.poster_url, m.backdrop_poster_url,
@@ -366,24 +630,377 @@ export async function searchCatalogInDb(options: {
                   )
                 ) AS has_files
          FROM movies m
-         WHERE m.title ILIKE $1
-            OR m.title ILIKE $2
-            OR ($3 <> '' AND regexp_replace(LOWER(m.title), '[^a-z0-9]', '', 'g') LIKE $4)
+         WHERE ${standardFilter}
+           AND (
+             m.title ILIKE $1
+             OR m.title ILIKE $2
+             OR ($3 <> '' AND regexp_replace(LOWER(m.title), '[^a-z0-9]', '', 'g') LIKE $4)
+           )
          ORDER BY m.year DESC NULLS LAST, m.id DESC
          LIMIT $5`;
 
-    const params = autocomplete
-      ? [`${normalizedQuery}%`, limit]
-      : [`%${query}%`, `%${query.replace(/\s+/g, '%')}%`, normalizedQuery, `%${normalizedQuery}%`, limit];
-
-    const res = await pool.query(sql, params);
-    return res.rows.map((row: Record<string, unknown>) =>
-      mapMovieRowToCatalogMovie(row, [], Boolean(row.has_files)),
-    );
-  } catch (err) {
-    logEvent('warn', 'db_catalog_search_failed', { error: err });
-    return null;
+    try {
+      const res = await pool.query(sql, params);
+      return res.rows.map((row: Record<string, unknown>) =>
+        mapMovieRowToCatalogMovie(row, [], Boolean(row.has_files)),
+      );
+    } catch (err) {
+      if (attempt === 0 && isMissingContentTierError(err)) {
+        hasContentTierColumn = false;
+        continue;
+      }
+      logEvent('warn', 'db_catalog_search_failed', { error: err });
+      return null;
+    }
   }
+  return null;
+}
+
+const KNOWN_UNRATED_PLATFORMS: ReadonlyArray<readonly [string, string]> = [
+  ['ullu', 'Ullu'],
+  ['atrangii', 'Atrangii'],
+  ['primeshots', 'PrimeShots'],
+  ['woow', 'WOOW'],
+  ['9redmovies', '9RedMovies'],
+  ['mastram', 'Mastram'],
+  ['rabbit', 'Rabbit'],
+  ['kooku', 'Kooku'],
+  ['moodx', 'MoodX'],
+  ['voovi', 'Voovi'],
+  ['altbalaji', 'ALTBalaji'],
+  ['besharams', 'Besharams'],
+  ['hunters', 'Hunters'],
+  ['nuefliks', 'Nuefliks'],
+  ['hotshots', 'HotShots'],
+  ['primeplay', 'PrimePlay'],
+  ['hitprime', 'HitPrime'],
+  ['boommovies', 'BoomMovies'],
+  ['fliz', 'Fliz'],
+  ['jalva', 'Jalva'],
+  ['kangan', 'Kangan'],
+  ['hulchul', 'Hulchul'],
+  ['chikooflix', 'Chikooflix'],
+  ['balloons', 'Balloons'],
+  ['neonx', 'NeonX'],
+  ['kahaniplay', 'Kahani Play'],
+  ['jugnu', 'Jugnu'],
+  ['xprime', 'XPrime'],
+];
+
+const UNRATED_PLATFORM_CANONICAL: Record<string, string> = {
+  ...Object.fromEntries(KNOWN_UNRATED_PLATFORMS),
+  altt: 'ALTBalaji',
+  rabbitmovies: 'Rabbit',
+  rabbitapp: 'Rabbit',
+  primeshot: 'PrimeShots',
+  hotshot: 'HotShots',
+  woowott: 'WOOW',
+  '9red': '9RedMovies',
+  flizmovies: 'Fliz',
+  kanganapp: 'Kangan',
+  primeplayapp: 'PrimePlay',
+  moodxvip: 'MoodX',
+};
+
+const OTT_DESC_REGEX =
+  /(?:released\s+on\s+(?:the\s+)?|streaming\s+on\s+(?:the\s+)?|available\s+on\s+(?:the\s+)?)([A-Za-z0-9][A-Za-z0-9 .+\-&]{1,28}?)\s+OTT(?:\s+platform)?/i;
+
+export function canonicalizeOttPlatform(rawName: string): string {
+  const cleaned = String(rawName || '')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s\-:|,.]+|[\s\-:|,.]+$/g, '');
+  if (!cleaned) return '';
+  const slug = cleaned.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (!slug || ['ott', 'platform', 'adult', 'unrated', 'webseries', 'movie', 'hindi'].includes(slug)) {
+    return '';
+  }
+  return UNRATED_PLATFORM_CANONICAL[slug] || cleaned.slice(0, 32);
+}
+
+export function extractUnratedOttPlatform(
+  description = '',
+  extraInfo = '',
+  genre = '',
+  title = '',
+): string {
+  const descText = String(description || '');
+  const match = descText.match(OTT_DESC_REGEX);
+  if (match && match[1]) {
+    const canon = canonicalizeOttPlatform(match[1]);
+    if (canon) return canon;
+  }
+  const combined = `${extraInfo || ''} ${descText} ${genre || ''} ${title || ''}`;
+  const normalized = combined.toLowerCase().replace(/[^a-z0-9]+/g, ' ');
+  const compact = combined.toLowerCase().replace(/[^a-z0-9]/g, '');
+  for (const [slug, label] of KNOWN_UNRATED_PLATFORMS) {
+    if (slug.length <= 4) {
+      if (new RegExp(`\\b${slug}\\b`).test(normalized)) {
+        return label;
+      }
+    } else if (compact.includes(slug)) {
+      return label;
+    }
+  }
+  return '';
+}
+
+const UNRATED_TV_SQL =
+  "(LOWER(COALESCE(m.content_type, '')) IN ('web series', 'tv series') OR LOWER(COALESCE(m.category, '')) = 'web series' OR (m.seasons_data IS NOT NULL AND m.seasons_data <> '{}'::jsonb))";
+
+export async function fetchUnratedPlatformsFromDb(
+  type: 'all' | 'movies' | 'tv' = 'all',
+): Promise<{ platforms: string[]; counts: Record<string, number> } | null> {
+  if (!isDatabaseActive() || !pool) return null;
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const conditions: string[] = [getUnratedCatalogFilterSql('m')];
+      if (type === 'tv') {
+        conditions.push(UNRATED_TV_SQL);
+      } else if (type === 'movies') {
+        conditions.push(`NOT ${UNRATED_TV_SQL}`);
+      }
+      const sql = `
+        SELECT m.title, COALESCE(m.extra_info, '') AS extra_info,
+               COALESCE(m.genre, '') AS genre, COALESCE(m.description, '') AS description
+        FROM movies m
+        WHERE ${conditions.join(' AND ')}
+      `;
+      const res = await pool.query(sql);
+      const counts: Record<string, number> = {};
+      for (const row of res.rows as Array<Record<string, unknown>>) {
+        const platform = extractUnratedOttPlatform(
+          String(row.description || ''),
+          String(row.extra_info || ''),
+          String(row.genre || ''),
+          String(row.title || ''),
+        );
+        if (platform) {
+          counts[platform] = (counts[platform] || 0) + 1;
+        }
+      }
+      const platforms = Object.entries(counts)
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+        .map(([label]) => label);
+      return { platforms, counts };
+    } catch (err) {
+      if (attempt === 0 && isMissingContentTierError(err)) {
+        hasContentTierColumn = false;
+        continue;
+      }
+      logEvent('warn', 'db_unrated_platforms_failed', { error: err });
+      return null;
+    }
+  }
+  return null;
+}
+
+export async function fetchUnratedPageFromDb(options: {
+  page: number;
+  limit: number;
+  platform?: string;
+  type?: 'all' | 'movies' | 'tv';
+  search?: string;
+}): Promise<{
+  items: Array<CatalogMovie & { extra_info: string; content_tier: string; ott_platform: string }>;
+  hasMore: boolean;
+} | null> {
+  if (!isDatabaseActive() || !pool) return null;
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const conditions: string[] = [getUnratedCatalogFilterSql('m')];
+      const params: unknown[] = [];
+
+      if (options.platform && options.platform.toLowerCase() !== 'all') {
+        const rawPlat = options.platform.trim();
+        const compactPlat = rawPlat.toLowerCase().replace(/[^a-z0-9]/g, '');
+        params.push(`%${rawPlat}%`);
+        const pIdx = params.length;
+        params.push(`%${compactPlat || rawPlat.toLowerCase()}%`);
+        const pNormIdx = params.length;
+        conditions.push(
+          `(
+            COALESCE(m.extra_info, '') ILIKE $${pIdx}
+            OR COALESCE(m.genre, '') ILIKE $${pIdx}
+            OR COALESCE(m.title, '') ILIKE $${pIdx}
+            OR COALESCE(m.description, '') ILIKE $${pIdx}
+            OR regexp_replace(LOWER(COALESCE(m.description, '') || ' ' || COALESCE(m.extra_info, '')), '[^a-z0-9]', '', 'g') LIKE $${pNormIdx}
+            OR EXISTS (
+              SELECT 1 FROM movie_files mf
+              WHERE mf.movie_id = m.id
+                AND (
+                  COALESCE(mf.extra_info, '') ILIKE $${pIdx}
+                  OR regexp_replace(LOWER(COALESCE(mf.extra_info, '')), '[^a-z0-9]', '', 'g') LIKE $${pNormIdx}
+                )
+            )
+          )`,
+        );
+      }
+      if (options.search) {
+        params.push(`%${options.search}%`);
+        const qIdx = params.length;
+        conditions.push(
+          `(m.title ILIKE $${qIdx} OR COALESCE(m.extra_info, '') ILIKE $${qIdx} OR COALESCE(m.genre, '') ILIKE $${qIdx} OR COALESCE(m.description, '') ILIKE $${qIdx})`,
+        );
+      }
+      if (options.type === 'tv') {
+        conditions.push(UNRATED_TV_SQL);
+      } else if (options.type === 'movies') {
+        conditions.push(`NOT ${UNRATED_TV_SQL}`);
+      }
+
+      const offset = (options.page - 1) * options.limit;
+      params.push(options.limit + 1, offset);
+
+      const sql = `
+        SELECT m.id, m.tmdb_id, m.imdb_id, m.title, m.year, m.poster_url, m.backdrop_poster_url,
+               m.rating, m.genre, m.category, m.language, m.content_type, m.description,
+               m."cast" AS cast_list, m.trailer_key, m.seasons_data, m.created_at,
+               m.is_unreleased, COALESCE(m.extra_info, '') AS extra_info,
+               (
+                 COALESCE(NULLIF(m.url, ''), NULLIF(m.file_id, '')) IS NOT NULL
+                 OR EXISTS (
+                   SELECT 1 FROM movie_files mf
+                   WHERE mf.movie_id = m.id
+                     AND (NULLIF(mf.url, '') IS NOT NULL OR NULLIF(mf.file_id, '') IS NOT NULL)
+                 )
+               ) AS has_files
+        FROM movies m
+        WHERE ${conditions.join(' AND ')}
+        ORDER BY m.updated_at DESC NULLS LAST, m.id DESC
+        LIMIT $${params.length - 1} OFFSET $${params.length}
+      `;
+      const res = await pool.query(sql, params);
+      const hasMore = res.rows.length > options.limit;
+      const rows = hasMore ? res.rows.slice(0, options.limit) : res.rows;
+      const items = rows.map((row: Record<string, unknown>) => {
+        const extraInfo = String(row.extra_info || '');
+        const ottPlatform = extractUnratedOttPlatform(
+          String(row.description || ''),
+          extraInfo,
+          String(row.genre || ''),
+          String(row.title || ''),
+        );
+        return {
+          ...mapMovieRowToCatalogMovie(row, [], Boolean(row.has_files)),
+          extra_info: extraInfo,
+          content_tier: 'unrated',
+          ott_platform: ottPlatform,
+        };
+      });
+      return { items, hasMore };
+    } catch (err) {
+      if (attempt === 0 && isMissingContentTierError(err)) {
+        hasContentTierColumn = false;
+        continue;
+      }
+      logEvent('warn', 'db_unrated_page_failed', { error: err });
+      return null;
+    }
+  }
+  return null;
+}
+
+export async function fetchExplicitVideosFromDb(options: {
+  page: number;
+  limit: number;
+  tag?: string;
+  search?: string;
+  sort?: 'latest' | 'popular';
+}): Promise<{ items: ExplicitVideoItem[]; hasMore: boolean } | null> {
+  if (!isDatabaseActive() || !pool) return null;
+  if (!hasAdultVideosTable) {
+    return { items: [], hasMore: false };
+  }
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const conditions: string[] = [];
+      const params: unknown[] = [];
+
+      if (options.tag && options.tag.toLowerCase() !== 'all') {
+        params.push(`%${options.tag}%`);
+        conditions.push(`COALESCE(tags, '') ILIKE $${params.length}`);
+      }
+      if (options.search) {
+        params.push(`%${options.search}%`);
+        const qIdx = params.length;
+        if (hasAdultVideosRichColumns) {
+          conditions.push(
+            `(title ILIKE $${qIdx} OR COALESCE(tags, '') ILIKE $${qIdx} OR COALESCE(performers, '') ILIKE $${qIdx} OR COALESCE(studio, '') ILIKE $${qIdx} OR COALESCE(description, '') ILIKE $${qIdx})`,
+          );
+        } else {
+          conditions.push(`(title ILIKE $${qIdx} OR COALESCE(tags, '') ILIKE $${qIdx})`);
+        }
+      }
+      const whereSql = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+      const orderSql =
+        options.sort === 'popular'
+          ? 'ORDER BY COALESCE(views, 0) DESC, id DESC'
+          : 'ORDER BY created_at DESC NULLS LAST, id DESC';
+      const offset = (options.page - 1) * options.limit;
+      params.push(options.limit + 1, offset);
+
+      const richColsSql = hasAdultVideosRichColumns
+        ? "COALESCE(poster_url, '') AS poster_url, COALESCE(backdrop_url, '') AS backdrop_url, COALESCE(description, '') AS description, COALESCE(performers, '') AS performers, COALESCE(studio, '') AS studio, year,"
+        : "'' AS poster_url, '' AS backdrop_url, '' AS description, '' AS performers, '' AS studio, NULL::integer AS year,";
+
+      const sql = `
+        SELECT id, title, ${richColsSql}
+               duration_seconds, file_size, quality, tags,
+               category, language, views, created_at
+        FROM adult_videos
+        ${whereSql}
+        ${orderSql}
+        LIMIT $${params.length - 1} OFFSET $${params.length}
+      `;
+      const res = await pool.query(sql, params);
+      const hasMore = res.rows.length > options.limit;
+      const rows = hasMore ? res.rows.slice(0, options.limit) : res.rows;
+      const items: ExplicitVideoItem[] = rows.map((row: Record<string, unknown>) => {
+        const tagsStr = String(row.tags || '').trim();
+        const dur = Number(row.duration_seconds || 0);
+        const posterUrl = sanitizeImageUrl(row.poster_url);
+        const backdropUrl = sanitizeImageUrl(row.backdrop_url) || posterUrl;
+        const yearNum = row.year !== null && row.year !== undefined && Number(row.year) > 0 ? Number(row.year) : null;
+        return {
+          id: Number(row.id),
+          title: String(row.title || 'Explicit Video'),
+          poster_url: posterUrl,
+          backdrop_url: backdropUrl,
+          description: String(row.description || '').trim(),
+          performers: String(row.performers || '').trim(),
+          studio: String(row.studio || '').trim(),
+          year: yearNum,
+          duration_seconds: dur,
+          duration_label: formatDurationSeconds(dur),
+          file_size: String(row.file_size || '').trim(),
+          quality: String(row.quality || 'HD').trim(),
+          tags: tagsStr,
+          tag_list: tagsStr ? tagsStr.split(',').map((t) => t.trim()).filter(Boolean) : [],
+          category: String(row.category || 'Explicit').trim(),
+          language: String(row.language || '').trim(),
+          views: Number(row.views || 0),
+          created_at: row.created_at ? new Date(String(row.created_at)).toISOString() : null,
+        };
+      });
+      return { items, hasMore };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err || '');
+      if (attempt === 0 && msg.toLowerCase().includes('poster_url')) {
+        hasAdultVideosRichColumns = false;
+        continue;
+      }
+      if (msg.toLowerCase().includes('adult_videos')) {
+        hasAdultVideosTable = false;
+        return { items: [], hasMore: false };
+      }
+      logEvent('warn', 'db_explicit_videos_failed', { error: err });
+      return null;
+    }
+  }
+  return null;
 }
 
 // ---------- PostgreSQL Global Chat Storage ----------

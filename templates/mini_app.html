@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    {% set miniapp_asset_version = '20261207-detail-cadence-v4' %}
+    {% set miniapp_asset_version = '20261212-three-tier-catalog-v4' %}
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta name="theme-color" content="#06070b">
@@ -103,6 +103,7 @@
                 <button type="button" onclick="showExplore(); setBrowseType('movies')">Movies</button>
                 <button type="button" onclick="showTvSeries()">TV series</button>
                 <button type="button" onclick="scrollToCollection('rowAnime')">Anime</button>
+                <button type="button" onclick="showUnrated()">Unrated</button>
                 <button type="button" onclick="showUpcoming()">Coming soon</button>
                 <button type="button" onclick="showSettings()">Preferences</button>
             </div>
@@ -218,6 +219,14 @@
                     <span class="row-caption">Animated worlds &amp; series</span>
                 </div>
                 <div class="horizontal-scroll" id="animeScroll"></div>
+            </div>
+
+            <div class="movie-row cinema-reveal" id="rowUnrated" style="display: none;">
+                <div class="row-header">
+                    <div class="row-header-left"><i class="fas fa-fire-flame-curved"></i> Unrated</div>
+                    <button type="button" class="row-see-all-btn" onclick="showUnrated()">See all <i class="fas fa-chevron-right" aria-hidden="true"></i></button>
+                </div>
+                <div class="horizontal-scroll" id="unratedScroll"></div>
             </div>
 
             <div class="movie-row cinema-reveal" id="rowRecent">
@@ -352,6 +361,71 @@
             </div>
             <div class="explore-body" id="exploreBody"></div>
             <div id="browseCollections"></div>
+        </div>
+    </div>
+
+    <div id="unratedContent" style="display: none;">
+        <div class="screen-container tier-screen">
+            <section class="browse-intro tier-screen-header">
+                <div>
+                    <span class="eyebrow">18+ OTT Archive</span>
+                    <h1>Unrated</h1>
+                    <p>Mature OTT web series &amp; films — separated from your main catalogue.</p>
+                </div>
+            </section>
+            <div class="tier-controls-stack">
+                <div class="browse-type-toggle" role="group" aria-label="Filter Unrated content type">
+                    <button type="button" class="active" data-unrated-type="all" onclick="setUnratedType('all')">All</button>
+                    <button type="button" data-unrated-type="tv" onclick="setUnratedType('tv')">Web Series</button>
+                    <button type="button" data-unrated-type="movies" onclick="setUnratedType('movies')">Movies</button>
+                </div>
+                <div class="search-box tier-search-box">
+                    <i class="fas fa-search" aria-hidden="true"></i>
+                    <input type="search" id="unratedSearchInput" placeholder="Search Unrated titles or platforms" aria-label="Search Unrated titles" autocomplete="off">
+                </div>
+                <div class="tier-filter-bar" id="unratedPlatformBar" role="group" aria-label="Filter by OTT platform"></div>
+            </div>
+            <div class="movie-grid" id="unratedGrid" aria-live="polite"></div>
+            <div class="tier-load-more-wrap">
+                <button type="button" class="tier-load-more-btn" id="unratedLoadMore" hidden onclick="loadMoreUnrated()">Load more titles</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="explicitContent" style="display: none;">
+        <div class="screen-container tier-screen">
+            <section class="browse-intro tier-screen-header tier-screen-header--explicit">
+                <div>
+                    <span class="eyebrow">Private 18+ Vault</span>
+                    <h1>Explicit</h1>
+                    <p>Opt-in private clips delivered directly to your Telegram PM with 2-minute auto-delete.</p>
+                </div>
+                <div class="tier-header-actions">
+                    <button type="button" class="tier-action-btn" id="explicitBlurToggleBtn" onclick="toggleExplicitBlur()" aria-pressed="true">
+                        <i class="fas fa-eye-slash" aria-hidden="true"></i>
+                        <span>Safe Blur: ON</span>
+                    </button>
+                    <button type="button" class="tier-action-btn tier-action-btn--lock" onclick="lockExplicitVault()">
+                        <i class="fas fa-lock" aria-hidden="true"></i>
+                        <span>Lock</span>
+                    </button>
+                </div>
+            </section>
+            <div class="tier-controls-stack">
+                <div class="browse-type-toggle" role="group" aria-label="Sort explicit videos">
+                    <button type="button" class="active" data-explicit-sort="latest" onclick="setExplicitSort('latest')">Latest</button>
+                    <button type="button" data-explicit-sort="popular" onclick="setExplicitSort('popular')">Most Viewed</button>
+                </div>
+                <div class="search-box tier-search-box">
+                    <i class="fas fa-search" aria-hidden="true"></i>
+                    <input type="search" id="explicitSearchInput" placeholder="Search clips or tags" aria-label="Search explicit clips" autocomplete="off">
+                </div>
+                <div class="tier-filter-bar" id="explicitTagBar" role="group" aria-label="Filter by tag"></div>
+            </div>
+            <div class="explicit-grid" id="explicitGrid" aria-live="polite"></div>
+            <div class="tier-load-more-wrap">
+                <button type="button" class="tier-load-more-btn" id="explicitLoadMore" hidden onclick="loadMoreExplicit()">Load more clips</button>
+            </div>
         </div>
     </div>
 
@@ -553,6 +627,7 @@
             <button type="button" onclick="showTvSeries()"><i class="fas fa-tv"></i><span>TV Series</span></button>
             <button type="button" onclick="showUpcoming()"><i class="fas fa-calendar-plus"></i><span>Upcoming</span></button>
             <button type="button" onclick="showGlobalChat()"><i class="far fa-comment"></i><span>Global Chat</span></button>
+            <button type="button" onclick="showUnrated()"><i class="fas fa-fire-flame-curved"></i><span>Unrated</span></button>
             <button type="button" onclick="showSettings()"><i class="fas fa-gear"></i><span>Settings</span></button>
             <button type="button" onclick="showInfoPanel('DMCA & Copyright', '<p>If you believe content violates your copyright, send the title, source URL and proof of ownership to the FlimfyBox administrator.</p><p class=&quot;info-note&quot;>Requests are reviewed and handled as quickly as possible.</p>', 'circle-info')"><i class="fas fa-circle-info"></i><span>DMCA</span></button>
             <button type="button" onclick="showCredits()"><i class="fas fa-award"></i><span>About &amp; Credits</span></button>

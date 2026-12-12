@@ -1290,6 +1290,8 @@ const tg = window.Telegram?.WebApp || {
         window.showSettings = function() {
             const autoplay = localStorage.getItem('flimfybox-autoplay') !== 'off';
             const compact = localStorage.getItem('flimfybox-compact') === 'on';
+            const explicitEnabled = isExplicitModeEnabled();
+            const explicitBlur = isExplicitBlurEnabled();
             const theme = FlimfyUI.themePreference(document.documentElement.dataset.themePreference);
             showInfoPanel('Make it yours', `
                 <span class="settings-label">Appearance</span>
@@ -1300,7 +1302,15 @@ const tg = window.Telegram?.WebApp || {
                 </div>
                 <label class="settings-toggle"><span>Rotate featured titles</span><input id="settingsAutoplay" type="checkbox" ${autoplay ? 'checked' : ''} onchange="localStorage.setItem('flimfybox-autoplay', this.checked ? 'on' : 'off'); showToast('Display preference saved')"></label>
                 <label class="settings-toggle"><span>Compact cards</span><input id="settingsCompact" type="checkbox" ${compact ? 'checked' : ''} onchange="localStorage.setItem('flimfybox-compact', this.checked ? 'on' : 'off'); document.body.classList.toggle('compact-cards', this.checked); showToast('Display preference saved')"></label>
-                <p class="info-note">Your preferences are saved on this device.</p>
+                <div class="settings-divider" role="separator"></div>
+                <span class="settings-label">Adult &amp; Privacy (18+)</span>
+                <label class="settings-toggle"><span>Explicit Mode (18+ Vault)</span><input id="settingsExplicitMode" type="checkbox" ${explicitEnabled ? 'checked' : ''} onchange="handleExplicitModeToggle(this.checked)"></label>
+                <label class="settings-toggle"><span>Safe Blur Preview (hide thumbnails)</span><input id="settingsExplicitBlur" type="checkbox" ${explicitBlur ? 'checked' : ''} onchange="setExplicitBlurPreference(this.checked)"></label>
+                <div class="settings-inline-actions">
+                    <button type="button" class="settings-tier-btn" onclick="showUnrated()"><i class="fas fa-fire-flame-curved" aria-hidden="true"></i> Open Unrated</button>
+                    ${explicitEnabled ? '<button type="button" class="settings-tier-btn settings-tier-btn--vault" onclick="showExplicit()"><i class="fas fa-lock-open" aria-hidden="true"></i> Open Private Vault</button>' : ''}
+                </div>
+                <p class="info-note">Private Vault never appears on Home, Browse, Search, or More — it can only be opened from inside Settings.</p>
             `, 'sliders', '<button type="button" class="primary-action" onclick="closeInfoModal()">Done</button>');
         };
 
@@ -1322,17 +1332,23 @@ const tg = window.Telegram?.WebApp || {
         });
         document.body.classList.toggle('compact-cards', localStorage.getItem('flimfybox-compact') === 'on');
 
+        function hideAllPrimaryScreens() {
+            document.body.classList.remove('screen-home', 'screen-explore', 'screen-search', 'screen-list', 'screen-unrated', 'screen-explicit');
+            ['mainContent', 'myListContent', 'searchResultsContent', 'exploreContent', 'unratedContent', 'explicitContent'].forEach(id => {
+                const el = document.getElementById(id);
+                if (el) el.style.display = 'none';
+            });
+            document.getElementById('genreDetailPage')?.classList.remove('open');
+            document.getElementById('searchDropdown')?.classList.remove('active');
+        }
+
         window.showHome = function() {
             closeDetails();
             closeMorePanel();
             closeInfoModal();
-            document.body.classList.remove('screen-explore', 'screen-search', 'screen-list');
+            hideAllPrimaryScreens();
             document.body.classList.add('screen-home');
             document.getElementById('mainContent').style.display = '';
-            document.getElementById('myListContent').style.display = 'none';
-            document.getElementById('searchResultsContent').style.display = 'none';
-            document.getElementById('exploreContent').style.display = 'none';
-            document.getElementById('genreDetailPage').classList.remove('open');
 
             setActiveNav(0);
             window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1342,14 +1358,9 @@ const tg = window.Telegram?.WebApp || {
             closeDetails();
             closeMorePanel();
             closeInfoModal();
-            document.body.classList.remove('screen-home', 'screen-search', 'screen-list');
+            hideAllPrimaryScreens();
             document.body.classList.add('screen-explore');
-            document.getElementById('mainContent').style.display = 'none';
-            document.getElementById('myListContent').style.display = 'none';
-            document.getElementById('searchResultsContent').style.display = 'none';
             document.getElementById('exploreContent').style.display = 'block';
-            document.getElementById('genreDetailPage').classList.remove('open');
-            document.getElementById('searchDropdown').classList.remove('active');
             setActiveNav(2);
             renderExploreScreen();
             loadBrowseCollections();
@@ -1360,12 +1371,9 @@ const tg = window.Telegram?.WebApp || {
             closeMorePanel();
             closeInfoModal();
             showHome();
-            document.body.classList.remove('screen-home', 'screen-explore', 'screen-list');
+            hideAllPrimaryScreens();
             document.body.classList.add('screen-search');
             setActiveNav(1);
-            document.getElementById('mainContent').style.display = 'none';
-            document.getElementById('exploreContent').style.display = 'none';
-            document.getElementById('myListContent').style.display = 'none';
             document.getElementById('searchResultsContent').style.display = 'block';
             renderSearchDiscovery();
             if (document.getElementById('searchInput').value.trim()) runTitleSearch(document.getElementById('searchInput').value);
@@ -1398,16 +1406,11 @@ const tg = window.Telegram?.WebApp || {
             closeDetails();
             closeMorePanel();
             closeInfoModal();
-            document.body.classList.remove('screen-home', 'screen-explore', 'screen-search');
+            hideAllPrimaryScreens();
             document.body.classList.add('screen-list');
             const requestId = ++myListRequestId;
             const grid = document.getElementById('myListGrid');
-            document.getElementById('mainContent').style.display = 'none';
-            document.getElementById('searchResultsContent').style.display = 'none';
-            document.getElementById('exploreContent').style.display = 'none';
-            document.getElementById('genreDetailPage').classList.remove('open');
             document.getElementById('myListContent').style.display = 'block';
-            document.getElementById('searchDropdown').classList.remove('active');
             setActiveNav(3);
             grid.innerHTML = '<div class="loader" style="grid-column:1/-1">Loading your saved titles…</div>';
             try {
@@ -2333,6 +2336,28 @@ const tg = window.Telegram?.WebApp || {
                     });
                 })
                 .catch(error => console.error('Catalogue rows load failed:', error));
+
+            const unratedRow = document.getElementById('rowUnrated');
+            const unratedScroll = document.getElementById('unratedScroll');
+            if (unratedRow && unratedScroll) {
+                fetchWithTimeout('/api/unrated?page=1&limit=14')
+                    .then(response => response.json())
+                    .then(data => {
+                        if (data.status !== 'success') return;
+                        const items = Array.isArray(data.items) ? data.items : [];
+                        items.forEach(movie => {
+                            if (!allMovies.some(existing => String(existing.id) === String(movie.id))) {
+                                allMovies.push(movie);
+                            }
+                        });
+                        const visible = items.filter(matchesCatalogueAvailability).slice(0, 12);
+                        unratedScroll.innerHTML = visible.length
+                            ? renderCards(visible, 'card', false)
+                            : '';
+                        unratedRow.style.display = visible.length ? '' : 'none';
+                    })
+                    .catch(error => console.error('Unrated home row load failed:', error));
+            }
 
             const requestId = ++newReleaseRequestId;
             loadHomeSection('/api/home/new-releases', 'new-releases')
@@ -4233,7 +4258,492 @@ document.addEventListener('keydown', (e) => {
             tg.openLink(`${window.location.origin}/watch/${id}${filePath}`);
         };
 
+        // =========================================================================
+        // TIER 2 (UNRATED 18+ OTT) & TIER 3 (OPT-IN EXPLICIT 18+ VAULT)
+        // =========================================================================
+        let pendingAgeGateCallback = null;
+        const unratedState = {
+            page: 1,
+            type: 'all',
+            platform: 'all',
+            query: '',
+            hasMore: false,
+            loading: false,
+            platformsLoaded: false,
+            items: [],
+            requestId: 0,
+        };
+        const explicitState = {
+            page: 1,
+            tag: 'all',
+            sort: 'latest',
+            query: '',
+            hasMore: false,
+            loading: false,
+            tagsLoaded: false,
+            items: [],
+            requestId: 0,
+        };
+
+        function isAge18Confirmed() {
+            return localStorage.getItem('flimfy_age_18_confirmed') === '1';
+        }
+
+        function isExplicitModeEnabled() {
+            return localStorage.getItem('flimfy_explicit_enabled') === '1' && isAge18Confirmed();
+        }
+
+        function isExplicitBlurEnabled() {
+            return localStorage.getItem('flimfy_explicit_blur') !== '0';
+        }
+
+        function syncAdultUiPreferences() {
+            const blurBtn = document.getElementById('explicitBlurToggleBtn');
+            const blurOn = isExplicitBlurEnabled();
+            if (blurBtn) {
+                blurBtn.setAttribute('aria-pressed', String(blurOn));
+                blurBtn.classList.toggle('is-active', blurOn);
+                blurBtn.innerHTML = blurOn
+                    ? '<i class="fas fa-eye-slash" aria-hidden="true"></i><span>Safe Blur: ON</span>'
+                    : '<i class="fas fa-eye" aria-hidden="true"></i><span>Safe Blur: OFF</span>';
+            }
+            document.querySelectorAll('.explicit-stage').forEach(el => {
+                el.classList.toggle('is-blurred', blurOn);
+            });
+        }
+
+        function promptAgeGate18(title, description, onConfirm) {
+            pendingAgeGateCallback = onConfirm;
+            showInfoPanel(
+                title,
+                `<p>${escapeHtml(description)}</p><p class="info-note">By continuing, you confirm that you are 18 years or older and choose to view mature content on this device.</p>`,
+                'shield-halved',
+                `<button type="button" class="secondary-action" onclick="cancelAgeGate18()">Go Back</button>
+                 <button type="button" class="primary-action" onclick="confirmAgeGate18()">I am 18+ · Continue</button>`
+            );
+        }
+
+        window.cancelAgeGate18 = function() {
+            pendingAgeGateCallback = null;
+            closeInfoModal();
+            syncAdultUiPreferences();
+        };
+
+        window.confirmAgeGate18 = function() {
+            localStorage.setItem('flimfy_age_18_confirmed', '1');
+            const cb = pendingAgeGateCallback;
+            pendingAgeGateCallback = null;
+            closeInfoModal();
+            syncAdultUiPreferences();
+            if (typeof cb === 'function') cb();
+        };
+
+        window.handleExplicitModeToggle = function(enabled) {
+            if (!enabled) {
+                localStorage.setItem('flimfy_explicit_enabled', '0');
+                syncAdultUiPreferences();
+                showToast('Private Vault hidden');
+                if (document.body.classList.contains('screen-explicit')) {
+                    showHome();
+                } else {
+                    showSettings();
+                }
+                return;
+            }
+            if (!isAge18Confirmed()) {
+                promptAgeGate18(
+                    '18+ Age Confirmation',
+                    'Private Vault stays completely hidden from Home, Browse, Search, and More. You can open it only from inside Settings.',
+                    () => {
+                        localStorage.setItem('flimfy_explicit_enabled', '1');
+                        syncAdultUiPreferences();
+                        showToast('Private Vault unlocked inside Settings');
+                        showSettings();
+                    }
+                );
+                return;
+            }
+            localStorage.setItem('flimfy_explicit_enabled', '1');
+            syncAdultUiPreferences();
+            showToast('Private Vault unlocked inside Settings');
+            showSettings();
+        };
+
+        window.setExplicitBlurPreference = function(enabled) {
+            localStorage.setItem('flimfy_explicit_blur', enabled ? '1' : '0');
+            syncAdultUiPreferences();
+            showToast(enabled ? 'Safe Blur enabled' : 'Safe Blur turned off');
+        };
+
+        window.toggleExplicitBlur = function() {
+            setExplicitBlurPreference(!isExplicitBlurEnabled());
+        };
+
+        window.lockExplicitVault = function() {
+            localStorage.setItem('flimfy_explicit_enabled', '0');
+            localStorage.setItem('flimfy_explicit_blur', '1');
+            syncAdultUiPreferences();
+            showToast('Explicit Vault locked & hidden');
+            showHome();
+        };
+
+        // --- TIER 2: UNRATED (18+ OTT) ---
+        function openUnratedScreen() {
+            closeDetails();
+            closeMorePanel();
+            closeInfoModal();
+            hideAllPrimaryScreens();
+            document.body.classList.add('screen-unrated');
+            const el = document.getElementById('unratedContent');
+            if (el) el.style.display = 'block';
+            document.querySelectorAll('.nav-item, [data-nav]').forEach(item => {
+                item.classList.remove('active');
+                item.setAttribute('aria-current', 'false');
+            });
+            const pageTitle = document.getElementById('pageTitle');
+            if (pageTitle) pageTitle.textContent = '18+ Unrated';
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+            loadUnratedCatalogue(true);
+        }
+
+        window.showUnrated = function() {
+            openUnratedScreen();
+        };
+
+        function renderUnratedPlatformButtons(platforms, counts) {
+            const bar = document.getElementById('unratedPlatformBar');
+            if (!bar) return;
+            const list = ['all', ...(Array.isArray(platforms) ? platforms : [])];
+            const countMap = counts && typeof counts === 'object' ? counts : {};
+            bar.innerHTML = list.map(platform => {
+                const isAll = platform === 'all';
+                const active = unratedState.platform.toLowerCase() === platform.toLowerCase();
+                const cnt = !isAll && Number(countMap[platform]) > 0 ? ` (${Number(countMap[platform])})` : '';
+                return `<button type="button" class="tier-filter-btn ${active ? 'is-active' : ''}" aria-pressed="${active}" data-platform="${escapeHtml(platform)}" onclick="setUnratedPlatform(this.dataset.platform)">${isAll ? 'All OTT' : `${escapeHtml(platform)}${cnt}`}</button>`;
+            }).join('');
+        }
+
+        window.resetUnratedFilters = function() {
+            unratedState.type = 'all';
+            unratedState.platform = 'all';
+            unratedState.query = '';
+            const searchEl = document.getElementById('unratedSearchInput');
+            if (searchEl) searchEl.value = '';
+            document.querySelectorAll('[data-unrated-type]').forEach(btn => {
+                btn.classList.toggle('active', btn.dataset.unratedType === 'all');
+            });
+            loadUnratedCatalogue(true);
+        };
+
+        window.setUnratedType = function(type) {
+            unratedState.type = type;
+            unratedState.platform = 'all';
+            document.querySelectorAll('[data-unrated-type]').forEach(btn => {
+                btn.classList.toggle('active', btn.dataset.unratedType === type);
+            });
+            loadUnratedCatalogue(true);
+        };
+
+        window.setUnratedPlatform = function(platform) {
+            unratedState.platform = platform || 'all';
+            document.querySelectorAll('#unratedPlatformBar .tier-filter-btn').forEach(btn => {
+                const active = (btn.dataset.platform || '').toLowerCase() === unratedState.platform.toLowerCase();
+                btn.classList.toggle('is-active', active);
+                btn.setAttribute('aria-pressed', String(active));
+            });
+            loadUnratedCatalogue(true);
+        };
+
+        window.loadMoreUnrated = function() {
+            if (unratedState.loading || !unratedState.hasMore) return;
+            unratedState.page += 1;
+            loadUnratedCatalogue(false);
+        };
+
+        async function loadUnratedCatalogue(reset = true) {
+            const grid = document.getElementById('unratedGrid');
+            const loadMoreBtn = document.getElementById('unratedLoadMore');
+            if (!grid) return;
+            if (reset) {
+                unratedState.page = 1;
+                unratedState.items = [];
+                grid.innerHTML = '<div class="loader" style="grid-column:1/-1">Loading Unrated OTT archive…</div>';
+            }
+            unratedState.loading = true;
+            const reqId = ++unratedState.requestId;
+            if (loadMoreBtn) loadMoreBtn.hidden = true;
+
+            try {
+                const params = new URLSearchParams({
+                    page: String(unratedState.page),
+                    limit: '24',
+                    type: unratedState.type,
+                    platform: unratedState.platform,
+                });
+                if (unratedState.query) params.set('q', unratedState.query);
+
+                const response = await fetchWithTimeout(`/api/unrated?${params.toString()}`);
+                const data = await response.json();
+                if (reqId !== unratedState.requestId) return;
+                if (!response.ok || data.status !== 'success') {
+                    throw new Error(data.message || 'Could not load Unrated archive');
+                }
+                if (Array.isArray(data.platforms)) {
+                    unratedState.platformsLoaded = true;
+                    renderUnratedPlatformButtons(data.platforms, data.platform_counts || {});
+                }
+                const incoming = Array.isArray(data.items) ? data.items : [];
+                incoming.forEach(movie => {
+                    if (!allMovies.some(existing => String(existing.id) === String(movie.id))) {
+                        allMovies.push(movie);
+                    }
+                });
+                unratedState.items = reset ? incoming : [...unratedState.items, ...incoming];
+                unratedState.hasMore = Boolean(data.has_more);
+
+                if (!unratedState.items.length) {
+                    const hasActiveFilter =
+                        unratedState.type !== 'all' ||
+                        unratedState.platform !== 'all' ||
+                        Boolean(unratedState.query);
+                    const resetBtn = hasActiveFilter
+                        ? '<br><button type="button" class="btn-request" style="margin-top:10px" onclick="resetUnratedFilters()">Show All Unrated</button>'
+                        : '';
+                    grid.innerHTML = `<div class="empty-my-list">No Unrated titles matched.<br><span>Try another OTT platform or switch back to All.</span>${resetBtn}</div>`;
+                } else {
+                    grid.innerHTML = renderCards(unratedState.items, 'grid-card', false);
+                }
+                if (loadMoreBtn) loadMoreBtn.hidden = !unratedState.hasMore;
+            } catch (error) {
+                if (reqId !== unratedState.requestId) return;
+                grid.innerHTML = `<div class="empty-my-list">${escapeHtml(error.message)}<br><button class="btn-request" onclick="loadUnratedCatalogue(true)">Try again</button></div>`;
+            } finally {
+                if (reqId === unratedState.requestId) unratedState.loading = false;
+            }
+        }
+
+        // --- TIER 3: ISOLATED EXPLICIT VIDEOS (OPT-IN 18+ VAULT) ---
+        function openExplicitScreen() {
+            closeDetails();
+            closeMorePanel();
+            closeInfoModal();
+            hideAllPrimaryScreens();
+            document.body.classList.add('screen-explicit');
+            const el = document.getElementById('explicitContent');
+            if (el) el.style.display = 'block';
+            document.querySelectorAll('.nav-item, [data-nav]').forEach(item => {
+                item.classList.remove('active');
+                item.setAttribute('aria-current', 'false');
+            });
+            const pageTitle = document.getElementById('pageTitle');
+            if (pageTitle) pageTitle.textContent = 'Explicit (18+)';
+            syncAdultUiPreferences();
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+            loadExplicitVideos(true);
+        }
+
+        window.showExplicit = function() {
+            if (!isExplicitModeEnabled()) {
+                promptAgeGate18(
+                    'Unlock Explicit Vault (18+)',
+                    'This private section is opt-in only and completely isolated from your main library. Clips are sent privately to your Telegram PM and auto-delete in 2 minutes.',
+                    () => {
+                        localStorage.setItem('flimfy_explicit_enabled', '1');
+                        syncAdultUiPreferences();
+                        openExplicitScreen();
+                    }
+                );
+                return;
+            }
+            openExplicitScreen();
+        };
+
+        function renderExplicitTagButtons(tags) {
+            const bar = document.getElementById('explicitTagBar');
+            if (!bar) return;
+            const list = ['all', ...(tags || [])];
+            bar.innerHTML = list.map(tag => {
+                const isAll = tag === 'all';
+                const active = explicitState.tag.toLowerCase() === tag.toLowerCase();
+                return `<button type="button" class="tier-filter-btn ${active ? 'is-active' : ''}" aria-pressed="${active}" data-tag="${escapeHtml(tag)}" onclick="setExplicitTag(this.dataset.tag)">${isAll ? 'All Tags' : escapeHtml(tag)}</button>`;
+            }).join('');
+        }
+
+        window.setExplicitTag = function(tag) {
+            explicitState.tag = tag || 'all';
+            document.querySelectorAll('#explicitTagBar .tier-filter-btn').forEach(btn => {
+                const active = (btn.dataset.tag || '').toLowerCase() === explicitState.tag.toLowerCase();
+                btn.classList.toggle('is-active', active);
+                btn.setAttribute('aria-pressed', String(active));
+            });
+            loadExplicitVideos(true);
+        };
+
+        window.setExplicitSort = function(sort) {
+            explicitState.sort = sort === 'popular' ? 'popular' : 'latest';
+            document.querySelectorAll('[data-explicit-sort]').forEach(btn => {
+                btn.classList.toggle('active', btn.dataset.explicitSort === explicitState.sort);
+            });
+            loadExplicitVideos(true);
+        };
+
+        window.loadMoreExplicit = function() {
+            if (explicitState.loading || !explicitState.hasMore) return;
+            explicitState.page += 1;
+            loadExplicitVideos(false);
+        };
+
+        function renderExplicitCards(items) {
+            const blurOn = isExplicitBlurEnabled();
+            return items.map(video => {
+                const thumbUrl = video.backdrop_url || video.poster_url || '';
+                const safeThumb = /^https?:\/\/|^\/static\//i.test(thumbUrl) ? thumbUrl : '';
+                const metaParts = [
+                    video.studio || '',
+                    video.year ? String(video.year) : '',
+                    video.quality || 'HD',
+                    video.duration_label || '',
+                    video.file_size || '',
+                    video.views ? `${video.views} views` : '',
+                ].filter(Boolean);
+                const tagLine = (video.tag_list || []).slice(0, 4).join(' · ');
+                const performersLine = video.performers ? String(video.performers).trim() : '';
+                const descLine = video.description ? String(video.description).trim() : '';
+                return `
+                    <article class="explicit-card">
+                        <div class="explicit-stage ${blurOn ? 'is-blurred' : ''} ${safeThumb ? 'has-thumb' : ''}" onclick="requestExplicitVideoLink(${Number(video.id)}, this.parentElement.querySelector('.explicit-send-btn'))">
+                            ${safeThumb ? `<img class="explicit-stage-img" src="${escapeHtml(safeThumb)}" alt="${escapeHtml(video.title)}" loading="lazy" decoding="async" onerror="this.remove()">` : ''}
+                            <div class="explicit-stage-ambient" aria-hidden="true"></div>
+                            <div class="explicit-stage-center">
+                                <span class="explicit-play-ring" aria-hidden="true"><i class="fas fa-play"></i></span>
+                                <span class="explicit-privacy-label">${blurOn ? 'Safe Blur Active · Tap to Send' : 'Tap to Send to Bot PM'}</span>
+                            </div>
+                            ${video.duration_label ? `<span class="explicit-duration-overlay">${escapeHtml(video.duration_label)}</span>` : ''}
+                        </div>
+                        <div class="explicit-card-body">
+                            <h3 class="explicit-card-title">${escapeHtml(video.title)}</h3>
+                            <p class="explicit-meta-line">${escapeHtml(metaParts.join(' · '))}</p>
+                            ${performersLine ? `<p class="explicit-performers-line">${escapeHtml(performersLine)}</p>` : ''}
+                            ${descLine ? `<p class="explicit-desc-line">${escapeHtml(descLine)}</p>` : ''}
+                            ${tagLine ? `<p class="explicit-tags-line">${escapeHtml(tagLine)}</p>` : ''}
+                            <button type="button" class="explicit-send-btn" onclick="requestExplicitVideoLink(${Number(video.id)}, this)">
+                                <i class="fab fa-telegram-plane" aria-hidden="true"></i>
+                                <span>Send to Bot PM</span>
+                            </button>
+                        </div>
+                    </article>
+                `;
+            }).join('');
+        }
+
+        async function loadExplicitVideos(reset = true) {
+            const grid = document.getElementById('explicitGrid');
+            const loadMoreBtn = document.getElementById('explicitLoadMore');
+            if (!grid) return;
+            if (reset) {
+                explicitState.page = 1;
+                explicitState.items = [];
+                grid.innerHTML = '<div class="loader" style="grid-column:1/-1">Loading private vault…</div>';
+            }
+            explicitState.loading = true;
+            const reqId = ++explicitState.requestId;
+            if (loadMoreBtn) loadMoreBtn.hidden = true;
+
+            try {
+                const params = new URLSearchParams({
+                    age_confirmed: '1',
+                    page: String(explicitState.page),
+                    limit: '24',
+                    tag: explicitState.tag,
+                    sort: explicitState.sort,
+                });
+                if (explicitState.query) params.set('q', explicitState.query);
+
+                const response = await fetchWithTimeout(`/api/explicit?${params.toString()}`);
+                const data = await response.json();
+                if (reqId !== explicitState.requestId) return;
+                if (!response.ok || data.status !== 'success') {
+                    throw new Error(data.message || 'Could not load Explicit Vault');
+                }
+                if (!explicitState.tagsLoaded && Array.isArray(data.available_tags)) {
+                    explicitState.tagsLoaded = true;
+                    renderExplicitTagButtons(data.available_tags);
+                }
+                const incoming = Array.isArray(data.items) ? data.items : [];
+                explicitState.items = reset ? incoming : [...explicitState.items, ...incoming];
+                explicitState.hasMore = Boolean(data.has_more);
+
+                if (!explicitState.items.length) {
+                    grid.innerHTML = '<div class="empty-my-list">No clips in the vault yet.<br><span>Forward clips to your Explicit Inbox channel (EXPLICIT_INBOX_CHANNEL_ID) to index them here privately.</span></div>';
+                } else {
+                    grid.innerHTML = renderExplicitCards(explicitState.items);
+                }
+                if (loadMoreBtn) loadMoreBtn.hidden = !explicitState.hasMore;
+            } catch (error) {
+                if (reqId !== explicitState.requestId) return;
+                grid.innerHTML = `<div class="empty-my-list">${escapeHtml(error.message)}<br><button class="btn-request" onclick="loadExplicitVideos(true)">Try again</button></div>`;
+            } finally {
+                if (reqId === explicitState.requestId) explicitState.loading = false;
+            }
+        }
+
+        window.requestExplicitVideoLink = async function(videoId, buttonEl) {
+            const numericId = Number(videoId);
+            if (!Number.isInteger(numericId) || numericId <= 0) return;
+            if (buttonEl && buttonEl.disabled) return;
+            const originalHtml = buttonEl ? buttonEl.innerHTML : '';
+            if (buttonEl) {
+                buttonEl.disabled = true;
+                buttonEl.innerHTML = '<i class="fas fa-spinner fa-spin" aria-hidden="true"></i><span>Preparing private link…</span>';
+            }
+            tg.HapticFeedback?.impactOccurred?.('medium');
+            try {
+                const response = await fetchWithTimeout(`/api/explicit/${encodeURIComponent(numericId)}/gen_link`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', ...telegramAuthHeaders() },
+                });
+                const data = await response.json();
+                if (!response.ok || !data.url) {
+                    throw new Error(data.message || 'Could not generate private link');
+                }
+                if (tg && typeof tg.openTelegramLink === 'function' && String(data.url).startsWith('https://t.me/')) {
+                    tg.openTelegramLink(data.url);
+                } else if (tg && typeof tg.openLink === 'function') {
+                    tg.openLink(data.url);
+                } else {
+                    window.location.href = data.url;
+                }
+                showToast('Opening bot PM…');
+            } catch (error) {
+                showToast(error.message || 'Could not open video in Bot PM');
+            } finally {
+                if (buttonEl) {
+                    buttonEl.disabled = false;
+                    buttonEl.innerHTML = originalHtml;
+                }
+            }
+        };
+
+        let unratedSearchTimer = null;
+        document.getElementById('unratedSearchInput')?.addEventListener('input', event => {
+            clearTimeout(unratedSearchTimer);
+            unratedSearchTimer = setTimeout(() => {
+                unratedState.query = event.target.value.trim();
+                loadUnratedCatalogue(true);
+            }, 300);
+        });
+
+        let explicitSearchTimer = null;
+        document.getElementById('explicitSearchInput')?.addEventListener('input', event => {
+            clearTimeout(explicitSearchTimer);
+            explicitSearchTimer = setTimeout(() => {
+                explicitState.query = event.target.value.trim();
+                loadExplicitVideos(true);
+            }, 300);
+        });
+
         // Start
+        syncAdultUiPreferences();
         syncTelegramBackButton();
         setupMotionEffects();
         startInitialHomeLoading();

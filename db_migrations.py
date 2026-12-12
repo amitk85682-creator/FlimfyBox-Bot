@@ -1061,6 +1061,123 @@ def _migration_26(conn):
             """)
 
 
+def _migration_27(conn):
+    """Separate Unrated (18+ OTT) titles via movies.content_tier and isolate Explicit videos in adult_videos."""
+    from services.rls_audit import build_rls_remediation_statements
+
+    with conn.cursor() as cur:
+        # 1. Explicit 3-tier tagging on movies (standard vs unrated 18+ OTT)
+        cur.execute("""
+            ALTER TABLE movies
+            ADD COLUMN IF NOT EXISTS content_tier TEXT NOT NULL DEFAULT 'standard'
+        """)
+        cur.execute("""
+            DO $$
+            BEGIN
+                IF NOT EXISTS (
+                    SELECT 1 FROM pg_constraint WHERE conname = 'movies_content_tier_check'
+                ) THEN
+                    ALTER TABLE movies
+                    ADD CONSTRAINT movies_content_tier_check
+                    CHECK (content_tier IN ('standard', 'unrated', 'explicit'));
+                END IF;
+            END
+            $$;
+        """)
+        cur.execute("""
+            UPDATE movies
+            SET content_tier = 'unrated'
+            WHERE content_tier = 'standard'
+              AND (
+                  LOWER(COALESCE(category, '')) IN ('adult', 'unrated', '18+', 'erotic', 'adult ott')
+                  OR LOWER(COALESCE(category, '')) LIKE '%adult%'
+                  OR LOWER(COALESCE(category, '')) LIKE '%unrated%'
+              )
+        """)
+        cur.execute("""
+            CREATE INDEX IF NOT EXISTS idx_movies_content_tier
+            ON movies (content_tier, id DESC)
+        """)
+
+        # 2. Dedicated isolated table for Explicit Adult Videos (never mixed into standard movies/search)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS adult_videos (
+                id SERIAL PRIMARY KEY,
+                title TEXT NOT NULL,
+                duration_seconds INTEGER NOT NULL DEFAULT 0,
+                file_size TEXT NOT NULL DEFAULT '',
+                quality TEXT NOT NULL DEFAULT '',
+                tags TEXT NOT NULL DEFAULT '',
+                category TEXT NOT NULL DEFAULT 'General',
+                language TEXT NOT NULL DEFAULT '',
+                thumbnail_file_id TEXT,
+                storage_url TEXT NOT NULL DEFAULT '',
+                file_id TEXT,
+                file_unique_id TEXT UNIQUE,
+                backup_map JSONB NOT NULL DEFAULT '{}'::jsonb,
+                views INTEGER NOT NULL DEFAULT 0,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        cur.execute("""
+            CREATE INDEX IF NOT EXISTS idx_adult_videos_created_at
+            ON adult_videos (created_at DESC, id DESC)
+        """)
+        cur.execute("""
+            CREATE INDEX IF NOT EXISTS idx_adult_videos_views
+            ON adult_videos (views DESC, id DESC)
+        """)
+        cur.execute("""
+            CREATE INDEX IF NOT EXISTS idx_adult_videos_title_trgm
+            ON adult_videos USING gin (title gin_trgm_ops)
+        """)
+        cur.execute("""
+            CREATE INDEX IF NOT EXISTS idx_adult_videos_tags_trgm
+            ON adult_videos USING gin (tags gin_trgm_ops)
+        """)
+
+        # 3. Allow one-time secure temp_links to deliver isolated adult_videos to Telegram PM
+        cur.execute("""
+            ALTER TABLE temp_links
+            ADD COLUMN IF NOT EXISTS adult_video_id INTEGER REFERENCES adult_videos(id) ON DELETE CASCADE
+        """)
+
+        # 4. Extend channel_ingest_queue.mode to support 'explicit' alongside 'normal' and 'adult'
+        cur.execute("SELECT to_regclass('public.channel_ingest_queue')")
+        queue_row = cur.fetchone()
+        if queue_row and queue_row[0] is not None:
+            cur.execute("""
+                ALTER TABLE channel_ingest_queue
+                DROP CONSTRAINT IF EXISTS channel_ingest_queue_mode_check
+            """)
+            cur.execute("""
+                ALTER TABLE channel_ingest_queue
+                ADD CONSTRAINT channel_ingest_queue_mode_check
+                CHECK (mode IN ('normal', 'adult', 'explicit'))
+            """)
+
+        for statement in build_rls_remediation_statements(("adult_videos",)):
+            cur.execute(statement)
+
+
+def _migration_28(conn):
+    """Add rich metadata columns (poster_url, backdrop_url, description, performers, studio, year) to adult_videos."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT to_regclass('public.adult_videos')")
+        row = cur.fetchone()
+        if row and row[0] is not None:
+            cur.execute("""
+                ALTER TABLE adult_videos
+                    ADD COLUMN IF NOT EXISTS poster_url TEXT NOT NULL DEFAULT '',
+                    ADD COLUMN IF NOT EXISTS backdrop_url TEXT NOT NULL DEFAULT '',
+                    ADD COLUMN IF NOT EXISTS description TEXT NOT NULL DEFAULT '',
+                    ADD COLUMN IF NOT EXISTS performers TEXT NOT NULL DEFAULT '',
+                    ADD COLUMN IF NOT EXISTS studio TEXT NOT NULL DEFAULT '',
+                    ADD COLUMN IF NOT EXISTS year INTEGER
+            """)
+
+
 MIGRATIONS: Tuple[Migration, ...] = (
     (1, _migration_1),
     (2, _migration_2),
@@ -1088,6 +1205,8 @@ MIGRATIONS: Tuple[Migration, ...] = (
     (24, _migration_24),
     (25, _migration_25),
     (26, _migration_26),
+    (27, _migration_27),
+    (28, _migration_28),
 )
 
 

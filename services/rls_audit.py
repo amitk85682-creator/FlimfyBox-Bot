@@ -17,6 +17,7 @@ PUBLIC_CATALOG_TABLES: Tuple[str, ...] = (
     "movies",
     "movie_files",
     "movie_aliases",
+    "adult_videos",
     "seasons",
     "episodes",
     "series_seasons",
