@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+import gc
 import traceback
 import time
 import os
@@ -92,9 +93,12 @@ from services.bot_reliability import (
     resolve_file_display_language,
 )
 
-search_cache = FastCache(ttl_seconds=30, max_entries=1024)  # 30 Seconds cache for SQL/Fuzzy searches
-api_movies_cache = FastCache(ttl_seconds=30, max_entries=512) # 30 Seconds cache for Web App Home
-poster_cache = FastCache(ttl_seconds=3600, max_entries=160)
+search_cache = FastCache(ttl_seconds=30, max_entries=512)  # 30 Seconds cache for SQL/Fuzzy searches
+api_movies_cache = FastCache(ttl_seconds=30, max_entries=256) # 30 Seconds cache for Web App Home
+poster_cache = FastCache(
+    ttl_seconds=900,
+    max_entries=max(4, min(int(os.environ.get('POSTER_CACHE_MAX_ENTRIES', '24') or 24), 160)),
+)
 
 # Toggle lightweight search-stage timing instrumentation with env var SEARCH_TIMING=1
 SEARCH_TIMING_ENABLED = os.environ.get('SEARCH_TIMING', '0') == '1'
@@ -681,15 +685,15 @@ def _env_int_clamped(name: str, default: int, minimum: int, maximum: int) -> int
         value = default
     return max(minimum, min(value, maximum))
 
-DB_POOL_MAX_CONNECTIONS = _env_int_clamped('DB_POOL_MAX_CONNECTIONS', 16, 8, 32)
+DB_POOL_MAX_CONNECTIONS = _env_int_clamped('DB_POOL_MAX_CONNECTIONS', 10, 6, 32)
 DB_POOL_MIN_CONNECTIONS = _env_int_clamped(
-    'DB_POOL_MIN_CONNECTIONS', 4, 1, min(8, DB_POOL_MAX_CONNECTIONS)
+    'DB_POOL_MIN_CONNECTIONS', 2, 1, min(6, DB_POOL_MAX_CONNECTIONS)
 )
 DB_POOL_WEB_RESERVED_CONNECTIONS = _env_int_clamped(
-    'DB_POOL_WEB_RESERVED_CONNECTIONS', 3, 1, max(1, DB_POOL_MAX_CONNECTIONS - 4)
+    'DB_POOL_WEB_RESERVED_CONNECTIONS', 2, 1, max(1, DB_POOL_MAX_CONNECTIONS - 3)
 )
 DB_POOL_BG_MAX_CONNECTIONS = _env_int_clamped(
-    'DB_POOL_BG_MAX_CONNECTIONS', 2, 1, max(1, DB_POOL_MAX_CONNECTIONS - DB_POOL_WEB_RESERVED_CONNECTIONS - 3)
+    'DB_POOL_BG_MAX_CONNECTIONS', 2, 1, max(1, DB_POOL_MAX_CONNECTIONS - DB_POOL_WEB_RESERVED_CONNECTIONS - 2)
 )
 DB_POOL_ACQUIRE_TIMEOUT_SECONDS = 4.0
 DB_POOL_BG_ACQUIRE_TIMEOUT_SECONDS = 1.5
@@ -1456,9 +1460,10 @@ class BatchAwareUpdateProcessor(BaseUpdateProcessor):
 
     def __init__(self, max_concurrent_updates):
         super().__init__(max_concurrent_updates)
-        # Uploads can spend minutes resolving metadata. They must not consume
-        # the same admission slots as searches and button presses.
-        self._upload_semaphore = asyncio.Semaphore(min(8, max_concurrent_updates))
+        # Uploads can spend minutes resolving metadata. Cap concurrent upload
+        # workers tightly on 512 MiB instances so metadata/HTTP bursts never OOM.
+        upload_cap = _env_int_clamped('MAX_CONCURRENT_UPLOADS', 2, 1, 8)
+        self._upload_semaphore = asyncio.Semaphore(min(upload_cap, max_concurrent_updates))
 
     async def do_process_update(self, update, coroutine):
         await coroutine
@@ -1549,7 +1554,8 @@ import functools
 # Keep interactive database lookups out of the metadata/download executor.
 # Threads are created lazily; only short, bounded DB functions use this pool.
 _interactive_executor = concurrent.futures.ThreadPoolExecutor(
-    max_workers=8, thread_name_prefix='bot-search'
+    max_workers=_env_int_clamped('INTERACTIVE_EXECUTOR_WORKERS', 4, 2, 12),
+    thread_name_prefix='bot-search',
 )
 
 
@@ -1866,19 +1872,80 @@ async def upload_image_to_telegraph(bot, file_id):
         logger.error(f"❌ Telegraph upload failed: {e}")
         return None
 
-# 👇 NAYA HELPER FUNCTION: Yeh aapki saari keys .env se nikal lega
+_GEMINI_CONFIG_LOCK = threading.Lock()
+_GEMINI_KEY_COOLDOWN_UNTIL = {}
+_GEMINI_QUOTA_COOLDOWN_SECONDS = _env_int_clamped("GEMINI_QUOTA_COOLDOWN_SECONDS", 600, 30, 7200)
+
+
+def _is_gemini_quota_error(exc_or_msg) -> bool:
+    msg = str(exc_or_msg or "").lower()
+    return any(
+        tok in msg
+        for tok in ("429", "quota", "exhausted", "resource_exhausted", "rate limit", "too many requests")
+    )
+
+
+def mark_gemini_key_quota_exhausted(api_key: str, cooldown_seconds: Optional[int] = None):
+    if not api_key:
+        return
+    ttl = max(30, int(cooldown_seconds or _GEMINI_QUOTA_COOLDOWN_SECONDS))
+    until = time.monotonic() + ttl
+    with _GEMINI_CONFIG_LOCK:
+        _GEMINI_KEY_COOLDOWN_UNTIL[api_key] = until
+
+
 def get_gemini_keys():
     keys = []
     # Purani standard key check karein
     std_key = os.environ.get("GEMINI_API_KEY")
-    if std_key: keys.append(std_key)
-    
+    if std_key:
+        keys.append(std_key)
+
     # Nayi numbered keys check karein (1 se 5 tak)
     for i in range(1, 6):
         k = os.environ.get(f"GEMINI_API_KEY_{i}")
         if k and k not in keys:
             keys.append(k)
     return keys
+
+
+def get_available_gemini_keys():
+    """Return configured Gemini keys that are not currently in quota cooldown."""
+    now = time.monotonic()
+    available = []
+    with _GEMINI_CONFIG_LOCK:
+        for key in get_gemini_keys():
+            until = _GEMINI_KEY_COOLDOWN_UNTIL.get(key, 0.0)
+            if until <= now:
+                _GEMINI_KEY_COOLDOWN_UNTIL.pop(key, None)
+                available.append(key)
+    return available
+
+
+def _generate_gemini_content_rest(
+    api_key: str,
+    contents,
+    *,
+    model_name: str = "gemini-flash-latest",
+    safety_settings=None,
+    request_options=None,
+):
+    """
+    Use lightweight REST transport instead of gRPC to avoid native C++ gRPC
+    channel memory leaks on 512 MiB Render instances.
+    """
+    with _GEMINI_CONFIG_LOCK:
+        try:
+            genai.configure(api_key=api_key, transport="rest")
+        except TypeError:
+            genai.configure(api_key=api_key)
+        model = genai.GenerativeModel(model_name)
+    kwargs = {}
+    if safety_settings is not None:
+        kwargs["safety_settings"] = safety_settings
+    if request_options is not None:
+        kwargs["request_options"] = request_options
+    return model.generate_content(contents, **kwargs)
 
 
 # 👇 UPDATED FUNCTION 1: Name Extraction (With Multi-Key Rotation)
@@ -1905,7 +1972,7 @@ async def get_movie_name_from_caption(caption_text, image_bytes=None):
     
     logger.info(f"📝 Processing caption ({len(cleaned_lines)} lines): {first_line[:100]}...")
 
-    gemini_keys = get_gemini_keys()
+    gemini_keys = get_available_gemini_keys()
 
     if gemini_keys:
         # 🔧 FIX: Enhanced prompt — explicitly tells AI to ignore promo/group text
@@ -1939,13 +2006,19 @@ JSON:"""
         if image_bytes:
             contents.append({"mime_type": "image/jpeg", "data": image_bytes})
 
-        # 🚀 KEY ROTATION LOOP
+        # 🚀 KEY ROTATION LOOP (REST transport + per-key quota cooldown)
         for key in gemini_keys:
             try:
-                genai.configure(api_key=key)
-                model = genai.GenerativeModel('gemini-flash-latest')
-                response = await run_async(model.generate_content, contents)
-                
+                response = await asyncio.wait_for(
+                    run_async(
+                        _generate_gemini_content_rest,
+                        key,
+                        contents,
+                        request_options={"timeout": 10, "retry": None},
+                    ),
+                    timeout=11,
+                )
+
                 if response and response.text:
                     text = response.text.strip()
                     text = re.sub(r'```json|```', '', text)
@@ -1956,16 +2029,14 @@ JSON:"""
                             logger.info(f"✅ Gemini Success (Key used: {key[:5]}...): {data['title']}")
                             return data
                 break # Agar response mila par JSON galat hai, toh aage wali key waste mat karo
-                
+
             except Exception as e:
-                error_msg = str(e).lower()
-                logger.error(f"🛑 Asli Gemini Error Key {key[:5]} par: {str(e)}")
-                
-                if "429" in error_msg or "quota" in error_msg or "exhausted" in error_msg:
-                    logger.warning(f"⚠️ Key {key[:5]}... limit reached. Shifting to next key...")
+                if _is_gemini_quota_error(e):
+                    mark_gemini_key_quota_exhausted(key)
+                    logger.warning(f"⚠️ Key {key[:5]}... limit reached (cooldown {_GEMINI_QUOTA_COOLDOWN_SECONDS}s). Shifting to next key...")
                     continue
                 else:
-                    logger.error(f"❌ Gemini Error on key {key[:5]}...: {e}")
+                    logger.error(f"❌ Gemini Error on key {key[:5]}...: {type(e).__name__}")
                     break
 
     # FALLBACK: Improved version
@@ -1992,9 +2063,9 @@ def generate_aliases_gemini(movie_title, year="", category=""):
     if not movie_title or movie_title == "UNKNOWN":
         return []
     
-    gemini_keys = get_gemini_keys()
+    gemini_keys = get_available_gemini_keys()
     if not gemini_keys:
-        logger.error("❌ No GEMINI_API_KEY found!")
+        logger.info("⚠️ Skipping Gemini aliases (keys absent or in quota cooldown); using basic aliases.")
         return generate_basic_aliases(movie_title, year)
 
     prompt = f"""Generate 50 search aliases for the movie/show: "{movie_title}"
@@ -2020,50 +2091,50 @@ Example format: alias1, alias2, alias3, alias4"""
         genai.types.HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT: genai.types.HarmBlockThreshold.BLOCK_NONE,
     }
 
-    # 🚀 KEY ROTATION LOOP
+    # 🚀 KEY ROTATION LOOP (REST transport + per-key quota cooldown)
     for key in gemini_keys:
         try:
-            genai.configure(api_key=key)
-            model = genai.GenerativeModel('gemini-flash-latest')
-            response = model.generate_content(prompt, safety_settings=safety_settings)
-            
+            response = _generate_gemini_content_rest(
+                key,
+                prompt,
+                safety_settings=safety_settings,
+                request_options={"timeout": 10, "retry": None},
+            )
+
             if not response or not response.parts:
                 logger.warning("Gemini response was empty or blocked. Trying basic.")
                 return generate_basic_aliases(movie_title, year)
-            
+
             ai_text = response.text.strip()
             aliases = []
-            
+
             # 👇 FIX 1: Ab bot comma (,) aur New Line (\n) dono ko split kar lega
             raw_items = re.split(r',|\n', ai_text)
-            
+
             for item in raw_items:
                 alias = item.strip().lower()
                 # Numbers, bullets (*, -) sab hata dega
                 alias = re.sub(r'^[\d\.\-\*\)]+\s*', '', alias).strip('"\'').strip()
                 if alias and len(alias) >= 2 and len(alias) <= 100:
                     aliases.append(alias)
-            
+
             aliases = list(dict.fromkeys(aliases))[:50]
-            
+
             # 👇 FIX 2: Agar AI ne ajeeb format diya aur 0 alias bache, toh Basic aliases (Fallback) use kar lo
             if not aliases:
                 logger.warning("AI returned bad format. Using fallback aliases.")
                 return generate_basic_aliases(movie_title, year)
-                
+
             logger.info(f"✅ Generated {len(aliases)} aliases (Key used: {key[:5]}...)")
             return aliases
 
         except Exception as e:
-            error_msg = str(e).lower()
-            # 👇 Yahan ek print statement add karo taaki actual error log me dikhe
-            logger.error(f"🛑 Asli Gemini Error Key {key[:5]} par: {str(e)}")
-            
-            if "429" in error_msg or "quota" in error_msg or "exhausted" in error_msg:
-                logger.warning(f"⚠️ Key {key[:5]}... limit reached. Shifting to next key...")
+            if _is_gemini_quota_error(e):
+                mark_gemini_key_quota_exhausted(key)
+                logger.warning(f"⚠️ Alias Gemini key {key[:5]}... limit reached (cooldown {_GEMINI_QUOTA_COOLDOWN_SECONDS}s). Shifting to next key...")
                 continue
             else:
-                logger.warning(f"❌ Alias Gemini error on key {key[:5]}...: {e}")
+                logger.warning(f"❌ Alias Gemini error on key {key[:5]}...: {type(e).__name__}")
                 break
 
     return generate_basic_aliases(movie_title, year)
@@ -2387,8 +2458,10 @@ async def reconcile_evidence_with_gemini(
     fn_log = filename_evidence.get('title', 'UNKNOWN')
     logger.info("Evidence: forward_title='%s', caption_title='%s', filename_title='%s'", fwd_log, cap_log, fn_log)
 
-    gemini_keys = get_gemini_keys()
-    if not gemini_keys:
+    gemini_keys = get_available_gemini_keys()
+    if not gemini_keys and not any(
+        os.environ.get(k) for k in ("GROQ_API_KEY", "GROQ_API_KEY_1", "GROQ_API_KEY_2")
+    ):
         return fallback
 
     evidence_bundle = {
@@ -2446,11 +2519,10 @@ Required JSON example:
     for attempt, key in enumerate(gemini_keys[:3]):
         started_at = time.monotonic()
         try:
-            genai.configure(api_key=key)
-            model = genai.GenerativeModel('gemini-flash-latest')
             response = await asyncio.wait_for(
                 run_async(
-                    model.generate_content,
+                    _generate_gemini_content_rest,
+                    key,
                     prompt,
                     request_options={
                         "timeout": per_attempt_timeout,
@@ -2491,11 +2563,12 @@ Required JSON example:
             return final_data
         except Exception as exc:
             last_error_class = type(exc).__name__
-            error_msg = str(exc).lower()
-            if "429" in error_msg or "quota" in error_msg or "exhausted" in error_msg:
+            if _is_gemini_quota_error(exc):
+                mark_gemini_key_quota_exhausted(key)
                 logger.warning(
-                    "Evidence Gemini attempt %s quota exhausted; trying next configured key",
+                    "Evidence Gemini attempt %s quota exhausted (cooldown %ss); skipping exhausted key",
                     attempt + 1,
+                    _GEMINI_QUOTA_COOLDOWN_SECONDS,
                 )
             else:
                 logger.warning(
@@ -6246,11 +6319,14 @@ def _finish_movie_metadata_refresh(movie_id, outcome):
         close_db_connection(conn)
 
 
+_ACTIVE_INGEST_GROUPS = 0
+
+
 async def _refresh_movie_metadata_worker():
-    """Resumable, low-concurrency pass over the catalogue; keeps interactive bot fast."""
-    worker_concurrency = _env_int_clamped('METADATA_REFRESH_CONCURRENCY', 1, 1, 3)
-    batch_size = _env_int_clamped('METADATA_REFRESH_BATCH_SIZE', 4, 1, 8)
-    batch_pause_seconds = _env_int_clamped('METADATA_REFRESH_PAUSE_SECONDS', 5, 1, 60)
+    """Resumable, low-concurrency pass over the catalogue; keeps interactive bot fast and 512 MiB safe."""
+    worker_concurrency = _env_int_clamped('METADATA_REFRESH_CONCURRENCY', 1, 1, 2)
+    batch_size = _env_int_clamped('METADATA_REFRESH_BATCH_SIZE', 2, 1, 6)
+    batch_pause_seconds = _env_int_clamped('METADATA_REFRESH_PAUSE_SECONDS', 8, 1, 60)
     logger.info(
         'Movie metadata refresh worker started (concurrency=%s batch=%s pause=%ss).',
         worker_concurrency, batch_size, batch_pause_seconds,
@@ -6271,9 +6347,14 @@ async def _refresh_movie_metadata_worker():
 
     while not _shutdown_requested.is_set():
         try:
+            # Yield memory and TMDb/OMDb capacity whenever ChannelIngest is actively processing a group.
+            if _ACTIVE_INGEST_GROUPS > 0:
+                await asyncio.sleep(5)
+                continue
             rows = await run_async(_claim_movie_metadata_refresh_batch, batch_size)
             if rows:
                 await asyncio.gather(*(refresh_one(movie_id, title) for movie_id, title in rows))
+                gc.collect()
                 await asyncio.sleep(batch_pause_seconds)
             else:
                 await asyncio.sleep(45)
@@ -13643,9 +13724,22 @@ def _set_batch_db_limits(conn):
         cur.close()
 
 
+_OPTIONAL_METADATA_SEMAPHORE = None
+
+
+def _get_optional_metadata_semaphore():
+    global _OPTIONAL_METADATA_SEMAPHORE
+    if _OPTIONAL_METADATA_SEMAPHORE is None:
+        _OPTIONAL_METADATA_SEMAPHORE = asyncio.Semaphore(
+            _env_int_clamped("METADATA_LOOKUP_CONCURRENCY", 2, 1, 4)
+        )
+    return _OPTIONAL_METADATA_SEMAPHORE
+
+
 async def _optional_movie_lookup(function, *args, default=None):
     try:
-        return await asyncio.wait_for(run_async(function, *args), timeout=12)
+        async with _get_optional_metadata_semaphore():
+            return await asyncio.wait_for(run_async(function, *args), timeout=12)
     except Exception as exc:
         logger.warning("Optional movie lookup %s skipped (%s)", function.__name__, type(exc).__name__)
         return default
@@ -18966,12 +19060,20 @@ async def fetch_adult_metadata_combo(
         }
 
         ai_success = False
-        for key_idx, api_key in enumerate(api_keys[:3]):
+        available_batch18_keys = [
+            k for k in api_keys
+            if k in set(get_available_gemini_keys())
+        ]
+        for key_idx, api_key in enumerate(available_batch18_keys[:3]):
             try:
-                genai.configure(api_key=api_key)
-                model = genai.GenerativeModel("gemini-flash-latest")
                 gemini_resp = await asyncio.wait_for(
-                    run_async(model.generate_content, prompt, safety_settings=safety, request_options={"timeout": 8, "retry": None}),
+                    run_async(
+                        _generate_gemini_content_rest,
+                        api_key,
+                        prompt,
+                        safety_settings=safety,
+                        request_options={"timeout": 8, "retry": None},
+                    ),
                     timeout=9,
                 )
                 raw = re.sub(r"```json\s*|```\s*", "", (gemini_resp.text or "").strip()).strip()
@@ -18982,6 +19084,8 @@ async def fetch_adult_metadata_combo(
                     ai_success = True
                     break
             except Exception as e:
+                if _is_gemini_quota_error(e):
+                    mark_gemini_key_quota_exhausted(api_key)
                 logger.warning(f"⚠️ Batch18 Gemini key #{key_idx + 1} skipped: {type(e).__name__}")
                 continue
 
@@ -22828,9 +22932,10 @@ def run_flask():
         try:
             try:
                 from waitress import serve
-                logger.info("🌐 Mini App HTTP server listening via Waitress on 0.0.0.0:%s", port)
+                web_threads = _env_int_clamped('WEB_SERVER_THREADS', 4, 2, 12)
+                logger.info("🌐 Mini App HTTP server listening via Waitress on 0.0.0.0:%s (threads=%s)", port, web_threads)
                 server_started = True
-                serve(flask_app, host='0.0.0.0', port=port, threads=8)
+                serve(flask_app, host='0.0.0.0', port=port, threads=web_threads)
             except ImportError:
                 # Keep the service reachable if a deployment omitted waitress.
                 logger.warning("⚠️ waitress unavailable; using Flask threaded fallback")
@@ -25564,6 +25669,12 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                         if (group_fast_exc is not None and is_provider_quota_or_outage_error(group_fast_exc))
                         else None
                     )
+                    # Guard against 20+ episode series fallback storms (e.g. when a whole series
+                    # is missing on TMDb/OMDb): if group lookup failed AND 3 consecutive individual
+                    # items also fail with 0 successes in this group, short-circuit the remaining
+                    # sibling episodes instead of hammering Gemini/TMDb/OMDb and spiking RAM.
+                    consecutive_zero_success_failures = 0
+                    repeated_group_fail_exc = None
                     for it in unresolved_items:
                         _assert_lease_alive()
                         if _shutdown_requested.is_set():
@@ -25593,7 +25704,15 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                         try:
                             if provider_outage_exc is not None:
                                 raise provider_outage_exc
+                            if (
+                                repeated_group_fail_exc is not None
+                                and not resolved_by_movie
+                                and consecutive_zero_success_failures >= 3
+                            ):
+                                raise repeated_group_fail_exc
                             item_movie_info = await _resolve_metadata_for_items([it])
+                            consecutive_zero_success_failures = 0
+                            repeated_group_fail_exc = None
                             mid = int(item_movie_info["movie_id"])
                             await _fenced_checkpoint(
                                 item_id,
@@ -25636,6 +25755,17 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                             _assert_lease_alive()
                             if provider_outage_exc is None and is_provider_quota_or_outage_error(meta_exc):
                                 provider_outage_exc = meta_exc
+                            if not resolved_by_movie:
+                                consecutive_zero_success_failures += 1
+                                if consecutive_zero_success_failures == 3 and repeated_group_fail_exc is None:
+                                    repeated_group_fail_exc = meta_exc
+                                    logger.warning(
+                                        "⚠️ ChannelIngest short-circuiting remaining sibling episodes in %s:%s "
+                                        "after 3 consecutive unresolved fallback lookups (%s) to protect memory.",
+                                        mode,
+                                        group_key,
+                                        type(meta_exc).__name__,
+                                    )
                             err_cls = type(meta_exc).__name__
                             err_msg = _sanitize_db_error(meta_exc) or str(meta_exc)[:240]
                             retry_after = getattr(meta_exc, "retry_after", None)
@@ -26366,6 +26496,20 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                 lease_token,
                 requeue_unfinished=True,
             )
+        import gc as _gc
+        _gc.collect()
+
+
+_CHANNEL_INGEST_PROCESS_SEMAPHORE = None
+
+
+def _get_channel_ingest_process_semaphore():
+    global _CHANNEL_INGEST_PROCESS_SEMAPHORE
+    if _CHANNEL_INGEST_PROCESS_SEMAPHORE is None:
+        _CHANNEL_INGEST_PROCESS_SEMAPHORE = asyncio.Semaphore(
+            _env_int_clamped("INGEST_PROCESS_CONCURRENCY", 1, 1, 4)
+        )
+    return _CHANNEL_INGEST_PROCESS_SEMAPHORE
 
 
 async def channel_ingest_worker(app):
@@ -26386,10 +26530,12 @@ async def channel_ingest_worker(app):
     debounce_seconds = _env_int_clamped("INGEST_DEBOUNCE_SECONDS", 90, 0, 3600)
     poll_interval = _env_int_clamped("INGEST_POLL_INTERVAL_SECONDS", 12, 3, 120)
     lease_seconds = _env_int_clamped("INGEST_LEASE_SECONDS", 180, 60, 900)
+    max_group_size = _env_int_clamped("INGEST_MAX_GROUP_SIZE", 6, 1, 25)
     repo = _get_ingest_repo(background=True)
+    process_sem = _get_channel_ingest_process_semaphore()
 
     logger.info(
-        "🛰️ ChannelIngest worker started worker_id=%s bot=@%s modes=%s normal_inbox=%s normal_archive_inbox=%s adult_inbox=%s debounce=%ss lease=%ss",
+        "🛰️ ChannelIngest worker started worker_id=%s bot=@%s modes=%s normal_inbox=%s normal_archive_inbox=%s adult_inbox=%s debounce=%ss lease=%ss max_group=%s",
         worker_id,
         bot_username,
         ",".join(modes),
@@ -26398,6 +26544,7 @@ async def channel_ingest_worker(app):
         sorted(_get_adult_inbox_channels()),
         debounce_seconds,
         lease_seconds,
+        max_group_size,
     )
 
     try:
@@ -26413,76 +26560,90 @@ async def channel_ingest_worker(app):
                 continue
 
             try:
-                await run_async(
-                    repo.upsert_worker_heartbeat,
-                    worker_id=worker_id,
-                    bot_username=bot_username,
-                    bot_id=bot_id,
-                    modes=modes,
-                    status="polling",
-                    current_group="",
-                )
-                reclaimed = await run_async(repo.reclaim_expired_leases)
-                if reclaimed:
-                    logger.warning("♻️ ChannelIngest reclaimed %s expired lease(s) from crashed worker(s)", reclaimed)
-
-                claimed = await run_async(
-                    repo.claim_next_ready_group,
-                    worker_id=worker_id,
-                    modes=modes,
-                    debounce_seconds=debounce_seconds,
-                    lease_seconds=lease_seconds,
-                )
-                if not claimed:
+                async with process_sem:
                     await run_async(
                         repo.upsert_worker_heartbeat,
                         worker_id=worker_id,
                         bot_username=bot_username,
                         bot_id=bot_id,
                         modes=modes,
-                        status="idle",
+                        status="polling",
                         current_group="",
                     )
-                    await asyncio.sleep(poll_interval + random.uniform(0.5, 2.5))
-                    continue
+                    reclaimed = await run_async(repo.reclaim_expired_leases)
+                    if reclaimed:
+                        logger.warning("♻️ ChannelIngest reclaimed %s expired lease(s) from crashed worker(s)", reclaimed)
 
-                group_label = f"{claimed['mode']}:{claimed['group_key']}"
-                logger.info(
-                    "⚙️ ChannelIngest claimed group=%s items=%s worker=%s",
-                    group_label,
-                    len(claimed.get("items") or []),
-                    worker_id,
-                )
-                await run_async(
-                    repo.upsert_worker_heartbeat,
-                    worker_id=worker_id,
-                    bot_username=bot_username,
-                    bot_id=bot_id,
-                    modes=modes,
-                    status="processing",
-                    current_group=group_label,
-                )
-                proc_delta, fail_delta = await _process_channel_ingest_group(
-                    app, repo, worker_id, claimed, lease_seconds=lease_seconds
-                )
-                logger.info(
-                    "✅ ChannelIngest finished group=%s processed=%s failed=%s worker=%s",
-                    group_label,
-                    proc_delta,
-                    fail_delta,
-                    worker_id,
-                )
-                await run_async(
-                    repo.upsert_worker_heartbeat,
-                    worker_id=worker_id,
-                    bot_username=bot_username,
-                    bot_id=bot_id,
-                    modes=modes,
-                    status="idle",
-                    current_group="",
-                    processed_delta=proc_delta,
-                    failed_delta=fail_delta,
-                )
+                    claimed = await run_async(
+                        repo.claim_next_ready_group,
+                        worker_id=worker_id,
+                        modes=modes,
+                        debounce_seconds=debounce_seconds,
+                        max_group_size=max_group_size,
+                        lease_seconds=lease_seconds,
+                    )
+                    if not claimed:
+                        await run_async(
+                            repo.upsert_worker_heartbeat,
+                            worker_id=worker_id,
+                            bot_username=bot_username,
+                            bot_id=bot_id,
+                            modes=modes,
+                            status="idle",
+                            current_group="",
+                        )
+                        claimed = None
+
+                    if claimed:
+                        group_label = f"{claimed['mode']}:{claimed['group_key']}"
+                        logger.info(
+                            "⚙️ ChannelIngest claimed group=%s items=%s worker=%s",
+                            group_label,
+                            len(claimed.get("items") or []),
+                            worker_id,
+                        )
+                        await run_async(
+                            repo.upsert_worker_heartbeat,
+                            worker_id=worker_id,
+                            bot_username=bot_username,
+                            bot_id=bot_id,
+                            modes=modes,
+                            status="processing",
+                            current_group=group_label,
+                        )
+                        global _ACTIVE_INGEST_GROUPS
+                        _ACTIVE_INGEST_GROUPS += 1
+                        try:
+                            proc_delta, fail_delta = await _process_channel_ingest_group(
+                                app, repo, worker_id, claimed, lease_seconds=lease_seconds
+                            )
+                        finally:
+                            _ACTIVE_INGEST_GROUPS = max(0, _ACTIVE_INGEST_GROUPS - 1)
+                            gc.collect()
+                        logger.info(
+                            "✅ ChannelIngest finished group=%s processed=%s failed=%s worker=%s",
+                            group_label,
+                            proc_delta,
+                            fail_delta,
+                            worker_id,
+                        )
+                        await run_async(
+                            repo.upsert_worker_heartbeat,
+                            worker_id=worker_id,
+                            bot_username=bot_username,
+                            bot_id=bot_id,
+                            modes=modes,
+                            status="idle",
+                            current_group="",
+                            processed_delta=proc_delta,
+                            failed_delta=fail_delta,
+                        )
+
+                if not claimed:
+                    await asyncio.sleep(poll_interval + random.uniform(0.5, 2.5))
+                else:
+                    # Brief breathing pause between batches to keep 512 MiB RSS flat
+                    await asyncio.sleep(1.5)
             except asyncio.CancelledError:
                 raise
             except Exception as loop_exc:
@@ -27207,6 +27368,14 @@ async def _initialize_bot_with_retries(application, bot_number):
 async def main():
     """Main function to run MULTIPLE bots concurrently"""
     logger.info("🚀 Starting Multi-Bot System...")
+    # Bound the default asyncio executor so bursty run_async() metadata/HTTP calls
+    # cannot spawn dozens of OS threads and trigger OOM on 512 MiB Render instances.
+    async_exec_workers = _env_int_clamped("ASYNC_EXECUTOR_WORKERS", 6, 3, 16)
+    _default_bg_executor = concurrent.futures.ThreadPoolExecutor(
+        max_workers=async_exec_workers,
+        thread_name_prefix="bot-bg",
+    )
+    asyncio.get_running_loop().set_default_executor(_default_bg_executor)
     stop_signal = asyncio.Event()
 
     def request_shutdown(signum, _frame):
@@ -27263,6 +27432,7 @@ async def main():
     apps = []
     logger.info(f"🤖 Found {len(tokens)} tokens. Initializing bots...")
 
+    max_concurrent_updates = _env_int_clamped("MAX_CONCURRENT_UPDATES", 16, 4, 32)
     worker_tasks = []
     for i, token in enumerate(tokens):
         if _shutdown_requested.is_set():
@@ -27276,7 +27446,7 @@ async def main():
                 .token(token)
                 # A slow file/metadata operation must not hold every other
                 # user's update in the polling queue.
-                .concurrent_updates(BatchAwareUpdateProcessor(32))
+                .concurrent_updates(BatchAwareUpdateProcessor(max_concurrent_updates))
                 .read_timeout(30)
                 .write_timeout(30)
                 .build()
