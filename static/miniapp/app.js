@@ -246,7 +246,7 @@ const tg = window.Telegram?.WebApp || {
         }
 
         async function fetchHomeSection(url, cacheKey, storageKey) {
-            const response = await fetchWithTimeout(url);
+            const response = await fetchWithTimeout(url, {}, 18000);
             const data = await response.json();
             if (!response.ok || data.status === 'error') {
                 throw new Error(data.message || 'Could not load home section');
@@ -1885,7 +1885,9 @@ const tg = window.Telegram?.WebApp || {
             if (heroPosterMeta) {
                 heroPosterMeta.textContent = [movie.rating && movie.rating !== 'N/A' ? `★ ${movie.rating}` : '', movie.year || ''].filter(Boolean).join(' · ') || 'Featured';
             }
-            window.dispatchEvent(new CustomEvent('flimfy:hero-change', { detail: { movie, index: heroIndex, total: heroItems.length } }));
+            const heroPayload = { movie, index: heroIndex, total: heroItems.length, items: heroItems };
+            window.__flimfyHeroState = heroPayload;
+            window.dispatchEvent(new CustomEvent('flimfy:hero-change', { detail: heroPayload }));
         }
 
         function stepHero(direction, manual = true) {
@@ -2343,23 +2345,23 @@ const tg = window.Telegram?.WebApp || {
             const unratedRow = document.getElementById('rowUnrated');
             const unratedScroll = document.getElementById('unratedScroll');
             if (unratedRow && unratedScroll) {
-                fetchWithTimeout('/api/unrated?page=1&limit=14')
-                    .then(response => response.json())
-                    .then(data => {
-                        if (data.status !== 'success') return;
-                        const items = Array.isArray(data.items) ? data.items : [];
-                        items.forEach(movie => {
-                            if (!allMovies.some(existing => String(existing.id) === String(movie.id))) {
-                                allMovies.push(movie);
-                            }
-                        });
-                        const visible = items.filter(matchesCatalogueAvailability).slice(0, 12);
-                        unratedScroll.innerHTML = visible.length
-                            ? renderCards(visible, 'card', false)
-                            : '';
-                        unratedRow.style.display = visible.length ? '' : 'none';
-                    })
-                    .catch(error => console.error('Unrated home row load failed:', error));
+                const applyUnratedHomeData = (data) => {
+                    if (!data || data.status !== 'success') return;
+                    const items = Array.isArray(data.items) ? data.items : [];
+                    items.forEach(movie => {
+                        if (!allMovies.some(existing => String(existing.id) === String(movie.id))) {
+                            allMovies.push(movie);
+                        }
+                    });
+                    const visible = items.filter(matchesCatalogueAvailability).slice(0, 12);
+                    unratedScroll.innerHTML = visible.length
+                        ? renderCards(visible, 'card', false)
+                        : '';
+                    unratedRow.style.display = visible.length ? '' : 'none';
+                };
+                loadHomeSection('/api/unrated?page=1&limit=14&include_platforms=0', 'unrated-home-row', applyUnratedHomeData)
+                    .then(applyUnratedHomeData)
+                    .catch(error => console.warn('Unrated home row load deferred:', error));
             }
 
             const requestId = ++newReleaseRequestId;

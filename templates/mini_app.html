@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    {% set miniapp_asset_version = '20261212-three-tier-catalog-v6' %}
+    {% set miniapp_asset_version = '20261214-hero-3d-theme-v8' %}
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta name="theme-color" content="#06070b">
@@ -12,7 +12,15 @@
     <meta property="og:description" content="Discover movies, TV series, anime, curated daily picks, mood-based recommendations, community reviews, and watchlists in FlimfyBox.">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&family=Outfit:wght@500;600;700;800&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Cinzel:wght@600;700;800&family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&family=Orbitron:wght@600;700;800&family=Outfit:wght@500;600;700;800&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+    <script type="importmap">
+    {
+        "imports": {
+            "three": "{{ url_for('static', filename='vendor/three/three.module.js') }}",
+            "three/addons/": "/static/vendor/three/addons/"
+        }
+    }
+    </script>
     <script src="{{ url_for('static', filename='miniapp/ui-core.js') }}?v=availability-4"></script>
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
     <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
@@ -59,6 +67,8 @@
         </div>
     </div>
 
+    <div class="hero-3d-mount" id="hero3dMount" aria-hidden="true"></div>
+
     <div id="mainContent">
         <section class="hero-slider" id="heroSlider" aria-label="Featured title">
             <canvas class="hero-atmosphere" id="heroAtmosphere" aria-hidden="true"></canvas>
@@ -90,10 +100,6 @@
                 <button type="button" id="heroPrevious" aria-label="Previous featured title" onclick="stepHero(-1)"><i class="fas fa-chevron-left"></i></button>
                 <span id="heroPosition" aria-live="polite">1 / 1</span>
                 <button type="button" id="heroNext" aria-label="Next featured title" onclick="stepHero(1)"><i class="fas fa-chevron-right"></i></button>
-            </div>
-            <div class="hero-scroll-cue" aria-hidden="true">
-                <span>Scroll</span>
-                <span class="hero-scroll-line"></span>
             </div>
         </section>
 
@@ -693,5 +699,6 @@
     <script src="{{ url_for('static', filename='miniapp/cinematic-helpers.js') }}?v={{ miniapp_asset_version }}"></script>
     <script src="{{ url_for('static', filename='miniapp/app.js') }}?v={{ miniapp_asset_version }}"></script>
     <script src="{{ url_for('static', filename='miniapp/cinematic-motion.js') }}?v={{ miniapp_asset_version }}"></script>
+    <script type="module" src="{{ url_for('static', filename='miniapp/hero3d-stage.js') }}?v={{ miniapp_asset_version }}"></script>
 </body>
 </html>

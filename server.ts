@@ -2283,9 +2283,19 @@ app.get('/api/unrated', async (req: Request, res: Response, next: NextFunction) 
     const browseType: 'all' | 'movies' | 'tv' =
       rawType === 'movies' || rawType === 'tv' ? rawType : 'all';
     const search = String(req.query.q || '').trim().slice(0, 120);
+    const includePlatforms = String(req.query.include_platforms || '1').trim() !== '0';
+
+    const pageCacheKey = `unrated-page:v1:${page}:${limit}:${platform.toLowerCase()}:${browseType}:${search.toLowerCase()}:${includePlatforms ? 1 : 0}`;
+    const cachedPage = getCached<Record<string, unknown>>(pageCacheKey);
+    if (cachedPage) {
+      res.json(cachedPage);
+      return;
+    }
 
     const platformCacheKey = `unrated-platforms:v1:${browseType}`;
-    let platformSummary = getCached<{ platforms: string[]; counts: Record<string, number> }>(platformCacheKey);
+    let platformSummary = includePlatforms
+      ? getCached<{ platforms: string[]; counts: Record<string, number> }>(platformCacheKey)
+      : null;
     const [dbPage, freshPlatforms] = await Promise.all([
       fetchUnratedPageFromDb({
         page,
@@ -2294,7 +2304,7 @@ app.get('/api/unrated', async (req: Request, res: Response, next: NextFunction) 
         type: browseType,
         search,
       }),
-      platformSummary ? Promise.resolve(null) : fetchUnratedPlatformsFromDb(browseType),
+      includePlatforms && !platformSummary ? fetchUnratedPlatformsFromDb(browseType) : Promise.resolve(null),
     ]);
     if (freshPlatforms) {
       platformSummary = freshPlatforms;
@@ -2304,31 +2314,31 @@ app.get('/api/unrated', async (req: Request, res: Response, next: NextFunction) 
     const activePlatforms = platformSummary ? platformSummary.platforms : UNRATED_PLATFORMS;
     const platformCounts = platformSummary ? platformSummary.counts : {};
 
-    if (dbPage) {
-      res.json({
-        status: 'success',
-        items: dbPage.items.map((item) => ({
-          ...serializeMovieCard(item),
-          extra_info: item.extra_info,
-          ott_platform: item.ott_platform || '',
-          content_tier: 'unrated',
-        })),
-        has_more: dbPage.hasMore,
-        page,
-        platforms: activePlatforms,
-        platform_counts: platformCounts,
-      });
-      return;
-    }
+    const payload = dbPage
+      ? {
+          status: 'success',
+          items: dbPage.items.map((item) => ({
+            ...serializeMovieCard(item),
+            extra_info: item.extra_info,
+            ott_platform: item.ott_platform || '',
+            content_tier: 'unrated',
+          })),
+          has_more: dbPage.hasMore,
+          page,
+          platforms: activePlatforms,
+          platform_counts: platformCounts,
+        }
+      : {
+          status: 'success',
+          items: [],
+          has_more: false,
+          page,
+          platforms: activePlatforms,
+          platform_counts: platformCounts,
+        };
 
-    res.json({
-      status: 'success',
-      items: [],
-      has_more: false,
-      page,
-      platforms: activePlatforms,
-      platform_counts: platformCounts,
-    });
+    setCached(pageCacheKey, payload, 60_000);
+    res.json(payload);
   } catch (err) {
     next(err);
   }
@@ -2413,6 +2423,65 @@ app.post('/api/explicit/:videoId/gen_link', chatAndLinkRateLimiter, async (req: 
     });
   } catch (err) {
     next(err);
+  }
+});
+
+// Safe image proxy strictly allowlisted to TMDb poster/backdrop CDN paths for WebGL textures
+const TMDB_IMAGE_PATH_RE = /^\/t\/p\/(w185|w342|w500|w780|w1280)\/[A-Za-z0-9_-]+\.(jpg|jpeg|png|webp)$/;
+app.get('/api/poster-proxy', async (req: Request, res: Response) => {
+  try {
+    const rawUrl = String(req.query.url || '').trim();
+    if (!rawUrl) {
+      res.status(400).json({ status: 'error', message: 'Missing url parameter.' });
+      return;
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      res.status(400).json({ status: 'error', message: 'Invalid URL.' });
+      return;
+    }
+    if (parsed.protocol !== 'https:' || parsed.hostname !== 'image.tmdb.org' || !TMDB_IMAGE_PATH_RE.test(parsed.pathname)) {
+      res.status(403).json({ status: 'error', message: 'Image host or path not allowed.' });
+      return;
+    }
+
+    const upstreamUrl = `https://image.tmdb.org${parsed.pathname}`;
+    const cached = getCached<{ contentType: string; buf: Buffer }>(`poster:${upstreamUrl}`);
+    if (cached) {
+      res.setHeader('Content-Type', cached.contentType);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.send(cached.buf);
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const upstream = await fetch(upstreamUrl, { signal: controller.signal });
+      if (!upstream.ok) {
+        res.status(502).end();
+        return;
+      }
+      const contentType = upstream.headers.get('content-type') || 'image/jpeg';
+      if (!contentType.startsWith('image/')) {
+        res.status(415).end();
+        return;
+      }
+      const arrBuf = await upstream.arrayBuffer();
+      const buf = Buffer.from(arrBuf);
+      if (buf.length > 0 && buf.length < 4 * 1024 * 1024) {
+        setCached(`poster:${upstreamUrl}`, { contentType, buf }, 60 * 60 * 1000);
+      }
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.send(buf);
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    res.status(502).end();
   }
 });
 
