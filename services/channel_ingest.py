@@ -43,7 +43,7 @@ _NORMAL_CLEAN_RE = re.compile(
     r"complete|full[\s.\-_]?movie|mkv|mp4|avi|mov|webm|zip|rar"
     r")\b"
 )
-_SEASON_EP_RE = re.compile(r"(?i)\b(?:s\d{1,2}\s*e\d{1,3}|s\d{1,2}|season\s*\d{1,2}|ep(?:isode)?\s*\d{1,3}|part\s*\d{1,2}|p\d{1,2}|vol(?:ume)?\s*\d{1,2})\b.*$")
+_SEASON_EP_RE = re.compile(r"(?i)\b(?:s\d{1,2}\s*e\d{1,3}|s\d{1,2}|season\s*\d{1,2}|ep(?:isode)?\s*\d{1,3}|vol(?:ume)?\s*\d{1,2})\b.*$")
 _HANDLE_OR_URL_RE = re.compile(r"(?i)(?:https?://\S+|t\.me/\S+|@[a-z0-9_]{3,})")
 _YEAR_RE = re.compile(r"\b(19\d{2}|20\d{2})\b")
 _SIZE_RE = re.compile(r"(?i)\b\d+(?:\.\d+)?\s*(?:gb|mb|kb)\b")
@@ -251,26 +251,35 @@ def _clean_normal_title_and_year(raw_text: str) -> Tuple[str, str]:
     text = str(raw_text or "").strip()
     if not text:
         return "", ""
-    # Take first meaningful non-empty line for captions
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
-    first = lines[0] if lines else text
-    first = _HANDLE_OR_URL_RE.sub(" ", first)
-    first = _EXT_RE.sub("", first)
-    first = re.sub(r"[\[\](){}|•✦★🎬🔥🔞📦👉]+", " ", first)
-    first = re.sub(r"[._]+", " ", first)
-    first = _SIZE_RE.sub(" ", first)
+    candidates = lines[:5] if lines else [text]
+    best_title = ""
+    best_year = ""
+    for candidate in candidates:
+        cleaned = _HANDLE_OR_URL_RE.sub(" ", candidate)
+        cleaned = _EXT_RE.sub("", cleaned)
+        cleaned = re.sub(r"[\[\](){}|•✦★🎬🔥🔞📦👉]+", " ", cleaned)
+        cleaned = re.sub(r"[._]+", " ", cleaned)
+        cleaned = _SIZE_RE.sub(" ", cleaned)
 
-    year = ""
-    year_matches = _YEAR_RE.findall(first)
-    if year_matches:
-        year = year_matches[0]
-        first = first.split(year, 1)[0]
+        year = ""
+        year_matches = _YEAR_RE.findall(cleaned)
+        if year_matches:
+            year = year_matches[0]
+            if not best_year:
+                best_year = year
+            cleaned = cleaned.split(year, 1)[0]
 
-    first = _SEASON_EP_RE.sub("", first)
-    first = _NORMAL_CLEAN_RE.sub(" ", first)
-    first = re.sub(r"[\-:–—]+$", "", first)
-    first = re.sub(r"\s+", " ", first).strip(" -_.")
-    return first, year
+        cleaned = _SEASON_EP_RE.sub("", cleaned)
+        cleaned = _NORMAL_CLEAN_RE.sub(" ", cleaned)
+        cleaned = re.sub(r"[\-:–—]+$", "", cleaned)
+        cleaned = re.sub(r"\s+", " ", cleaned).strip(" -_.")
+        if len(cleaned) >= 2 and not best_title:
+            best_title = cleaned
+            if year:
+                best_year = year
+            break
+    return best_title, best_year
 
 
 def compute_ingest_group_identity(
@@ -883,9 +892,23 @@ class ChannelIngestRepository:
                 if state == "pending" and file_unique_id:
                     cur.execute(
                         """
-                        SELECT id FROM channel_ingest_queue
-                        WHERE file_unique_id = %s
-                          AND state IN ('pending', 'claimed', 'retry_wait', 'completed')
+                        SELECT q.id FROM channel_ingest_queue q
+                        WHERE q.file_unique_id = %s
+                          AND (
+                              q.state IN ('pending', 'claimed', 'retry_wait')
+                              OR (
+                                  q.state = 'completed'
+                                  AND (
+                                      q.mode = 'explicit'
+                                      OR (
+                                          q.movie_file_id IS NOT NULL
+                                          AND EXISTS (
+                                              SELECT 1 FROM movie_files mf WHERE mf.id = q.movie_file_id
+                                          )
+                                      )
+                                  )
+                              )
+                          )
                         LIMIT 1
                         """,
                         (file_unique_id,),
@@ -1148,7 +1171,7 @@ class ChannelIngestRepository:
                         OR COUNT(*) >= %s
                         OR BOOL_OR(q.state = 'retry_wait')
                         OR BOOL_OR(q.next_retry_at <= q.created_at - INTERVAL '1 second')
-                    ORDER BY MIN(q.next_retry_at) ASC, MIN(q.created_at) ASC
+                    ORDER BY BOOL_OR(q.state = 'pending') DESC, MIN(q.created_at) ASC, MIN(q.next_retry_at) ASC
                     LIMIT 1
                     """,
                     (
@@ -1878,6 +1901,102 @@ class ChannelIngestRepository:
             except Exception:
                 pass
             logger.warning("channel_ingest retry_dead_letters failed: %s", exc)
+            return 0
+        finally:
+            self._close_conn(conn)
+
+    def requeue_transient_dead_letters(
+        self,
+        *,
+        cooldown_minutes: int = 20,
+        max_items: int = 25,
+    ) -> int:
+        """
+        Autonomous self-healing: after a cooldown, re-queue transient `dead_letter`
+        items (e.g. provider outages, DB blips, PostLockUnavailable) with a bounded
+        auto-heal cap (`max_attempts < 18`), while NEVER touching permanent errors
+        or `storage_review_required` / `metadata_review_required` items.
+        """
+        conn = self._get_conn()
+        if not conn:
+            return 0
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    WITH candidates AS (
+                        SELECT id
+                        FROM channel_ingest_queue
+                        WHERE state = 'dead_letter'
+                          AND COALESCE(stage, '') NOT LIKE 'storage_copy_pending:%%'
+                          AND COALESCE(stage, '') NOT LIKE 'storage_review_required:%%'
+                          AND COALESCE(stage, '') <> 'metadata_review_required'
+                          AND COALESCE(error_class, '') NOT IN (
+                              'UnsupportedMedia', 'Forbidden', 'ChatNotFound',
+                              'ChatMigrated', 'Unauthorized', 'AmbiguousMovieIdentity',
+                              'StorageCopyOutcomeUnknown', 'StorageCopyCheckpointFailed'
+                          )
+                          AND max_attempts < 18
+                          AND updated_at <= CURRENT_TIMESTAMP - make_interval(mins => %s)
+                        ORDER BY updated_at ASC
+                        LIMIT %s
+                        FOR UPDATE SKIP LOCKED
+                    )
+                    UPDATE channel_ingest_queue q
+                    SET state = 'pending',
+                        max_attempts = q.max_attempts + 3,
+                        attempts = LEAST(q.attempts, q.max_attempts),
+                        leased_by = NULL,
+                        lease_token = NULL,
+                        lease_expires_at = NULL,
+                        next_retry_at = CURRENT_TIMESTAMP,
+                        completed_at = NULL,
+                        metadata_status = CASE WHEN q.metadata_status = 'failed' THEN 'pending' ELSE q.metadata_status END,
+                        publish_status = CASE WHEN q.publish_status = 'failed' THEN 'pending' ELSE q.publish_status END,
+                        updated_at = CURRENT_TIMESTAMP
+                    FROM candidates c
+                    WHERE q.id = c.id
+                    RETURNING q.id
+                    """,
+                    (int(max(1, cooldown_minutes)), int(max(1, min(max_items, 100)))),
+                )
+                count = len(cur.fetchall() or [])
+            conn.commit()
+            return count
+        except Exception as exc:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            logger.warning("channel_ingest requeue_transient_dead_letters failed: %s", exc)
+            return 0
+        finally:
+            self._close_conn(conn)
+
+    def prune_old_terminal_noise(self, *, retention_days: int = 30) -> int:
+        """Keep `channel_ingest_queue` lean by removing old junk/duplicate/cancelled rows."""
+        conn = self._get_conn()
+        if not conn:
+            return 0
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    DELETE FROM channel_ingest_queue
+                    WHERE state IN ('skipped_junk', 'duplicate', 'cancelled')
+                      AND COALESCE(completed_at, updated_at) < CURRENT_TIMESTAMP - make_interval(days => %s)
+                    """,
+                    (int(max(7, retention_days)),),
+                )
+                deleted = int(cur.rowcount or 0)
+            conn.commit()
+            return deleted
+        except Exception as exc:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            logger.warning("channel_ingest prune_old_terminal_noise failed: %s", exc)
             return 0
         finally:
             self._close_conn(conn)

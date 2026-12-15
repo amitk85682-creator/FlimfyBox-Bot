@@ -88,7 +88,7 @@ class TestChannelIngestCoreLogic(unittest.TestCase):
         self.assertEqual(resolve_inbox_mode(-1009999999999, normal, adult), "adult")
         self.assertIsNone(resolve_inbox_mode(-1007777777777, normal, adult))
         self.assertEqual(parse_worker_modes("adult"), ("adult",))
-        self.assertEqual(parse_worker_modes(""), ("normal", "adult"))
+        self.assertEqual(parse_worker_modes(""), ("normal", "adult", "explicit"))
 
     def test_zero_hop_storage_optimization_and_crash_resume(self):
         storage = [-1003823464401, -1003823464402, -1003823464403]
@@ -125,6 +125,15 @@ class TestChannelIngestCoreLogic(unittest.TestCase):
             "",
         )
         self.assertEqual(g1["group_key"], g2["group_key"])
+
+        # Multi-line caption with promo on line 1 + movie Part 2 must be preserved
+        g_promo = compute_ingest_group_identity(
+            "normal",
+            "Pushpa.Part.2.2024.720p.mkv",
+            "🔥 Join @MyMovieChannel 🔥\n🎬 Pushpa Part 2 (2024) 720p\nHindi Dubbed",
+        )
+        self.assertEqual(g_promo["group_key"], "pushpapart2::2024")
+        self.assertEqual(g_promo["year"], "2024")
         self.assertEqual(g1["year"], "2024")
 
         a1 = compute_ingest_group_identity(
@@ -1346,6 +1355,24 @@ class TestChannelIngestRuntimeFencing(unittest.TestCase):
         repo2 = ChannelIngestRepository(lambda: _ScriptedConn(cur2), lambda c: None)
         existing = repo2.get_existing_inbox_message_ids(-1006007836184, 486, 490)
         self.assertEqual(existing, {486, 487, 489})
+
+    def test_autonomous_auto_heal_and_pruning(self):
+        cur = _ScriptedCursor(responses=[[(101,), (102,)]])
+        conn = _ScriptedConn(cur)
+        repo = ChannelIngestRepository(lambda: conn, lambda c: None)
+        healed = repo.requeue_transient_dead_letters(cooldown_minutes=20, max_items=25)
+        self.assertEqual(healed, 2)
+        sql_heal = cur.queries[0][0]
+        self.assertIn("max_attempts < 18", sql_heal)
+        self.assertIn("NOT LIKE 'storage_review_required:%%'", sql_heal)
+        self.assertIn("AmbiguousMovieIdentity", sql_heal)
+
+        cur_prune = _ScriptedCursor(responses=[], rowcount=5)
+        conn_prune = _ScriptedConn(cur_prune)
+        repo_prune = ChannelIngestRepository(lambda: conn_prune, lambda c: None)
+        pruned = repo_prune.prune_old_terminal_noise(retention_days=30)
+        self.assertEqual(pruned, 5)
+        self.assertIn("('skipped_junk', 'duplicate', 'cancelled')", cur_prune.queries[0][0])
 
 
 if __name__ == "__main__":

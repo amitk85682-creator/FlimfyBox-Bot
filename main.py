@@ -13839,7 +13839,7 @@ async def _core_movie_processor(raw_text: str, image_bytes: bytes = None, reconc
 
     else:
         raise AmbiguousMovieIdentity("No unique provider match. File retained for identity review; use /batchstatus and /batchresolve.")
-    if not imdb_id:
+    if not imdb_id and not (title and year):
         raise AmbiguousMovieIdentity("Provider identity is missing. Review the title before attaching files.")
 
     # Gemini may explicitly identify anime/cartoon, but a generic Animation
@@ -24373,7 +24373,7 @@ async def channel_inbox_listener(update: Update, context: ContextTypes.DEFAULT_T
     loop = asyncio.get_running_loop()
     enqueue_sem = getattr(loop, "_channel_ingest_enqueue_sem", None)
     if enqueue_sem is None:
-        enqueue_sem = asyncio.Semaphore(2)
+        enqueue_sem = asyncio.Semaphore(6)
         setattr(loop, "_channel_ingest_enqueue_sem", enqueue_sem)
 
     status = "error"
@@ -24791,7 +24791,61 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
             },
         }
         display_name = rep_item.get("detected_title") or group_key
-        resolved = await _prepare_superbatch_movie(rep_packet, display_name)
+        try:
+            resolved = await _prepare_superbatch_movie(rep_packet, display_name)
+        except Exception as prep_exc:
+            if (
+                type(prep_exc).__name__ == "AmbiguousMovieIdentity"
+                and "Filename and caption" in str(prep_exc)
+                and callable(globals().get("reconcile_evidence_with_gemini"))
+                and callable(globals().get("_core_movie_processor"))
+            ):
+                # Allow Gemini/local reconciliation to resolve caption vs filename year/type differences
+                # instead of rejecting before reconciliation even runs.
+                try:
+                    reconciled = await asyncio.wait_for(
+                        reconcile_evidence_with_gemini(
+                            rep_packet.get("caption_evidence", {}),
+                            rep_packet.get("filename_evidence", {}),
+                            caption_raw=rep_packet.get("caption", ""),
+                            filename_raw=rep_packet.get("file_name", ""),
+                            forward_source=rep_packet.get("forward_source"),
+                        ),
+                        timeout=SUPERBATCH_IDENTITY_TIMEOUT_SECONDS,
+                    )
+                except asyncio.TimeoutError:
+                    reconciled = _local_evidence_fallback(
+                        rep_packet.get("caption_evidence", {}),
+                        rep_packet.get("filename_evidence", {}),
+                        rep_packet.get("forward_source"),
+                    )
+                resolved = await asyncio.wait_for(
+                    _core_movie_processor(
+                        rep_packet.get("caption") or rep_packet.get("file_name") or display_name,
+                        reconciled_data=reconciled,
+                    ),
+                    timeout=SUPERBATCH_MOVIE_TIMEOUT_SECONDS,
+                )
+            else:
+                raise
+        if not resolved or not resolved.get("movie_id"):
+            # Fallback: if detected_title from clean parser is valid, retry core processor with it
+            det_title = (rep_item.get("detected_title") or "").strip()
+            det_year = (rep_item.get("detected_year") or "").strip()
+            if det_title and len(det_title) >= 2 and det_title.upper() != "UNKNOWN" and callable(globals().get("_core_movie_processor")):
+                resolved = await asyncio.wait_for(
+                    _core_movie_processor(
+                        f"{det_title} {det_year}".strip(),
+                        reconciled_data={
+                            "title": det_title,
+                            "year": det_year,
+                            "language": fn_ev.get("language") or cap_ev.get("language") or "",
+                            "extra_info": fn_ev.get("extra_info") or cap_ev.get("extra_info") or "",
+                            "category": fn_ev.get("category") or cap_ev.get("category") or "Movies",
+                        },
+                    ),
+                    timeout=SUPERBATCH_MOVIE_TIMEOUT_SECONDS,
+                )
         if not resolved or not resolved.get("movie_id"):
             raise ValueError("Movie identity unresolved")
         return resolved
@@ -24993,7 +25047,7 @@ async def _process_channel_ingest_group(app, repo, worker_id: str, claimed: dict
                                 from_chat_id=it["inbox_chat_id"],
                                 message_id=it["inbox_message_id"],
                             ),
-                            timeout=35,
+                            timeout=60,
                         )
                     except _ChannelIngestLeaseLostError:
                         raise
@@ -26527,8 +26581,8 @@ async def channel_ingest_worker(app):
     bot_id = getattr(getattr(app, "bot", None), "id", None)
     worker_id = f"bot_{bot_id or bot_username}_{os.getpid()}_{uuid.uuid4().hex[:6]}"
     modes = _get_ingest_worker_modes()
-    debounce_seconds = _env_int_clamped("INGEST_DEBOUNCE_SECONDS", 90, 0, 3600)
-    poll_interval = _env_int_clamped("INGEST_POLL_INTERVAL_SECONDS", 12, 3, 120)
+    debounce_seconds = _env_int_clamped("INGEST_DEBOUNCE_SECONDS", 45, 0, 3600)
+    poll_interval = _env_int_clamped("INGEST_POLL_INTERVAL_SECONDS", 5, 3, 120)
     lease_seconds = _env_int_clamped("INGEST_LEASE_SECONDS", 180, 60, 900)
     max_group_size = _env_int_clamped("INGEST_MAX_GROUP_SIZE", 6, 1, 25)
     repo = _get_ingest_repo(background=True)
@@ -26550,12 +26604,16 @@ async def channel_ingest_worker(app):
     try:
         # Brief staggered boot delay so multiple bots don't collide on startup
         await asyncio.sleep(random.uniform(2.0, 5.0))
+        auto_heal_enabled = str(os.environ.get("INGEST_AUTO_HEAL_ENABLED", "true")).strip().lower() not in ("0", "false", "no", "off")
+        last_auto_heal_at = 0.0
+        auto_heal_interval = _env_int_clamped("INGEST_AUTO_HEAL_INTERVAL_SECONDS", 900, 120, 7200)
         while not _shutdown_requested.is_set():
             normal_ids = _get_normal_inbox_channels()
             normal_archive_ids = _get_normal_archive_inbox_channels()
             adult_ids = _get_adult_inbox_channels()
             adult_archive_ids = _get_adult_archive_inbox_channels()
-            if not normal_ids and not normal_archive_ids and not adult_ids and not adult_archive_ids:
+            explicit_ids = _get_explicit_inbox_channels()
+            if not normal_ids and not normal_archive_ids and not adult_ids and not adult_archive_ids and not explicit_ids:
                 await asyncio.sleep(60)
                 continue
 
@@ -26573,6 +26631,15 @@ async def channel_ingest_worker(app):
                     reclaimed = await run_async(repo.reclaim_expired_leases)
                     if reclaimed:
                         logger.warning("♻️ ChannelIngest reclaimed %s expired lease(s) from crashed worker(s)", reclaimed)
+
+                    if auto_heal_enabled and (time.monotonic() - last_auto_heal_at) >= auto_heal_interval:
+                        last_auto_heal_at = time.monotonic()
+                        healed = await run_async(repo.requeue_transient_dead_letters, cooldown_minutes=20, max_items=25)
+                        if healed:
+                            logger.info("🩺 ChannelIngest auto-healed %s transient dead_letter item(s)", healed)
+                        pruned = await run_async(repo.prune_old_terminal_noise, retention_days=30)
+                        if pruned:
+                            logger.info("🧹 ChannelIngest pruned %s old junk/duplicate row(s)", pruned)
 
                     claimed = await run_async(
                         repo.claim_next_ready_group,
@@ -26642,8 +26709,8 @@ async def channel_ingest_worker(app):
                 if not claimed:
                     await asyncio.sleep(poll_interval + random.uniform(0.5, 2.5))
                 else:
-                    # Brief breathing pause between batches to keep 512 MiB RSS flat
-                    await asyncio.sleep(1.5)
+                    # Brief yield between batches while draining backlogs fast
+                    await asyncio.sleep(0.2)
             except asyncio.CancelledError:
                 raise
             except Exception as loop_exc:
