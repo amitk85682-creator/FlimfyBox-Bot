@@ -508,7 +508,7 @@ def register_webapp_routes(
                 try:
                     provider_started = time.perf_counter()
                     response = requests.get(
-                        f'https://api.themoviedb.org/3/{path}',
+                        f"https://api.themoviedb.org/3/{str(path or '').lstrip('/')}",
                         params=request_params,
                         headers={'User-Agent': 'FlimfyBox/1.0'},
                         timeout=request_timeout,
