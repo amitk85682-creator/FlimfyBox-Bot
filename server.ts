@@ -210,21 +210,129 @@ function resolveUserFromRequest(req: Request): AppUser {
   return resolveIdentityFromRequest(req, TELEGRAM_BOT_TOKEN);
 }
 
+type TitleMediaCastItem = {
+  name: string;
+  character: string;
+  profile_url: string | null;
+};
+
+type TitleMediaReviewItem = {
+  author: string;
+  avatar_url: string | null;
+  rating: number | null;
+  content: string;
+  created_at: string;
+};
+
+type TitleMediaPayload = {
+  tmdb_id?: number;
+  media_type?: 'movie' | 'tv';
+  logo_url: string | null;
+  trailer_key: string | null;
+  backdrop_url: string | null;
+  vote_average?: number | null;
+  vote_count?: number | null;
+  director?: string | null;
+  cast?: TitleMediaCastItem[];
+  reviews?: TitleMediaReviewItem[];
+  schema_v?: number;
+  cached_at?: number;
+};
+
+const TITLE_MEDIA_SCHEMA_V = 2;
+const TITLE_MEDIA_CACHE_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), '.title-media-cache.json');
+const TITLE_MEDIA_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const titleMediaStore = new Map<string, TitleMediaPayload>();
+const titleMediaInFlight = new Map<string, Promise<TitleMediaPayload>>();
+let titleMediaFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+function buildTitleMediaKey(title: string, year: string, mediaType: 'movie' | 'tv', tmdbId?: number | null): string {
+  const cleanYear = String(year || '').replace(/[^0-9]/g, '').slice(0, 4);
+  const cleanId = Number(tmdbId || 0);
+  if (Number.isInteger(cleanId) && cleanId > 0) {
+    return `${mediaType}:id:${cleanId}`;
+  }
+  return `${mediaType}:t:${String(title || '').trim().toLowerCase()}:${cleanYear}`;
+}
+
+function loadTitleMediaDiskCache(): void {
+  try {
+    if (!fs.existsSync(TITLE_MEDIA_CACHE_FILE)) return;
+    const raw = JSON.parse(fs.readFileSync(TITLE_MEDIA_CACHE_FILE, 'utf8')) as Record<string, TitleMediaPayload>;
+    if (!raw || typeof raw !== 'object') return;
+    const now = Date.now();
+    for (const [k, v] of Object.entries(raw)) {
+      if (!v || typeof v !== 'object') continue;
+      if (v.cached_at && now - v.cached_at > TITLE_MEDIA_TTL_MS) continue;
+      titleMediaStore.set(k, v);
+    }
+  } catch {
+    // Non-fatal: fresh cache will warm automatically
+  }
+}
+
+function scheduleTitleMediaDiskFlush(): void {
+  if (titleMediaFlushTimer) return;
+  titleMediaFlushTimer = setTimeout(() => {
+    titleMediaFlushTimer = null;
+    try {
+      const entries = Array.from(titleMediaStore.entries()).slice(-600);
+      fs.writeFileSync(TITLE_MEDIA_CACHE_FILE, JSON.stringify(Object.fromEntries(entries)), 'utf8');
+    } catch {
+      // Ignore read-only filesystem errors
+    }
+  }, 1500);
+}
+
+loadTitleMediaDiskCache();
+
+function getCachedTitleMedia(
+  title: string,
+  year: string,
+  mediaType: 'movie' | 'tv',
+  tmdbId?: number | null,
+  requireFullSchema = false,
+): TitleMediaPayload | null {
+  const keys = [
+    ...(Number.isInteger(Number(tmdbId)) && Number(tmdbId) > 0 ? [buildTitleMediaKey(title, year, mediaType, Number(tmdbId))] : []),
+    buildTitleMediaKey(title, year, mediaType, 0),
+  ];
+  const now = Date.now();
+  for (const key of keys) {
+    const hit = titleMediaStore.get(key);
+    if (!hit) continue;
+    const ttl = hit.logo_url ? TITLE_MEDIA_TTL_MS : 30 * 60 * 1000;
+    if (hit.cached_at && now - hit.cached_at > ttl) {
+      titleMediaStore.delete(key);
+      continue;
+    }
+    if (requireFullSchema && (hit.schema_v || 1) < TITLE_MEDIA_SCHEMA_V) {
+      continue;
+    }
+    return hit;
+  }
+  return null;
+}
+
 function serializeMovieCard(movie: CatalogMovie) {
   const isUpcoming = Boolean(movie.is_unreleased) && !movie.is_available;
+  const mediaType: 'movie' | 'tv' = isCatalogueTv(movie.category, movie.seasons_data, movie.content_type) ? 'tv' : 'movie';
+  const cachedMedia = getCachedTitleMedia(movie.title, String(movie.year || ''), mediaType, movie.tmdb_id);
   return {
     id: movie.id,
     tmdb_id: movie.tmdb_id,
     title: movie.title,
     year: movie.year,
     image: movie.image || '/static/miniapp/poster-placeholder.svg',
-    backdrop: movie.backdrop || movie.image || '/static/miniapp/poster-placeholder.svg',
+    backdrop: movie.backdrop || cachedMedia?.backdrop_url || movie.image || '/static/miniapp/poster-placeholder.svg',
+    logo_url: cachedMedia?.logo_url || null,
+    trailer_key: movie.trailer_key || cachedMedia?.trailer_key || null,
     rating: movie.rating || 'N/A',
     genre: movie.genre || 'Unknown',
     category: movie.category || 'Movie',
     language: movie.language || '',
     content_type: movie.content_type,
-    media_type: isCatalogueTv(movie.category, movie.seasons_data, movie.content_type) ? 'tv' : 'movie',
+    media_type: mediaType,
     source: 'local',
     description: movie.description,
     created_at: movie.created_at,
@@ -240,7 +348,7 @@ function serializeMovieDetail(movie: CatalogMovie) {
   return {
     ...card,
     cast: movie.cast || '',
-    trailer_key: movie.trailer_key,
+    trailer_key: movie.trailer_key || card.trailer_key || null,
     seasons_data: movie.seasons_data || {},
     files: movie.files || [],
   };
@@ -938,8 +1046,23 @@ app.get('/api/movies', async (req: Request, res: Response, next: NextFunction) =
       const cacheKey = `db-catalog-page:v1:${page}:${limit}:${dbAvailability}`;
       const cachedPage = getCached<{ movies: Record<string, unknown>[]; has_more: boolean }>(cacheKey);
       if (cachedPage) {
+        const enriched = cachedPage.movies.map((m) => {
+          if (m.logo_url) return m;
+          const hit = getCachedTitleMedia(
+            String(m.title || ''),
+            String(m.year || ''),
+            m.media_type === 'tv' ? 'tv' : 'movie',
+            Number(m.tmdb_id || 0),
+          );
+          if (!hit?.logo_url && !hit?.trailer_key) return m;
+          return {
+            ...m,
+            logo_url: hit.logo_url || m.logo_url || null,
+            trailer_key: m.trailer_key || hit.trailer_key || null,
+          };
+        });
         sendApiSuccess(res, {
-          movies: cachedPage.movies,
+          movies: enriched,
           has_more: cachedPage.has_more,
           data_mode: 'production',
         });
@@ -1392,13 +1515,34 @@ app.get('/api/tmdb/:mediaType/:tmdbId/details', async (req: Request, res: Respon
   }
 
   const data = await fetchJsonSafe(
-    `https://api.themoviedb.org/3/${mediaType}/${tmdbId}?api_key=${encodeURIComponent(TMDB_API_KEY)}&append_to_response=credits,videos,external_ids`,
+    `https://api.themoviedb.org/3/${mediaType}/${tmdbId}?api_key=${encodeURIComponent(TMDB_API_KEY)}&append_to_response=credits,videos,external_ids,images&include_image_language=en,hi,null`,
     5000,
   );
   if (!data || !data.id) {
     res.status(503).json({ status: 'error', message: 'Title details are temporarily unavailable' });
     return;
   }
+
+  const pickBestTmdbLogo = (imagesObj: Record<string, unknown> | undefined): string | null => {
+    const logos = Array.isArray(imagesObj?.logos) ? (imagesObj?.logos as Array<Record<string, unknown>>) : [];
+    if (!logos.length) return null;
+    const scored = logos
+      .filter((l) => typeof l?.file_path === 'string' && l.file_path)
+      .map((l) => {
+        const fp = String(l.file_path);
+        const lang = String(l.iso_639_1 || '');
+        const ar = Number(l.aspect_ratio || 1);
+        const votes = Number(l.vote_average || 0);
+        const count = Number(l.vote_count || 0);
+        const isPng = fp.toLowerCase().endsWith('.png');
+        const langScore = lang === 'en' ? 40 : lang === '' || lang === 'null' ? 22 : lang === 'hi' ? 18 : 5;
+        const shapeScore = ar >= 1.4 && ar <= 6 ? 20 : ar >= 1 ? 8 : 0;
+        const formatScore = isPng ? 10 : 0;
+        return { fp, score: langScore + shapeScore + formatScore + votes * 2 + Math.min(count, 25) * 0.4 };
+      })
+      .sort((a, b) => b.score - a.score);
+    return scored[0] ? `https://image.tmdb.org/t/p/w500${scored[0].fp}` : null;
+  };
 
   const rawRelease = String((mediaType === 'tv' ? data.first_air_date : data.release_date) || '');
   const releaseDate = /^\d{4}-\d{2}-\d{2}$/.test(rawRelease) ? rawRelease : '';
@@ -1413,6 +1557,7 @@ app.get('/api/tmdb/:mediaType/:tmdbId/details', async (req: Request, res: Respon
       ? `https://image.tmdb.org/t/p/w500${backdropPath}`
       : '/static/miniapp/poster-placeholder.svg';
   const backdropUrl = backdropPath ? `https://image.tmdb.org/t/p/w1280${backdropPath}` : posterUrl;
+  const logoUrl = pickBestTmdbLogo(data.images as Record<string, unknown> | undefined);
 
   const genres = Array.isArray(data.genres)
     ? (data.genres as Array<Record<string, unknown>>)
@@ -1450,6 +1595,7 @@ app.get('/api/tmdb/:mediaType/:tmdbId/details', async (req: Request, res: Respon
     first_air_date: mediaType === 'tv' ? releaseDate : '',
     image: posterUrl,
     backdrop: backdropUrl,
+    logo_url: logoUrl,
     rating: voteAvg > 0 ? voteAvg.toFixed(1) : 'N/A',
     genre: genres.join(', '),
     category: mediaType === 'tv' ? 'TV Series' : 'Movie',
@@ -1470,6 +1616,264 @@ app.get('/api/tmdb/:mediaType/:tmdbId/details', async (req: Request, res: Respon
 
   setCached(cacheKey, moviePayload, 60 * 60 * 1000);
   res.json({ status: 'success', movie: moviePayload });
+});
+
+async function resolveTitleMedia(params: {
+  title: string;
+  year?: string;
+  mediaType?: 'movie' | 'tv';
+  tmdbId?: number;
+}): Promise<TitleMediaPayload> {
+  const title = String(params.title || '').trim();
+  const year = String(params.year || '').trim().replace(/[^0-9]/g, '').slice(0, 4);
+  const preferredType: 'movie' | 'tv' = params.mediaType === 'tv' ? 'tv' : 'movie';
+  let tmdbId = Number(params.tmdbId || 0);
+
+  if (!TMDB_API_KEY || (!title && (!Number.isInteger(tmdbId) || tmdbId <= 0))) {
+    return { logo_url: null, trailer_key: null, backdrop_url: null, cast: [], reviews: [] };
+  }
+
+  const cached = getCachedTitleMedia(title, year, preferredType, tmdbId, true);
+  if (cached) {
+    return cached;
+  }
+
+  const primaryKey = buildTitleMediaKey(title, year, preferredType, tmdbId);
+  const inFlight = titleMediaInFlight.get(primaryKey);
+  if (inFlight) {
+    return inFlight;
+  }
+
+  const task = (async (): Promise<TitleMediaPayload> => {
+    let resolvedType: 'movie' | 'tv' = preferredType;
+    if (!Number.isInteger(tmdbId) || tmdbId <= 0) {
+      const searchEndpoint =
+        preferredType === 'tv'
+          ? `https://api.themoviedb.org/3/search/tv?api_key=${encodeURIComponent(TMDB_API_KEY)}&query=${encodeURIComponent(title)}${year ? `&first_air_date_year=${year}` : ''}`
+          : `https://api.themoviedb.org/3/search/movie?api_key=${encodeURIComponent(TMDB_API_KEY)}&query=${encodeURIComponent(title)}${year ? `&year=${year}` : ''}`;
+      let searchData = await fetchJsonSafe(searchEndpoint, 3500);
+      let results = Array.isArray(searchData?.results) ? (searchData.results as Array<Record<string, unknown>>) : [];
+      if (!results.length) {
+        searchData = await fetchJsonSafe(
+          `https://api.themoviedb.org/3/search/multi?api_key=${encodeURIComponent(TMDB_API_KEY)}&query=${encodeURIComponent(title)}`,
+          3500,
+        );
+        results = (Array.isArray(searchData?.results) ? (searchData.results as Array<Record<string, unknown>>) : []).filter(
+          (r) => r?.media_type === 'movie' || r?.media_type === 'tv',
+        );
+        if (results[0]?.media_type === 'tv' || results[0]?.media_type === 'movie') {
+          resolvedType = results[0].media_type as 'movie' | 'tv';
+        }
+      }
+      tmdbId = Number(results[0]?.id || 0);
+    }
+
+    if (!Number.isInteger(tmdbId) || tmdbId <= 0) {
+      const emptyPayload: TitleMediaPayload = {
+        logo_url: null,
+        trailer_key: null,
+        backdrop_url: null,
+        vote_average: null,
+        vote_count: null,
+        director: null,
+        cast: [],
+        reviews: [],
+        schema_v: TITLE_MEDIA_SCHEMA_V,
+        cached_at: Date.now(),
+      };
+      titleMediaStore.set(primaryKey, emptyPayload);
+      return emptyPayload;
+    }
+
+    const detailData = await fetchJsonSafe(
+      `https://api.themoviedb.org/3/${resolvedType}/${tmdbId}?api_key=${encodeURIComponent(TMDB_API_KEY)}&append_to_response=images,videos,credits,reviews&include_image_language=en,hi,null`,
+      4500,
+    );
+    const logos = Array.isArray((detailData?.images as Record<string, unknown> | undefined)?.logos)
+      ? (((detailData?.images as Record<string, unknown>).logos) as Array<Record<string, unknown>>)
+      : [];
+    const bestLogo = logos
+      .filter((l) => typeof l?.file_path === 'string' && l.file_path)
+      .map((l) => {
+        const fp = String(l.file_path);
+        const lang = String(l.iso_639_1 || '');
+        const ar = Number(l.aspect_ratio || 1);
+        const votes = Number(l.vote_average || 0);
+        const count = Number(l.vote_count || 0);
+        const isPng = fp.toLowerCase().endsWith('.png');
+        const langScore = lang === 'en' ? 40 : lang === '' || lang === 'null' ? 22 : lang === 'hi' ? 18 : 5;
+        const shapeScore = ar >= 1.4 && ar <= 6 ? 20 : ar >= 1 ? 8 : 0;
+        return { fp, score: langScore + shapeScore + (isPng ? 10 : 0) + votes * 2 + Math.min(count, 25) * 0.4 };
+      })
+      .sort((a, b) => b.score - a.score)[0];
+
+    const videos = Array.isArray((detailData?.videos as Record<string, unknown> | undefined)?.results)
+      ? (((detailData?.videos as Record<string, unknown>).results) as Array<Record<string, unknown>>)
+      : [];
+    const trailer =
+      videos.find((v) => v?.site === 'YouTube' && v?.type === 'Trailer' && v?.key) ||
+      videos.find((v) => v?.site === 'YouTube' && v?.type === 'Teaser' && v?.key);
+
+    const creditsObj = (detailData?.credits as Record<string, unknown> | undefined) || {};
+    const rawCast = Array.isArray(creditsObj.cast) ? (creditsObj.cast as Array<Record<string, unknown>>) : [];
+    const cast: TitleMediaCastItem[] = rawCast
+      .filter((p) => typeof p?.name === 'string' && p.name.trim())
+      .slice(0, 12)
+      .map((p) => ({
+        name: String(p.name).trim(),
+        character: String(p.character || '').trim(),
+        profile_url: typeof p.profile_path === 'string' && p.profile_path
+          ? `https://image.tmdb.org/t/p/w185${p.profile_path}`
+          : null,
+      }));
+    const rawCrew = Array.isArray(creditsObj.crew) ? (creditsObj.crew as Array<Record<string, unknown>>) : [];
+    const directorEntry = rawCrew.find((c) => c?.job === 'Director' && typeof c?.name === 'string');
+    const createdBy = Array.isArray(detailData?.created_by) ? (detailData.created_by as Array<Record<string, unknown>>) : [];
+    const director = directorEntry?.name
+      ? String(directorEntry.name).trim()
+      : (createdBy[0]?.name ? String(createdBy[0].name).trim() : null);
+
+    const rawReviews = Array.isArray((detailData?.reviews as Record<string, unknown> | undefined)?.results)
+      ? (((detailData?.reviews as Record<string, unknown>).results) as Array<Record<string, unknown>>)
+      : [];
+    const reviews: TitleMediaReviewItem[] = rawReviews
+      .filter((r) => typeof r?.content === 'string' && r.content.trim().length > 16)
+      .slice(0, 6)
+      .map((r) => {
+        const authorDetails = (r.author_details as Record<string, unknown> | undefined) || {};
+        const rawAvatar = typeof authorDetails.avatar_path === 'string' ? authorDetails.avatar_path.trim() : '';
+        let avatarUrl: string | null = null;
+        if (rawAvatar) {
+          if (rawAvatar.startsWith('/http://') || rawAvatar.startsWith('/https://')) {
+            avatarUrl = rawAvatar.slice(1);
+          } else if (rawAvatar.startsWith('http://') || rawAvatar.startsWith('https://')) {
+            avatarUrl = rawAvatar;
+          } else if (rawAvatar.startsWith('/')) {
+            avatarUrl = `https://image.tmdb.org/t/p/w185${rawAvatar}`;
+          }
+        }
+        const rawRating = Number(authorDetails.rating);
+        return {
+          author: String(authorDetails.name || r.author || 'Film Critic').trim(),
+          avatar_url: avatarUrl,
+          rating: Number.isFinite(rawRating) && rawRating > 0 ? Math.min(10, Math.max(1, rawRating)) : null,
+          content: String(r.content).replace(/\r?\n+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 420),
+          created_at: String(r.created_at || ''),
+        };
+      });
+
+    const voteAvg = Number(detailData?.vote_average);
+    const voteCnt = Number(detailData?.vote_count);
+
+    const payload: TitleMediaPayload = {
+      tmdb_id: tmdbId,
+      media_type: resolvedType,
+      logo_url: bestLogo ? `https://image.tmdb.org/t/p/w500${bestLogo.fp}` : null,
+      trailer_key: trailer?.key ? String(trailer.key) : null,
+      backdrop_url: detailData?.backdrop_path ? `https://image.tmdb.org/t/p/w1280${String(detailData.backdrop_path)}` : null,
+      vote_average: Number.isFinite(voteAvg) && voteAvg > 0 ? Number(voteAvg.toFixed(1)) : null,
+      vote_count: Number.isFinite(voteCnt) && voteCnt > 0 ? Math.round(voteCnt) : null,
+      director,
+      cast,
+      reviews,
+      schema_v: TITLE_MEDIA_SCHEMA_V,
+      cached_at: Date.now(),
+    };
+    titleMediaStore.set(primaryKey, payload);
+    if (title) {
+      titleMediaStore.set(buildTitleMediaKey(title, year, preferredType, 0), payload);
+    }
+    if (tmdbId > 0) {
+      titleMediaStore.set(buildTitleMediaKey(title, year, resolvedType, tmdbId), payload);
+    }
+    scheduleTitleMediaDiskFlush();
+    return payload;
+  })().finally(() => {
+    titleMediaInFlight.delete(primaryKey);
+  });
+
+  titleMediaInFlight.set(primaryKey, task);
+  return task;
+}
+
+async function warmCatalogTitleMedia(): Promise<void> {
+  if (!TMDB_API_KEY) return;
+  try {
+    let items: CatalogMovie[] = [...CATALOG_MOVIES];
+    if (isDatabaseActive()) {
+      const dbPage = await fetchCatalogPageFromDb({ page: 1, limit: 36, availability: 'all' });
+      if (dbPage?.movies?.length) {
+        items = [...dbPage.movies, ...items];
+      }
+    }
+    const seen = new Set<string>();
+    const queue = items.filter((m) => {
+      if (!m?.title) return false;
+      const mediaType: 'movie' | 'tv' = isCatalogueTv(m.category, m.seasons_data, m.content_type) ? 'tv' : 'movie';
+      const key = buildTitleMediaKey(m.title, String(m.year || ''), mediaType, m.tmdb_id);
+      if (seen.has(key) || getCachedTitleMedia(m.title, String(m.year || ''), mediaType, m.tmdb_id, true)) return false;
+      seen.add(key);
+      return true;
+    }).slice(0, 36);
+
+    const concurrency = 4;
+    let cursor = 0;
+    const workers = Array.from({ length: Math.min(concurrency, queue.length) }, async () => {
+      while (cursor < queue.length) {
+        const movie = queue[cursor++];
+        const mediaType: 'movie' | 'tv' = isCatalogueTv(movie.category, movie.seasons_data, movie.content_type) ? 'tv' : 'movie';
+        await resolveTitleMedia({
+          title: movie.title,
+          year: String(movie.year || ''),
+          mediaType,
+          tmdbId: movie.tmdb_id || 0,
+        }).catch(() => null);
+      }
+    });
+    await Promise.all(workers);
+  } catch {
+    // Non-fatal background warmer
+  }
+}
+
+app.get('/api/title-media', async (req: Request, res: Response) => {
+  const title = String(req.query.title || '').trim();
+  const year = String(req.query.year || '').trim().replace(/[^0-9]/g, '').slice(0, 4);
+  const rawType = String(req.query.media_type || '').toLowerCase();
+  const preferredType: 'movie' | 'tv' = rawType === 'tv' || rawType.includes('series') ? 'tv' : 'movie';
+  const tmdbId = Number(req.query.tmdb_id || 0);
+
+  const payload = await resolveTitleMedia({ title, year, mediaType: preferredType, tmdbId });
+  res.json({ status: 'success', ...payload });
+});
+
+app.post('/api/title-media/batch', async (req: Request, res: Response) => {
+  const rawItems = Array.isArray(req.body?.items) ? (req.body.items as Array<Record<string, unknown>>) : [];
+  if (!rawItems.length) {
+    res.json({ status: 'success', results: {} });
+    return;
+  }
+  const items = rawItems.slice(0, 24);
+  const results: Record<string, TitleMediaPayload> = {};
+  const concurrency = 6;
+  let cursor = 0;
+
+  const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (cursor < items.length) {
+      const item = items[cursor++];
+      const key = String(item?.key || '').trim();
+      const title = String(item?.title || '').trim();
+      const year = String(item?.year || '').trim().replace(/[^0-9]/g, '').slice(0, 4);
+      const rawType = String(item?.media_type || '').toLowerCase();
+      const mediaType: 'movie' | 'tv' = rawType === 'tv' || rawType.includes('series') ? 'tv' : 'movie';
+      const tmdbId = Number(item?.tmdb_id || 0);
+      if (!key || (!title && tmdbId <= 0)) continue;
+      results[key] = await resolveTitleMedia({ title, year, mediaType, tmdbId });
+    }
+  });
+
+  await Promise.all(workers);
+  res.json({ status: 'success', results });
 });
 
 // ---------- Search & Suggest ----------
@@ -2505,7 +2909,9 @@ app.use((err: Error, req: Request, res: Response, _next: NextFunction) => {
   sendApiError(res, 500, 'INTERNAL_ERROR', 'Something went wrong while processing your request.');
 });
 
-void verifyDatabaseConnection();
+void verifyDatabaseConnection().then(() => {
+  void warmCatalogTitleMedia();
+});
 
 app.listen(PORT, HOST, () => {
   logEvent('info', 'server_started', {

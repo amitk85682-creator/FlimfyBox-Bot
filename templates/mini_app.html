@@ -1,18 +1,19 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    {% set miniapp_asset_version = '20261214-hero-3d-theme-v8' %}
+    {% set miniapp_asset_version = '20261215-frosted-glass-rings-v21' %}
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-    <meta name="theme-color" content="#06070b">
+    <meta name="theme-color" content="#0e1014">
     <meta name="color-scheme" content="dark light">
     <title>FlimfyBox · Discover your next favorite</title>
     <meta name="description" content="Discover movies, TV series, anime, curated daily picks, mood-based recommendations, community reviews, and watchlists in FlimfyBox.">
     <meta property="og:title" content="FlimfyBox">
     <meta property="og:description" content="Discover movies, TV series, anime, curated daily picks, mood-based recommendations, community reviews, and watchlists in FlimfyBox.">
+    <link rel="preconnect" href="https://image.tmdb.org" crossorigin>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Cinzel:wght@600;700;800&family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&family=Orbitron:wght@600;700;800&family=Outfit:wght@500;600;700;800&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Cinzel:wght@600;700;800&family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&family=Orbitron:wght@600;700;800&family=Outfit:wght@500;600;700;800&family=Playfair+Display:ital,wght@1,500;1,600&family=Syne:wght@700;800&display=swap" rel="stylesheet">
     <script type="importmap">
     {
         "imports": {
@@ -21,7 +22,7 @@
         }
     }
     </script>
-    <script src="{{ url_for('static', filename='miniapp/ui-core.js') }}?v=availability-4"></script>
+    <script src="{{ url_for('static', filename='miniapp/ui-core.js') }}?v=availability-5"></script>
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
     <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
     <link rel="stylesheet" href="{{ url_for('static', filename='miniapp/cinema.css') }}?v={{ miniapp_asset_version }}">
@@ -33,6 +34,39 @@
         <span>Preparing your screening room<span class="loading-dots">...</span></span>
         <div class="app-loading-bar"><span></span></div>
     </section>
+
+    <aside class="desktop-sidebar" id="desktopSidebar" aria-label="Primary sidebar">
+        <button class="sidebar-brand" type="button" onclick="showHome()" aria-label="FlimfyBox home">
+            <span class="sidebar-brand-mark" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none">
+                    <path d="M12 2.5L20 7.2V16.8L12 21.5L4 16.8V7.2L12 2.5Z" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+                    <path d="M10 8.8L15.6 12L10 15.2V8.8Z" fill="currentColor"/>
+                </svg>
+            </span>
+            <span class="sidebar-brand-name">Flimfy<span class="brand-accent">Box</span></span>
+        </button>
+
+        <nav class="sidebar-nav" aria-label="Main sections">
+            <button type="button" class="sidebar-link active" data-nav="0" onclick="showHome()"><i class="fas fa-house" aria-hidden="true"></i><span>Home</span></button>
+            <button type="button" class="sidebar-link" data-nav="2" onclick="showExplore()"><i class="fas fa-compass" aria-hidden="true"></i><span>Explore</span></button>
+            <button type="button" class="sidebar-link" data-nav="3" onclick="showMyList()"><i class="far fa-heart" aria-hidden="true"></i><span>Favourites</span></button>
+            <button type="button" class="sidebar-link" data-sidebar-route="upcoming" onclick="showUpcoming()"><i class="far fa-calendar-check" aria-hidden="true"></i><span>Coming soon</span></button>
+        </nav>
+
+        <div class="sidebar-divider" aria-hidden="true"></div>
+
+        <nav class="sidebar-nav sidebar-nav-secondary" aria-label="Community and preferences">
+            <button type="button" class="sidebar-link" data-sidebar-route="community" onclick="showGlobalChat()"><i class="far fa-comments" aria-hidden="true"></i><span>Community</span></button>
+            <button type="button" class="sidebar-link" data-sidebar-route="settings" onclick="showSettings()"><i class="fas fa-gear" aria-hidden="true"></i><span>Settings</span></button>
+        </nav>
+
+        <div class="sidebar-continue" id="sidebarContinueWrap">
+            <div class="sidebar-continue-head">
+                <span id="sidebarContinueHeading">Continue Watching</span>
+            </div>
+            <div class="sidebar-continue-list" id="sidebarContinueList" aria-live="polite"></div>
+        </div>
+    </aside>
 
     <header class="app-header" id="appHeader" aria-label="FlimfyBox navigation">
         <button class="brand-wordmark" type="button" onclick="showHome()" aria-label="FlimfyBox home">Flimfy<span class="brand-accent">Box</span></button>
@@ -49,8 +83,9 @@
         <div class="header-tools">
             <button class="header-search-cta" type="button" id="desktopSearchTrigger" onclick="toggleDesktopSearch()" aria-label="Search movies and series">
                 <i class="fas fa-magnifying-glass" aria-hidden="true"></i>
-                <span>Search</span>
+                <span>Search movies, series, cast…</span>
             </button>
+            <button class="header-action header-desktop-settings" type="button" aria-label="Appearance and settings" onclick="showSettings()"><i class="fas fa-circle-half-stroke" aria-hidden="true"></i></button>
             <button class="header-action header-mobile-action" type="button" aria-label="Appearance and settings" onclick="showSettings()"><i class="fas fa-circle-half-stroke"></i></button>
             <button class="header-action header-mobile-action" type="button" aria-label="More options" onclick="openMorePanel()"><i class="fas fa-ellipsis-vertical"></i></button>
         </div>
@@ -79,7 +114,11 @@
             <div class="hero-overlay">
                 <div class="hero-info">
                     <span class="eyebrow">Featured Premiere</span>
+                    <div class="hero-title-logo-wrap" id="heroTitleLogoWrap" hidden>
+                        <img id="heroTitleLogo" class="hero-title-logo" src="" alt="" referrerpolicy="no-referrer" decoding="sync" fetchpriority="high">
+                    </div>
                     <h2 id="heroTitle">A great story awaits.</h2>
+                    <div class="hero-stars" id="heroStars" aria-label="Title rating" hidden></div>
                     <p id="heroMeta">Discover your next favourite</p>
                     <p class="hero-description" id="heroDescription">Explore curated cinema, acclaimed series, and anime in one place.</p>
                     <div class="hero-actions">
@@ -103,6 +142,10 @@
             </div>
         </section>
 
+        <section class="hero-spotlight-dock" id="heroSpotlightDock" aria-label="Featured spotlight lineup" hidden>
+            <div class="hero-spotlight-strip" id="heroSpotlightStrip"></div>
+        </section>
+
         <div class="discovery-stage">
             <div class="home-categories" aria-label="Quick collections">
                 <button type="button" class="selected" onclick="showHome()">For you</button>
@@ -114,75 +157,19 @@
                 <button type="button" onclick="showSettings()">Preferences</button>
             </div>
 
-            <section class="movie-row daily-picks-row cinema-reveal" id="rowDailyPicks" aria-labelledby="dailyPicksTitle">
-                <div class="row-header daily-picks-header">
-                    <div>
-                        <span class="daily-picks-kicker">01. Curated Selection</span>
-                        <div class="row-header-left" id="dailyPicksTitle"><i class="fas fa-sparkles" aria-hidden="true"></i> Three for today</div>
-                        <p class="daily-picks-subtitle">Handpicked titles rotated every day</p>
-                    </div>
-                    <span class="daily-picks-date" id="dailyPicksDate">Fresh today</span>
-                </div>
-                <div class="horizontal-scroll daily-picks-scroll" id="dailyPicksScroll" aria-live="polite">
-                    <div class="daily-picks-loading" role="status"><span class="daily-picks-shimmer"></span><span>Loading today's picks…</span></div>
-                </div>
-            </section>
-
-            <section class="watch-streak-card cinema-reveal" id="watchStreakCard" hidden aria-labelledby="watchStreakHeading" aria-live="polite">
-                <div class="watch-streak-main">
-                    <div class="watch-streak-topline">
-                        <div class="watch-streak-identity">
-                            <span class="watch-streak-icon" aria-hidden="true"><i class="fas fa-fire-flame-curved"></i></span>
-                            <div class="watch-streak-titles">
-                                <span class="watch-streak-kicker">Daily Cadence</span>
-                                <h2 id="watchStreakHeading">Start your streak today</h2>
-                            </div>
-                        </div>
-                        <div class="watch-streak-count" aria-label="Current daily streak">
-                            <strong id="watchStreakCount">0</strong><span>days</span>
-                        </div>
-                    </div>
-
-                    <p class="watch-streak-message" id="watchStreakMessage">Check in once a day and build your streak.</p>
-
-                    <div class="watch-streak-body">
-                        <div class="watch-streak-primary-zone">
-                            <div class="watch-streak-action-row">
-                                <button class="watch-streak-checkin" id="watchStreakCheckin" type="button" onclick="checkInToday()">
-                                    <i class="fas fa-bolt" aria-hidden="true"></i><span>Check in today</span>
-                                </button>
-                                <span class="watch-streak-best" id="watchStreakBest">Best: 0 days</span>
-                            </div>
-                            <div class="watch-streak-week" id="watchStreakWeek" role="list" aria-label="Last seven days"></div>
-                        </div>
-
-                        <div class="watch-streak-secondary-zone">
-                            <div class="watch-streak-reward" id="watchStreakReward" data-ready="false">
-                                <span class="watch-streak-reward-icon" aria-hidden="true"><i class="fas fa-ticket"></i></span>
-                                <span class="watch-streak-reward-copy"><strong>Priority movie request</strong><small id="watchStreakRewardHint">Earn one with a 7-day streak.</small></span>
-                                <strong class="watch-streak-ticket-count" id="watchStreakTickets">0</strong>
-                            </div>
-                            <div class="watch-streak-milestone">
-                                <div class="watch-streak-milestone-copy">
-                                    <span>Next badge</span>
-                                    <strong id="watchStreakProgressLabel">3 days to Fresh Start</strong>
-                                </div>
-                                <div class="watch-streak-progress" role="progressbar" aria-label="Progress to next streak badge" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-                                    <span id="watchStreakProgressBar"></span>
-                                </div>
-                            </div>
-                            <div class="watch-streak-badges" id="watchStreakBadges" role="list" aria-label="Streak badges"></div>
-                        </div>
-                    </div>
-
-                    <span class="watch-streak-note">One check-in per day. You don’t need to watch a movie.</span>
-                </div>
-            </section>
-
             <div class="movie-row cinema-reveal" id="rowTrending">
-                <div class="row-header">
+                <div class="row-header row-header-filterable">
                     <div class="row-header-left"><i class="fas fa-fire"></i> Popular Today</div>
-                    <span class="row-caption">Updated daily</span>
+                    <div class="row-genre-tabs" id="trendingGenreTabs" role="tablist" aria-label="Filter popular titles by genre">
+                        <button type="button" class="row-genre-tab is-active" role="tab" aria-selected="true" data-genre-filter="all">All</button>
+                        <button type="button" class="row-genre-tab" role="tab" aria-selected="false" data-genre-filter="action">Action</button>
+                        <button type="button" class="row-genre-tab" role="tab" aria-selected="false" data-genre-filter="drama">Drama</button>
+                        <button type="button" class="row-genre-tab" role="tab" aria-selected="false" data-genre-filter="sci-fi">Sci-Fi</button>
+                        <button type="button" class="row-genre-tab" role="tab" aria-selected="false" data-genre-filter="thriller">Thriller</button>
+                        <button type="button" class="row-genre-tab" role="tab" aria-selected="false" data-genre-filter="comedy">Comedy</button>
+                        <button type="button" class="row-genre-tab" role="tab" aria-selected="false" data-genre-filter="crime">Crime</button>
+                    </div>
+                    <button type="button" class="row-see-more" onclick="showExplore()">See all <i class="fas fa-chevron-right" aria-hidden="true"></i></button>
                 </div>
                 <div class="horizontal-scroll" id="trendingScroll"></div>
             </div>
@@ -436,6 +423,10 @@
         </div>
     </div>
 
+    <div id="settingsContent" class="settings-dashboard-wrap" style="display: none;">
+        <div class="screen-container settings-dashboard-screen" id="settingsDashboardRoot" aria-live="polite"></div>
+    </div>
+
     <section class="explicit-detail-modal" id="explicitDetailModal" role="dialog" aria-modal="true" aria-labelledby="explicitDetailTitle" hidden>
         <div class="explicit-detail-backdrop" onclick="closeExplicitDetail()"></div>
         <div class="explicit-detail-sheet" id="explicitDetailSheet">
@@ -500,36 +491,50 @@
     </div>
 
     <div class="details-page" id="detailsPage" data-media-mode="movie">
+        <div class="dp-ambient-backdrop" id="dpAmbientBackdrop" aria-hidden="true"></div>
         <div class="dp-header">
             <button class="btn-back details-back-button" type="button" onclick="closeDetails()" aria-label="Back to catalogue"><i class="fas fa-chevron-left"></i><span>Back</span></button>
-            <button class="btn-more" type="button" aria-label="Share title" onclick="shareCurrentMovie()"><i class="fas fa-share-alt"></i></button>
-        </div>
-        <div class="dp-layout">
-            <div class="dp-backdrop-stage">
-                <div class="dp-backdrop" id="dpBackdrop"></div>
-                <div class="dp-backdrop-atmosphere" aria-hidden="true"></div>
+            <div class="dp-header-right">
+                <button class="dp-ambient-toggle" id="dpAmbientPreviewCtrl" type="button" hidden aria-label="Pause live preview"><i class="fas fa-film" aria-hidden="true"></i><span>Live Preview</span></button>
+                <button class="btn-more" type="button" aria-label="Share title" onclick="shareCurrentMovie()"><i class="fas fa-share-alt"></i></button>
             </div>
-            <div class="dp-info">
-                <div class="dp-title-row">
-                    <div class="dp-poster-float" id="dpPosterFloat">
-                        <img id="dpFloatPoster" src="/static/miniapp/poster-placeholder.svg" alt="Poster" referrerpolicy="no-referrer">
-                        <div class="dp-poster-sheen" aria-hidden="true"></div>
-                    </div>
-                    <div class="dp-title-copy">
-                        <div class="dp-kicker-row">
-                            <span class="dp-type-kicker" id="dpTypeKicker">FEATURE FILM</span>
-                            <span class="dp-cert-tag" id="dpCertification" hidden></span>
-                            <span class="dp-inline-score" id="dpInlineScore" hidden></span>
-                        </div>
-                        <h1 class="dp-title" id="dpTitle">Title</h1>
-                        <div class="rich-info-box" id="dpRichInfo">
-                            <div class="info-pill"><i class="far fa-calendar" aria-hidden="true"></i> <span id="dpYear">—</span></div>
-                            <div class="info-pill" id="dpDurationWrap" hidden><i class="far fa-clock" aria-hidden="true"></i> <span id="dpDuration"></span></div>
-                            <div class="info-pill"><i class="fas fa-film" aria-hidden="true"></i> <span id="dpGenre">—</span></div>
-                            <div class="info-pill"><i class="fas fa-volume-up" aria-hidden="true"></i> <span id="dpLanguage">Audio details below</span></div>
-                        </div>
-                    </div>
+        </div>
+        <div class="dp-vision-stage">
+            <div class="dp-popout-subject" id="dpPopoutSubject" hidden aria-hidden="true">
+                <img id="dpPopoutImg" src="" alt="" referrerpolicy="no-referrer">
+            </div>
+            <div class="dp-layout">
+                <div class="dp-backdrop-stage">
+                    <div class="dp-backdrop" id="dpBackdrop"></div>
+                    <div class="dp-ambient-trailer" id="dpAmbientTrailerHost" aria-hidden="true"></div>
+                    <div class="dp-backdrop-atmosphere" aria-hidden="true"></div>
                 </div>
+                <div class="dp-info">
+                    <div class="dp-title-row">
+                        <div class="dp-poster-float" id="dpPosterFloat">
+                            <img id="dpFloatPoster" src="/static/miniapp/poster-placeholder.svg" alt="Poster" referrerpolicy="no-referrer">
+                            <div class="dp-poster-sheen" aria-hidden="true"></div>
+                        </div>
+                        <div class="dp-title-copy">
+                            <div class="dp-kicker-row">
+                                <span class="dp-type-kicker" id="dpTypeKicker">FEATURE FILM</span>
+                                <span class="dp-cert-tag" id="dpCertification" hidden></span>
+                                <span class="dp-inline-score" id="dpInlineScore" hidden></span>
+                            </div>
+                            <div class="dp-title-logo-wrap" id="dpTitleLogoWrap" hidden>
+                                <img id="dpTitleLogo" class="dp-title-logo" src="" alt="" referrerpolicy="no-referrer">
+                            </div>
+                            <h1 class="dp-title" id="dpTitle">Title</h1>
+                            <div class="rich-info-box" id="dpRichInfo">
+                                <div class="info-pill"><i class="far fa-calendar" aria-hidden="true"></i> <span id="dpYear">—</span></div>
+                                <div class="info-pill" id="dpDurationWrap" hidden><i class="far fa-clock" aria-hidden="true"></i> <span id="dpDuration"></span></div>
+                                <div class="info-pill"><i class="fas fa-film" aria-hidden="true"></i> <span id="dpGenre">—</span></div>
+                                <div class="info-pill"><i class="fas fa-volume-up" aria-hidden="true"></i> <span id="dpLanguage">Audio details below</span></div>
+                            </div>
+                            <p class="dp-vision-teaser" id="dpVisionTeaser" hidden></p>
+                            <div class="dp-editorial-credits" id="dpEditorialCredits" hidden aria-label="Featured cast and release info"></div>
+                        </div>
+                    </div>
                 <div class="detail-actions">
                     <button class="detail-download-jump detail-primary-cta" id="dpPrimaryCta" type="button" onclick="scrollToDetailDownloads()"><i class="fas fa-download" id="dpPrimaryCtaIcon" aria-hidden="true"></i> <span id="dpPrimaryCtaLabel">Watch &amp; Download</span></button>
                     <button class="detail-play" type="button" onclick="playCurrentTrailer()"><i class="fas fa-play" aria-hidden="true"></i> Play trailer</button>
@@ -596,27 +601,32 @@
                             </div>
 
                             <div class="detail-tabpanel" id="detailPanelRating" role="tabpanel" data-detail-panel="rating" aria-labelledby="detailTabRating" hidden>
-                                <section class="verdict-meter-panel" aria-label="FlimfyBox rating and your rating">
-                                    <div id="flimfyVerdict" aria-live="polite"></div>
+                                <section class="verdict-meter-panel" aria-label="Rating overview and your rating">
+                                    <section class="dp-rating-showcase" id="dpRatingShowcase" aria-label="Score gauge and critic ratings"></section>
+                                    <div id="flimfyVerdict" aria-live="polite" hidden></div>
                                     <section class="community-rating" id="communityRating" aria-live="polite" aria-label="Your rating"></section>
                                 </section>
                             </div>
 
                             <div class="detail-tabpanel" id="detailPanelCast" role="tabpanel" data-detail-panel="cast" aria-labelledby="detailTabCast" hidden>
                                 <section class="cast-section-shell" id="castSectionWrap" aria-labelledby="castSectionHeading">
-                                    <div class="detail-section-heading">
-                                        <span class="section-kicker">ENSEMBLE &amp; CREATORS</span>
-                                        <h2 id="castSectionHeading">Cast &amp; Crew</h2>
+                                    <div class="top-cast-header">
+                                        <div class="top-cast-heading-wrap">
+                                            <span class="top-cast-accent-bar" aria-hidden="true"></span>
+                                            <h2 id="castSectionHeading">Top cast</h2>
+                                        </div>
+                                        <button type="button" class="top-cast-more-btn" id="dpCastMoreBtn" hidden>More</button>
                                     </div>
-                                    <div id="castSection" class="cast-list"></div>
+                                    <div id="castSection" class="top-cast-row"></div>
                                 </section>
                             </div>
 
                             <div class="detail-tabpanel" id="detailPanelReviews" role="tabpanel" data-detail-panel="reviews" aria-labelledby="detailTabReviews" hidden>
-                                <section class="flimfy-reviews-panel" id="flimfyReviews" aria-live="polite"></section>
+                                <section class="dp-reviews-showcase" id="dpReviewsShowcase" aria-label="Critic reviews"></section>
+                                <section class="flimfy-reviews-panel" id="flimfyReviews" aria-live="polite" hidden></section>
                             </div>
                         </section>
-                        <section class="overview-section">
+                        <section class="overview-section" hidden>
                             <div class="detail-section-heading">
                                 <span class="section-kicker" id="dpStoryKicker">THE STORY</span>
                                 <h2>Synopsis</h2>
@@ -634,6 +644,14 @@
                     </main>
                 </div>
             </div>
+            </div>
+        </div>
+        <div class="dp-vision-dock" aria-label="Spatial cinema controls">
+            <button type="button" onclick="closeDetails()" aria-label="Back to catalogue"><i class="fas fa-house" aria-hidden="true"></i><span>Home</span></button>
+            <button type="button" onclick="scrollToDetailDownloads()" aria-label="Watch and download"><i class="fas fa-download" aria-hidden="true"></i><span>Watch</span></button>
+            <button type="button" onclick="playCurrentTrailer()" aria-label="Play trailer"><i class="fas fa-play" aria-hidden="true"></i><span>Trailer</span></button>
+            <button type="button" onclick="toggleCurrentMyList()" aria-label="Save to My List"><i class="far fa-heart" aria-hidden="true"></i><span>Save</span></button>
+            <button type="button" onclick="shareCurrentMovie()" aria-label="Share title"><i class="fas fa-share-nodes" aria-hidden="true"></i><span>Share</span></button>
         </div>
         <div class="detail-bottom-actions">
             <button type="button" onclick="toggleCurrentMyList()"><i class="far fa-bookmark"></i> Add to List</button>

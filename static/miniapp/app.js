@@ -1287,31 +1287,337 @@ const tg = window.Telegram?.WebApp || {
             return String(value || '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
         }
 
-        window.showSettings = function() {
+        function applyCalmMotionPreference(enabled) {
+            document.body.classList.toggle('calm-motion', Boolean(enabled));
+        }
+        applyCalmMotionPreference(localStorage.getItem('flimfybox-calm-motion') === 'on');
+
+        window.toggleCalmMotionPreference = function(enabled) {
+            localStorage.setItem('flimfybox-calm-motion', enabled ? 'on' : 'off');
+            applyCalmMotionPreference(enabled);
+            showToast(enabled ? 'Calm motion enabled' : 'Full cinematic motion enabled');
+        };
+
+        function formatThemeLabel(pref) {
+            if (pref === 'glass') return 'Frosted Glass';
+            if (pref === 'light') return 'Light Gallery';
+            if (pref === 'system') return 'Auto System';
+            return 'Dark Obsidian';
+        }
+
+        window.selectThemeFromSettings = function(choice) {
+            FlimfyUI.applyTheme(choice);
+            const pref = FlimfyUI.themePreference(choice);
+            const label = formatThemeLabel(pref);
+            const modeEl = document.getElementById('settingsActiveThemeLabel');
+            if (modeEl) modeEl.textContent = label;
+            showToast(`Theme switched to ${label}`);
+        };
+
+        window.clearWatchHistoryFromSettings = function() {
+            localStorage.removeItem('flimfybox_recently_viewed');
+            if (typeof renderRecentlyViewed === 'function') renderRecentlyViewed();
+            renderSettingsDashboard();
+            showToast('Watch history cleared');
+        };
+
+        window.clearSearchHistoryFromSettings = function() {
+            localStorage.removeItem('flimfybox_recent_searches');
+            renderSettingsDashboard();
+            showToast('Recent searches cleared');
+        };
+
+        window.resetDisplayPreferences = function() {
+            localStorage.setItem('flimfybox-autoplay', 'on');
+            localStorage.setItem('flimfybox-compact', 'off');
+            localStorage.setItem('flimfybox-calm-motion', 'off');
+            document.body.classList.remove('compact-cards', 'calm-motion');
+            FlimfyUI.applyTheme('dark');
+            renderSettingsDashboard();
+            showToast('Display preferences reset to defaults');
+        };
+
+        window.openDmcaFromSettings = function() {
+            showInfoPanel(
+                'DMCA & Copyright',
+                '<p>If you believe content violates your copyright, send the title, source URL and proof of ownership to the FlimfyBox administrator.</p><p class="info-note">Requests are reviewed and handled as quickly as possible.</p>',
+                'circle-info'
+            );
+        };
+
+        function getDashboardProfile() {
+            const tgUser = window.Telegram?.WebApp?.initDataUnsafe?.user;
+            if (tgUser && (tgUser.first_name || tgUser.username)) {
+                const fullName = [tgUser.first_name, tgUser.last_name].filter(Boolean).join(' ').trim() || tgUser.username;
+                const handle = tgUser.username ? `@${tgUser.username}` : 'Telegram Member';
+                const initials = fullName.split(/\s+/).map(s => s[0]).join('').slice(0, 2).toUpperCase() || 'FB';
+                return { name: fullName, handle, initials, avatar: tgUser.photo_url || '', isTelegram: true };
+            }
+            return { name: 'FlimfyBox Cinema', handle: 'Personal Screening Room', initials: 'FB', avatar: '', isTelegram: false };
+        }
+
+        function renderSettingsDashboard() {
+            const root = document.getElementById('settingsDashboardRoot');
+            if (!root) return;
+
             const autoplay = localStorage.getItem('flimfybox-autoplay') !== 'off';
             const compact = localStorage.getItem('flimfybox-compact') === 'on';
+            const calmMotion = localStorage.getItem('flimfybox-calm-motion') === 'on';
             const explicitEnabled = isExplicitModeEnabled();
             const explicitBlur = isExplicitBlurEnabled();
             const theme = FlimfyUI.themePreference(document.documentElement.dataset.themePreference);
-            showInfoPanel('Make it yours', `
-                <span class="settings-label">Appearance</span>
-                <div class="theme-choices" role="group" aria-label="Colour theme">
-                    ${[['dark', 'moon', 'Dark'], ['light', 'sun', 'Light'], ['system', 'desktop', 'System']].map(([value, icon, label]) => `
-                        <button type="button" class="theme-choice ${theme === value ? 'selected' : ''}" data-theme-choice="${value}" aria-pressed="${theme === value}" onclick="FlimfyUI.applyTheme(this.dataset.themeChoice)"><i class="fas fa-${icon}" aria-hidden="true"></i>${label}</button>
-                    `).join('')}
+            const themeLabel = formatThemeLabel(theme);
+
+            const profile = getDashboardProfile();
+            const savedCount = (typeof savedMovieIds !== 'undefined' && savedMovieIds instanceof Set) ? savedMovieIds.size : 0;
+            const recentItems = getRecentlyViewed();
+            const recentSearchCount = getRecentSearches().length;
+            const catalogCount = Array.isArray(allMovies) ? allMovies.length : 0;
+
+            const recentStripHtml = recentItems.length
+                ? `<div class="settings-recent-strip">${recentItems.slice(0, 4).map(item => {
+                    const payload = encodeURIComponent(JSON.stringify(item)).replace(/'/g, '%27');
+                    return `<button type="button" class="settings-recent-tile" data-movie="${payload}" onclick="openCardDetails(JSON.parse(decodeURIComponent(this.dataset.movie)), this.dataset.tmdb === 'true')" data-tmdb="${item.source === 'tmdb'}">
+                        <img src="${escapeHtml(artworkUrl(item.image, 'w185'))}" alt="${escapeHtml(item.title)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.onerror=null;this.src='${POSTER_PLACEHOLDER}'">
+                        <span>${escapeHtml(item.title)}</span>
+                    </button>`;
+                }).join('')}</div>`
+                : `<div class="settings-empty-strip"><i class="fas fa-film" aria-hidden="true"></i><span>Movies and series you open will appear here for quick resume.</span></div>`;
+
+            root.innerHTML = `
+                <section class="settings-dash-hero">
+                    <div class="settings-profile-block">
+                        <div class="settings-avatar" aria-hidden="true">
+                            ${profile.avatar ? `<img src="${escapeHtml(profile.avatar)}" alt="" referrerpolicy="no-referrer">` : `<span>${escapeHtml(profile.initials)}</span>`}
+                        </div>
+                        <div class="settings-hero-copy">
+                            <span class="settings-kicker">CONTROL CENTER</span>
+                            <h1>Settings Dashboard</h1>
+                            <p>${escapeHtml(profile.name)} · ${escapeHtml(profile.handle)}</p>
+                        </div>
+                    </div>
+                    <div class="settings-hero-actions">
+                        <button type="button" class="settings-pill-btn settings-pill-btn--primary" onclick="showHome()">
+                            <i class="fas fa-house" aria-hidden="true"></i><span>Back to Home</span>
+                        </button>
+                        <button type="button" class="settings-pill-btn" onclick="showGlobalChat()">
+                            <i class="far fa-comments" aria-hidden="true"></i><span>Community</span>
+                        </button>
+                        <button type="button" class="settings-pill-btn" onclick="showCredits()">
+                            <i class="fas fa-award" aria-hidden="true"></i><span>Credits</span>
+                        </button>
+                    </div>
+                </section>
+
+                <section class="settings-kpi-grid" aria-label="Your activity summary">
+                    <button type="button" class="settings-kpi-card" onclick="showMyList()">
+                        <span class="settings-kpi-icon"><i class="far fa-heart" aria-hidden="true"></i></span>
+                        <div class="settings-kpi-copy">
+                            <strong>${savedCount}</strong>
+                            <span>Watchlist</span>
+                        </div>
+                        <i class="fas fa-arrow-right settings-kpi-arrow" aria-hidden="true"></i>
+                    </button>
+                    <div class="settings-kpi-card">
+                        <span class="settings-kpi-icon"><i class="fas fa-clock-rotate-left" aria-hidden="true"></i></span>
+                        <div class="settings-kpi-copy">
+                            <strong>${recentItems.length}</strong>
+                            <span>Viewed</span>
+                        </div>
+                    </div>
+                    <div class="settings-kpi-card">
+                        <span class="settings-kpi-icon"><i class="fas fa-${explicitEnabled ? 'lock-open' : 'shield-halved'}" aria-hidden="true"></i></span>
+                        <div class="settings-kpi-copy">
+                            <strong>${explicitEnabled ? 'Open' : 'Locked'}</strong>
+                            <span>18+ Vault</span>
+                        </div>
+                    </div>
+                    <div class="settings-kpi-card">
+                        <span class="settings-kpi-icon"><i class="fas fa-clapperboard" aria-hidden="true"></i></span>
+                        <div class="settings-kpi-copy">
+                            <strong>${catalogCount || 'Live'}</strong>
+                            <span id="settingsActiveThemeLabel">${escapeHtml(themeLabel)}</span>
+                        </div>
+                    </div>
+                </section>
+
+                <div class="settings-bento-grid">
+                    <section class="settings-card settings-card--wide" aria-labelledby="settingsHeadingAppearance">
+                        <div class="settings-card-head">
+                            <div>
+                                <span class="settings-card-kicker">DISPLAY &amp; CINEMA</span>
+                                <h2 id="settingsHeadingAppearance">Appearance &amp; Atmosphere</h2>
+                            </div>
+                            <span class="settings-card-badge"><i class="fas fa-palette" aria-hidden="true"></i> Live sync</span>
+                        </div>
+
+                        <div class="settings-theme-grid" role="group" aria-label="Choose visual theme">
+                            ${[
+                                ['dark', 'moon', 'Dark Obsidian', 'Warm charcoal & mint', 'is-dark'],
+                                ['light', 'sun', 'Light Gallery', 'Crisp daylight surfaces', 'is-light'],
+                                ['glass', 'droplet', 'Frosted Glass', 'Soft translucent blur', 'is-glass'],
+                                ['system', 'desktop', 'Auto System', 'Matches your device', 'is-system']
+                            ].map(([value, icon, title, desc, cls]) => `
+                                <button type="button" class="settings-theme-card ${theme === value ? 'selected' : ''}" data-theme-choice="${value}" aria-pressed="${theme === value}" onclick="selectThemeFromSettings('${value}')">
+                                    <span class="settings-theme-preview ${cls}" aria-hidden="true">
+                                        <span class="stp-bar"></span>
+                                        <span class="stp-hero"></span>
+                                        <span class="stp-dots"><i></i><i></i><i></i></span>
+                                    </span>
+                                    <span class="settings-theme-meta">
+                                        <strong><i class="fas fa-${icon}" aria-hidden="true"></i> ${title}</strong>
+                                        <small>${desc}</small>
+                                    </span>
+                                </button>
+                            `).join('')}
+                        </div>
+
+                        <div class="settings-switch-list">
+                            <label class="settings-switch-row">
+                                <span class="settings-switch-copy">
+                                    <strong>Auto-rotate featured spotlight</strong>
+                                    <small>Cycle through highlighted movies and series automatically on Home.</small>
+                                </span>
+                                <input class="settings-switch-input" id="settingsAutoplay" type="checkbox" ${autoplay ? 'checked' : ''} onchange="localStorage.setItem('flimfybox-autoplay', this.checked ? 'on' : 'off'); showToast('Spotlight rotation updated')">
+                            </label>
+                            <label class="settings-switch-row">
+                                <span class="settings-switch-copy">
+                                    <strong>Compact poster grid</strong>
+                                    <small>Fit more titles per row across Browse, Search, and Collection pages.</small>
+                                </span>
+                                <input class="settings-switch-input" id="settingsCompact" type="checkbox" ${compact ? 'checked' : ''} onchange="localStorage.setItem('flimfybox-compact', this.checked ? 'on' : 'off'); document.body.classList.toggle('compact-cards', this.checked); showToast('Grid density updated')">
+                            </label>
+                            <label class="settings-switch-row">
+                                <span class="settings-switch-copy">
+                                    <strong>Calm motion mode</strong>
+                                    <small>Soften 3D card tilt and ambient hover transitions for gentler browsing.</small>
+                                </span>
+                                <input class="settings-switch-input" id="settingsCalmMotion" type="checkbox" ${calmMotion ? 'checked' : ''} onchange="toggleCalmMotionPreference(this.checked)">
+                            </label>
+                        </div>
+                    </section>
+
+                    <section class="settings-card settings-card--vault" aria-labelledby="settingsHeadingPrivacy">
+                        <div class="settings-card-head">
+                            <div>
+                                <span class="settings-card-kicker">ADULT &amp; PRIVACY (18+)</span>
+                                <h2 id="settingsHeadingPrivacy">Private Vault &amp; Unrated</h2>
+                            </div>
+                            <span class="settings-card-badge ${explicitEnabled ? 'is-unlocked' : ''}">
+                                <i class="fas fa-${explicitEnabled ? 'lock-open' : 'shield-halved'}" aria-hidden="true"></i>
+                                ${explicitEnabled ? 'Unlocked' : 'Hidden'}
+                            </span>
+                        </div>
+
+                        <div class="settings-switch-list">
+                            <label class="settings-switch-row">
+                                <span class="settings-switch-copy">
+                                    <strong>Explicit Mode (18+ Vault)</strong>
+                                    <small>Stays completely hidden from Home, Browse, and Search.</small>
+                                </span>
+                                <input class="settings-switch-input" id="settingsExplicitMode" type="checkbox" ${explicitEnabled ? 'checked' : ''} onchange="handleExplicitModeToggle(this.checked)">
+                            </label>
+                            <label class="settings-switch-row">
+                                <span class="settings-switch-copy">
+                                    <strong>Safe Blur Preview</strong>
+                                    <small>Blur sensitive thumbnails until you explicitly tap to reveal.</small>
+                                </span>
+                                <input class="settings-switch-input" id="settingsExplicitBlur" type="checkbox" ${explicitBlur ? 'checked' : ''} onchange="setExplicitBlurPreference(this.checked)">
+                            </label>
+                        </div>
+
+                        <div class="settings-vault-actions">
+                            <button type="button" class="settings-tier-btn" onclick="showUnrated()">
+                                <i class="fas fa-fire-flame-curved" aria-hidden="true"></i><span>Open Unrated (18+ OTT)</span>
+                            </button>
+                            ${explicitEnabled ? `
+                                <button type="button" class="settings-tier-btn settings-tier-btn--vault" onclick="showExplicit()">
+                                    <i class="fas fa-lock-open" aria-hidden="true"></i><span>Open Private Vault</span>
+                                </button>
+                                <button type="button" class="settings-tier-btn settings-tier-btn--danger" onclick="lockExplicitVault()">
+                                    <i class="fas fa-lock" aria-hidden="true"></i><span>Lock Vault Now</span>
+                                </button>
+                            ` : ''}
+                        </div>
+                        <p class="settings-card-note">Private Vault is strictly accessible only from this dashboard after 18+ confirmation.</p>
+                    </section>
+
+                    <section class="settings-card" aria-labelledby="settingsHeadingHistory">
+                        <div class="settings-card-head">
+                            <div>
+                                <span class="settings-card-kicker">STORAGE &amp; RESUME</span>
+                                <h2 id="settingsHeadingHistory">History &amp; Local Data</h2>
+                            </div>
+                            <span class="settings-card-badge">${recentSearchCount} searches</span>
+                        </div>
+
+                        ${recentStripHtml}
+
+                        <div class="settings-data-actions">
+                            <button type="button" class="settings-action-row" onclick="clearWatchHistoryFromSettings()">
+                                <span><i class="fas fa-clock-rotate-left" aria-hidden="true"></i> Clear watch history</span>
+                                <small>${recentItems.length} item${recentItems.length === 1 ? '' : 's'}</small>
+                            </button>
+                            <button type="button" class="settings-action-row" onclick="clearSearchHistoryFromSettings()">
+                                <span><i class="fas fa-magnifying-glass" aria-hidden="true"></i> Clear recent searches</span>
+                                <small>${recentSearchCount} saved</small>
+                            </button>
+                            <button type="button" class="settings-action-row" onclick="resetDisplayPreferences()">
+                                <span><i class="fas fa-rotate-left" aria-hidden="true"></i> Reset display defaults</span>
+                                <small>Theme &amp; layout</small>
+                            </button>
+                        </div>
+                    </section>
+
+                    <section class="settings-card" aria-labelledby="settingsHeadingShortcuts">
+                        <div class="settings-card-head">
+                            <div>
+                                <span class="settings-card-kicker">WORKSPACE &amp; INFO</span>
+                                <h2 id="settingsHeadingShortcuts">Quick Access &amp; Legal</h2>
+                            </div>
+                        </div>
+
+                        <div class="settings-data-actions">
+                            <button type="button" class="settings-action-row" onclick="showMyList()">
+                                <span><i class="far fa-bookmark" aria-hidden="true"></i> Open My Watchlist</span>
+                                <i class="fas fa-chevron-right" aria-hidden="true"></i>
+                            </button>
+                            <button type="button" class="settings-action-row" onclick="showUpcoming()">
+                                <span><i class="far fa-calendar-check" aria-hidden="true"></i> Coming Soon Calendar</span>
+                                <i class="fas fa-chevron-right" aria-hidden="true"></i>
+                            </button>
+                            <button type="button" class="settings-action-row" onclick="showGlobalChat()">
+                                <span><i class="far fa-comments" aria-hidden="true"></i> Global Community Chat</span>
+                                <i class="fas fa-chevron-right" aria-hidden="true"></i>
+                            </button>
+                            <button type="button" class="settings-action-row" onclick="openDmcaFromSettings()">
+                                <span><i class="fas fa-scale-balanced" aria-hidden="true"></i> DMCA &amp; Copyright Policy</span>
+                                <i class="fas fa-chevron-right" aria-hidden="true"></i>
+                            </button>
+                            <button type="button" class="settings-action-row" onclick="showCredits()">
+                                <span><i class="fas fa-circle-info" aria-hidden="true"></i> About FlimfyBox &amp; TMDb Credits</span>
+                                <i class="fas fa-chevron-right" aria-hidden="true"></i>
+                            </button>
+                        </div>
+                    </section>
                 </div>
-                <label class="settings-toggle"><span>Rotate featured titles</span><input id="settingsAutoplay" type="checkbox" ${autoplay ? 'checked' : ''} onchange="localStorage.setItem('flimfybox-autoplay', this.checked ? 'on' : 'off'); showToast('Display preference saved')"></label>
-                <label class="settings-toggle"><span>Compact cards</span><input id="settingsCompact" type="checkbox" ${compact ? 'checked' : ''} onchange="localStorage.setItem('flimfybox-compact', this.checked ? 'on' : 'off'); document.body.classList.toggle('compact-cards', this.checked); showToast('Display preference saved')"></label>
-                <div class="settings-divider" role="separator"></div>
-                <span class="settings-label">Adult &amp; Privacy (18+)</span>
-                <label class="settings-toggle"><span>Explicit Mode (18+ Vault)</span><input id="settingsExplicitMode" type="checkbox" ${explicitEnabled ? 'checked' : ''} onchange="handleExplicitModeToggle(this.checked)"></label>
-                <label class="settings-toggle"><span>Safe Blur Preview (hide thumbnails)</span><input id="settingsExplicitBlur" type="checkbox" ${explicitBlur ? 'checked' : ''} onchange="setExplicitBlurPreference(this.checked)"></label>
-                <div class="settings-inline-actions">
-                    <button type="button" class="settings-tier-btn" onclick="showUnrated()"><i class="fas fa-fire-flame-curved" aria-hidden="true"></i> Open Unrated</button>
-                    ${explicitEnabled ? '<button type="button" class="settings-tier-btn settings-tier-btn--vault" onclick="showExplicit()"><i class="fas fa-lock-open" aria-hidden="true"></i> Open Private Vault</button>' : ''}
-                </div>
-                <p class="info-note">Private Vault never appears on Home, Browse, Search, or More — it can only be opened from inside Settings.</p>
-            `, 'sliders', '<button type="button" class="primary-action" onclick="closeInfoModal()">Done</button>');
+            `;
+        }
+
+        window.showSettings = function() {
+            closeDetails();
+            closeMorePanel();
+            closeInfoModal();
+            hideAllPrimaryScreens();
+            document.body.classList.add('screen-settings');
+            const settingsEl = document.getElementById('settingsContent');
+            if (settingsEl) settingsEl.style.display = 'block';
+            document.querySelectorAll('.sidebar-link').forEach(el => {
+                el.classList.toggle('active', el.dataset.sidebarRoute === 'settings');
+            });
+            document.querySelectorAll('.header-nav [data-nav], .bottom-nav .nav-item').forEach(el => el.classList.remove('active'));
+            renderSettingsDashboard();
+            window.scrollTo({ top: 0, behavior: 'auto' });
         };
 
         window.showCredits = function() {
@@ -1336,8 +1642,8 @@ const tg = window.Telegram?.WebApp || {
         document.body.classList.toggle('compact-cards', localStorage.getItem('flimfybox-compact') === 'on');
 
         function hideAllPrimaryScreens() {
-            document.body.classList.remove('screen-home', 'screen-explore', 'screen-search', 'screen-list', 'screen-unrated', 'screen-explicit');
-            ['mainContent', 'myListContent', 'searchResultsContent', 'exploreContent', 'unratedContent', 'explicitContent'].forEach(id => {
+            document.body.classList.remove('screen-home', 'screen-explore', 'screen-search', 'screen-list', 'screen-unrated', 'screen-explicit', 'screen-settings');
+            ['mainContent', 'myListContent', 'searchResultsContent', 'exploreContent', 'unratedContent', 'explicitContent', 'settingsContent'].forEach(id => {
                 const el = document.getElementById(id);
                 if (el) el.style.display = 'none';
             });
@@ -1853,13 +2159,11 @@ const tg = window.Telegram?.WebApp || {
             copy.classList.remove('changing');
             requestAnimationFrame(() => copy.classList.add('changing'));
             document.getElementById('heroTitle').innerText = movie.title;
-            const heroRating = parseFloat(movie.rating);
             const heroTypeLabel = window.FlimfyCinema?.isSeriesItem(movie) ? 'TV Series' : (movie.category || 'Film');
             document.getElementById('heroMeta').innerText = [
                 movie.year,
                 heroTypeLabel,
-                movie.language,
-                Number.isFinite(heroRating) && heroRating > 0 ? `★ ${heroRating.toFixed(1)}` : ''
+                movie.language
             ].filter(Boolean).join(' · ');
             document.getElementById('heroDescription').textContent = movie.description || movie.overview || `${movie.genre || movie.category || 'Something new'} for your next movie night. Open this title for its story and available files.`;
             document.querySelector('#heroSlider .eyebrow').innerText = window.FlimfyCinema?.isSeriesItem(movie) ? 'FEATURED SERIES' : 'TRENDING NOW';
@@ -2493,6 +2797,10 @@ const tg = window.Telegram?.WebApp || {
                     hasRating ? `★ ${ratingNum.toFixed(1)}` : '',
                     isSeries ? 'Series' : (m.year && String(m.year) !== '0' ? String(m.year) : '')
                 ].filter(Boolean).join(' · ');
+                const hoverSnippet = String(m.description || m.overview || '').replace(/\s+/g, ' ').trim();
+                const hoverSubtitle = hoverSnippet
+                    ? (hoverSnippet.length > 84 ? `${hoverSnippet.slice(0, 81).trim()}…` : hoverSnippet)
+                    : [m.genre || m.category, m.language].filter(Boolean).join(' · ');
                 const payload = encodeURIComponent(JSON.stringify(m)).replace(/'/g, '%27');
                 return `<button type="button" class="${cardClass}" aria-label="Open ${escapeHtml(m.title)}"
                     data-movie="${payload}" data-tmdb="${isTMDB}"
@@ -2502,8 +2810,15 @@ const tg = window.Telegram?.WebApp || {
                             onload="this.classList.add('is-loaded')"
                             onerror="this.onerror=null; this.src='${POSTER_PLACEHOLDER}'; this.classList.add('image-fallback','is-loaded')">
                         <span class="card-hover-veil" aria-hidden="true">
-                            ${hoverMeta ? `<span class="card-hover-score">${escapeHtml(hoverMeta)}</span>` : '<span></span>'}
-                            <span class="card-hover-cue"><i class="fas fa-arrow-up-right-from-square"></i></span>
+                            <span class="card-hover-copy">
+                                <strong class="card-hover-title">${escapeHtml(m.title)}</strong>
+                                ${hoverSubtitle ? `<span class="card-hover-desc">${escapeHtml(hoverSubtitle)}</span>` : ''}
+                                <span class="card-hover-meta-row">
+                                    ${hoverMeta ? `<span class="card-hover-score">${escapeHtml(hoverMeta)}</span>` : '<span></span>'}
+                                    <span class="card-hover-cue"><i class="fas fa-arrow-up-right-from-square"></i></span>
+                                </span>
+                                <span class="card-hover-watch"><i class="fas fa-play"></i> Watch</span>
+                            </span>
                         </span>
                     </span>
                     <div class="card-title">${escapeHtml(m.title)}</div>
@@ -2843,16 +3158,26 @@ document.addEventListener('keydown', (e) => {
         function applyDetailSynopsis(rawText) {
             const descNode = document.getElementById('dpDesc');
             const toggleBtn = document.getElementById('dpDescToggle');
-            if (!descNode) return;
+            const teaserNode = document.getElementById('dpVisionTeaser');
             const state = window.FlimfyCinema
                 ? window.FlimfyCinema.getSynopsisState(rawText)
                 : { text: String(rawText || '').trim() || 'Story details are not available yet.', canToggle: false };
-            descNode.innerText = state.text;
-            descNode.classList.toggle('is-clamped', state.canToggle);
+            if (descNode) {
+                descNode.innerText = state.text;
+                descNode.classList.toggle('is-clamped', state.canToggle);
+            }
             if (toggleBtn) {
                 toggleBtn.hidden = !state.canToggle;
                 toggleBtn.textContent = 'Read full synopsis';
                 toggleBtn.setAttribute('aria-expanded', 'false');
+            }
+            if (teaserNode) {
+                const clean = String(rawText || '').replace(/\s+/g, ' ').trim();
+                const isPlaceholder = !clean || /^(details and availability are loading|no description available|story details are not available)/i.test(clean);
+                if (!isPlaceholder) {
+                    teaserNode.textContent = clean;
+                    teaserNode.hidden = false;
+                }
             }
         }
 
@@ -2870,6 +3195,11 @@ document.addEventListener('keydown', (e) => {
             const wrap = document.getElementById('castSectionWrap');
             const container = document.getElementById('castSection');
             if (!container) return;
+            if (typeof window.__flimfyRenderTopCast === 'function') {
+                if (wrap) wrap.hidden = false;
+                window.__flimfyRenderTopCast(movie);
+                return;
+            }
             const credits = window.FlimfyCinema
                 ? window.FlimfyCinema.parseCredits(movie?.cast, movie?.director)
                 : [];
@@ -3152,6 +3482,14 @@ document.addEventListener('keydown', (e) => {
                 if (isCatalogued && flimfy?.can_review !== undefined) {
                     bindFlimfyReviewForm(container, movieId, movie, requestId, signal);
                 }
+                if (flimfy) {
+                    syncInlinePlayStoreReviewMeta(movieId, flimfy);
+                    if (!window.__flimfyMemberReviewsByMovie) window.__flimfyMemberReviewsByMovie = {};
+                    window.__flimfyMemberReviewsByMovie[String(movieId)] = Array.isArray(flimfy.reviews) ? flimfy.reviews : [];
+                    window.dispatchEvent(new CustomEvent('flimfy:member-reviews-loaded', {
+                        detail: { movieId: String(movieId), movie, reviews: flimfy.reviews || [] }
+                    }));
+                }
             };
             const persistFlimfyReviews = data => {
                 const value = {
@@ -3361,6 +3699,8 @@ document.addEventListener('keydown', (e) => {
             document.getElementById('dpSeasons').innerHTML = '';
             document.getElementById('dpLinks').innerHTML = '<div class="dl-heading">Loading available files…</div>';
             detailsPage.classList.add('open', 'is-loading');
+            window.__flimfyActiveDetailMovie = movie;
+            window.dispatchEvent(new CustomEvent('flimfy:details-open', { detail: { movie, initial: true } }));
             // The card already contains the title, poster, year, rating and genre.
             // Show that immediately while files/cast finish loading in the background.
             detailsPage.classList.remove('is-loading');
@@ -3371,6 +3711,7 @@ document.addEventListener('keydown', (e) => {
                     : IMAGE_FALLBACK_GRADIENT;
                 document.getElementById('dpFloatPoster').src = artworkUrl(movie.image);
                 document.getElementById('dpTitle').innerText = movie.title;
+                window.dispatchEvent(new CustomEvent('flimfy:details-open', { detail: { movie, initial: false } }));
                 setMovieDetailsMeta(movie);
                 applyDetailSynopsis(movie.description || 'No description available.');
                 renderDetailCastAndCrew(movie);
@@ -3423,6 +3764,8 @@ document.addEventListener('keydown', (e) => {
                             if (merged.title) {
                                 document.getElementById('dpTitle').innerText = merged.title;
                             }
+                            window.__flimfyActiveDetailMovie = merged;
+                            window.dispatchEvent(new CustomEvent('flimfy:details-open', { detail: { movie: merged, initial: false } }));
                             applyDetailSynopsis(merged.description || 'No description available.');
                             renderDetailCastAndCrew(merged);
                             const nowUpcoming = FlimfyUI.futureRelease(merged);
@@ -3522,6 +3865,8 @@ document.addEventListener('keydown', (e) => {
                             : IMAGE_FALLBACK_GRADIENT;
                         document.getElementById('dpFloatPoster').src = artworkUrl(m.image);
                         document.getElementById('dpTitle').innerText = m.title;
+                        window.__flimfyActiveDetailMovie = activeMovie;
+                        window.dispatchEvent(new CustomEvent('flimfy:details-open', { detail: { movie: activeMovie, initial: false } }));
                         applyDetailSynopsis(m.description || 'Story details are not available yet.');
                         renderDetailCastAndCrew(activeMovie);
                         renderDetailSimilarTitles(activeMovie);
@@ -3845,12 +4190,144 @@ document.addEventListener('keydown', (e) => {
                 <p class="community-rating-note">You can rate ${escapeHtml(title)} after it is released.</p>
             `;
         }
+        const PLAYSTORE_STAR_LABELS = ['', 'Poor', 'Fair', 'Good', 'Great', 'Masterpiece'];
+
+        function syncInlinePlayStoreReviewMeta(movieId, flimfyData) {
+                const container = document.getElementById('communityRating');
+                if (!container || String(container.dataset.movieId || '') !== String(movieId)) return;
+                const canReview = Boolean(flimfyData?.can_review);
+                const existingReview = String(flimfyData?.user_review || '');
+                container.dataset.canReview = canReview ? 'true' : 'false';
+                container.dataset.userReview = existingReview;
+                const label = container.querySelector('.playstore-review-label');
+                const input = container.querySelector('#flimfyInlineReviewInput');
+                const submitBtn = container.querySelector('.playstore-post-review-btn');
+                const readonlyNote = container.querySelector('.playstore-review-readonly');
+                const fieldsWrap = container.querySelector('.playstore-review-fields');
+                if (label) label.textContent = existingReview ? 'Update your review' : 'Write a review';
+                if (submitBtn) submitBtn.textContent = existingReview ? 'Update review' : 'Post review';
+                if (input && !input.value && existingReview) {
+                    input.value = existingReview;
+                }
+                if (fieldsWrap) fieldsWrap.hidden = !canReview;
+                if (readonlyNote) readonlyNote.hidden = canReview;
+        }
+
+        function updatePlayStoreDrawerVisibility(container, shouldShow, selectedStar) {
+                const drawer = container?.querySelector('.playstore-review-drawer');
+                if (!drawer) return;
+                const starVal = Number(selectedStar || container.dataset.selectedRating || 0);
+                const show = Boolean(shouldShow && starVal > 0);
+                drawer.hidden = !show;
+                drawer.classList.toggle('is-open', show);
+                const badge = drawer.querySelector('.playstore-review-star-badge');
+                if (badge && starVal > 0) {
+                    const word = PLAYSTORE_STAR_LABELS[starVal] || '';
+                    badge.textContent = word ? `${starVal} / 5 · ${word}` : `${starVal} / 5`;
+                }
+        }
+
+        async function submitPlayStoreRatingAndReview(movieId, container, requestId, signal) {
+                if (container.dataset.submitting === 'true') return;
+                const value = Number(container.dataset.selectedRating || 0);
+                const input = container.querySelector('#flimfyInlineReviewInput');
+                const status = container.querySelector('#flimfyInlineReviewStatus');
+                const postBtn = container.querySelector('.playstore-post-review-btn');
+                const saveOnlyBtn = container.querySelector('.community-rating-submit');
+                const review = String(input?.value || '').trim();
+
+                if (!value) {
+                    if (status) status.textContent = 'Tap a star rating first.';
+                    return;
+                }
+                if (review.length < 20 || review.length > 800) {
+                    if (status) status.textContent = 'Write between 20 and 800 characters, or tap "Save rating only".';
+                    input?.focus();
+                    return;
+                }
+
+                container.dataset.submitting = 'true';
+                container.querySelectorAll('.community-rating-star').forEach(b => { b.disabled = true; });
+                if (postBtn) postBtn.disabled = true;
+                if (saveOnlyBtn) saveOnlyBtn.disabled = true;
+                if (status) status.textContent = 'Posting your rating and review…';
+
+                try {
+                    const headers = { 'Content-Type': 'application/json', ...telegramAuthHeaders() };
+                    const ratingRes = await fetchWithTimeout(`/api/movie/${encodeURIComponent(movieId)}/rating`, {
+                        method: 'POST',
+                        signal,
+                        headers,
+                        body: JSON.stringify({ rating: value })
+                    });
+                    const ratingData = await ratingRes.json();
+                    if (!ratingRes.ok || ratingData.status !== 'success') {
+                        throw new Error(ratingData.message || 'Could not save your rating.');
+                    }
+                    const reviewRes = await fetchWithTimeout(`/api/movie/${encodeURIComponent(movieId)}/reviews`, {
+                        method: 'POST',
+                        signal,
+                        headers,
+                        body: JSON.stringify({ review })
+                    });
+                    const reviewData = await reviewRes.json();
+                    if (!reviewRes.ok || reviewData.status !== 'success') {
+                        throw new Error(reviewData.message || 'Could not post your review.');
+                    }
+                    if (requestId !== detailsRequestId || String(activeMovie?.id) !== String(movieId)) return;
+                    trackRecommendationEvent('rating_submitted', movieId, { rating: value });
+                    updateCommunityRating(container, ratingData, false);
+                    container.dataset.userReview = review;
+                    if (status) status.textContent = '✓ Your rating and review are live.';
+                    showToast('✓ Rating & review posted');
+                    if (activeMovie) {
+                        loadFlimfyCommunityReviews(activeMovie, requestId, signal, 0, null, true);
+                    }
+                } catch (error) {
+                    if (requestId !== detailsRequestId || isAbortError(error)) return;
+                    if (status) status.textContent = error.message || 'Could not post your review.';
+                    container.querySelectorAll('.community-rating-star').forEach(b => { b.disabled = container.dataset.canRate !== 'true'; });
+                } finally {
+                    container.dataset.submitting = 'false';
+                    if (postBtn) postBtn.disabled = false;
+                    if (saveOnlyBtn) saveOnlyBtn.disabled = container.dataset.canRate !== 'true' || !container.dataset.selectedRating;
+                }
+        }
+
         window.renderCommunityRating = function(movieId, title, requestId = detailsRequestId, signal = detailsController?.signal) {
                 const container = document.getElementById('communityRating');
                 if (!container) return;
                 container.dataset.movieId = String(movieId);
-                container.innerHTML = '<div class="community-rating-heading"><strong class="community-rating-title">Your rating</strong><span class="community-rating-note">Add your score</span></div><div class="community-rating-stars" role="group" aria-label="Your rating out of five"></div><button type="button" class="community-rating-submit" disabled>Save my rating <i class="fas fa-arrow-right"></i></button><div class="community-rating-summary" aria-live="polite">Loading rating controls…</div>';
                 container.dataset.selectedRating = '';
+                container.dataset.canReview = 'true';
+                container.dataset.userReview = '';
+                container.innerHTML = `
+                    <div class="community-rating-heading">
+                        <strong class="community-rating-title">Your rating</strong>
+                        <span class="community-rating-note">Tap a star to rate &amp; review</span>
+                    </div>
+                    <div class="community-rating-stars" role="group" aria-label="Your rating out of five"></div>
+                    <form class="flimfy-review-form playstore-review-drawer" hidden>
+                        <div class="playstore-review-head">
+                            <label class="playstore-review-label" for="flimfyInlineReviewInput">Write a review</label>
+                            <span class="playstore-review-star-badge" aria-live="polite"></span>
+                        </div>
+                        <div class="playstore-review-fields">
+                            <textarea class="flimfy-review-input" id="flimfyInlineReviewInput" name="review" rows="4" maxlength="800" placeholder="What stayed with you after watching?" aria-describedby="flimfyInlineReviewHelp flimfyInlineReviewStatus"></textarea>
+                            <p class="flimfy-review-help" id="flimfyInlineReviewHelp">20–800 characters. Your first name is shown with your review.</p>
+                            <p class="flimfy-review-status" id="flimfyInlineReviewStatus" aria-live="polite"></p>
+                            <div class="playstore-review-actions">
+                                <button type="submit" class="flimfy-review-submit playstore-post-review-btn">Post review</button>
+                                <button type="button" class="community-rating-submit playstore-save-stars-btn" disabled>Save rating only <i class="fas fa-arrow-right"></i></button>
+                            </div>
+                        </div>
+                        <div class="playstore-review-readonly" hidden>
+                            <p class="flimfy-review-readonly">Open FlimfyBox in Telegram to post or update your review.</p>
+                            <button type="button" class="community-rating-submit playstore-save-stars-only-btn" disabled>Save my rating <i class="fas fa-arrow-right"></i></button>
+                        </div>
+                    </form>
+                    <div class="community-rating-summary" aria-live="polite">Loading rating controls…</div>
+                `;
                 const stars = container.querySelector('.community-rating-stars');
                 for (let value = 1; value <= 5; value += 1) {
                     const button = document.createElement('button');
@@ -3865,10 +4342,14 @@ document.addEventListener('keydown', (e) => {
                     button.addEventListener('click', () => selectCommunityRating(value, container));
                     stars.appendChild(button);
                 }
-                container.querySelector('.community-rating-submit').addEventListener(
-                    'click',
-                    () => submitCommunityRating(movieId, container)
-                );
+                const drawerForm = container.querySelector('.playstore-review-drawer');
+                drawerForm?.addEventListener('submit', (event) => {
+                    event.preventDefault();
+                    submitPlayStoreRatingAndReview(movieId, container, requestId, signal);
+                });
+                container.querySelectorAll('.community-rating-submit').forEach((btn) => {
+                    btn.addEventListener('click', () => submitCommunityRating(movieId, container));
+                });
                 return fetchWithTimeout(`/api/movie/${encodeURIComponent(movieId)}/rating`, {
                     signal,
                     headers: telegramAuthHeaders()
@@ -3877,7 +4358,7 @@ document.addEventListener('keydown', (e) => {
                     .then(({ ok, data }) => {
                         if (!ok || data.status !== 'success') throw new Error(data.message || 'Rating unavailable');
                         if (requestId !== detailsRequestId || String(activeMovie?.id) !== String(movieId)) return;
-                        updateCommunityRating(container, data);
+                        updateCommunityRating(container, data, false);
                     })
                     .catch(error => {
                         if (requestId !== detailsRequestId || isAbortError(error)) return;
@@ -3906,17 +4387,20 @@ document.addEventListener('keydown', (e) => {
                 container.dataset.selectedRating = String(value);
                 previewCommunityStars(container, value);
                 container.querySelectorAll('.community-rating-star').forEach(button => {
+                    button.classList.toggle('selected', Number(button.dataset.rating) <= value);
                     button.setAttribute('aria-pressed', Number(button.dataset.rating) === value ? 'true' : 'false');
                 });
-                const submit = container.querySelector('.community-rating-submit');
-                if (submit) {
+                container.querySelectorAll('.community-rating-submit').forEach((submit) => {
                     submit.disabled = container.dataset.canRate !== 'true';
-                    submit.innerHTML = `${container.dataset.hasRating === 'true' ? 'Update my rating' : 'Save my rating'} <i class="fas fa-arrow-right"></i>`;
-                }
+                    submit.innerHTML = `${container.dataset.hasRating === 'true' ? 'Update rating only' : 'Save rating only'} <i class="fas fa-arrow-right"></i>`;
+                });
+                const status = container.querySelector('#flimfyInlineReviewStatus');
+                if (status) status.textContent = '';
+                updatePlayStoreDrawerVisibility(container, true, value);
                 const summary = container.querySelector('.community-rating-summary');
-                if (summary) summary.textContent = `You selected ${value} / 5. Tap ${container.dataset.hasRating === 'true' ? 'Update' : 'Save'} my rating to submit it.`;
+                if (summary) summary.textContent = `You selected ${value} / 5 — write a quick review above or tap Save rating only.`;
         }
-        function updateCommunityRating(container, data) {
+        function updateCommunityRating(container, data, keepDrawerOpen = false) {
                 const own = data.user_rating;
                 const canRate = Boolean(data.can_rate);
                 container.dataset.canRate = canRate ? 'true' : 'false';
@@ -3924,16 +4408,17 @@ document.addEventListener('keydown', (e) => {
                 container.querySelectorAll('.community-rating-star').forEach((button) => {
                     const selected = own && Number(button.dataset.rating) <= own;
                     button.classList.toggle('selected', Boolean(selected));
+                    button.classList.remove('preview');
                     button.textContent = selected ? '★' : '☆';
                     button.setAttribute('aria-pressed', own && Number(button.dataset.rating) === Number(own) ? 'true' : 'false');
                     button.disabled = !canRate;
                 });
                 container.dataset.selectedRating = data.user_rating ? String(data.user_rating) : '';
-                const submit = container.querySelector('.community-rating-submit');
-                if (submit) {
+                container.querySelectorAll('.community-rating-submit').forEach((submit) => {
                     submit.disabled = !canRate || !data.user_rating;
-                    submit.innerHTML = `${data.user_rating ? 'Update my rating' : 'Save my rating'} <i class="fas fa-arrow-right"></i>`;
-                }
+                    submit.innerHTML = `${data.user_rating ? 'Update rating only' : 'Save rating only'} <i class="fas fa-arrow-right"></i>`;
+                });
+                updatePlayStoreDrawerVisibility(container, keepDrawerOpen, data.user_rating);
                 const summary = container.querySelector('.community-rating-summary');
                 if (summary) {
                     const count = Number(data.count) || 0;
@@ -3957,8 +4442,7 @@ document.addEventListener('keydown', (e) => {
                 }
                 container.dataset.submitting = 'true';
                 container.querySelectorAll('.community-rating-star').forEach(button => { button.disabled = true; });
-                const submit = container.querySelector('.community-rating-submit');
-                if (submit) submit.disabled = true;
+                container.querySelectorAll('.community-rating-submit').forEach((submit) => { submit.disabled = true; });
                 const summary = container.querySelector('.community-rating-summary');
                 if (summary) summary.textContent = 'Saving your rating…';
                 return fetchWithTimeout(`/api/movie/${encodeURIComponent(movieId)}/rating`, {
@@ -3974,7 +4458,8 @@ document.addEventListener('keydown', (e) => {
                         if (String(container.dataset.movieId || '') !== String(movieId)
                             || String(activeMovie?.id || '') !== String(movieId)) return;
                         trackRecommendationEvent('rating_submitted', movieId, { rating: value });
-                        updateCommunityRating(container, data);
+                        updateCommunityRating(container, data, false);
+                        showToast('✓ Rating saved');
                     })
                     .catch(error => {
                         if (String(container.dataset.movieId || '') !== String(movieId)
@@ -3982,8 +4467,9 @@ document.addEventListener('keydown', (e) => {
                         const summary = container.querySelector('.community-rating-summary');
                         if (summary) summary.textContent = error.message;
                         container.querySelectorAll('.community-rating-star').forEach(button => { button.disabled = container.dataset.canRate !== 'true'; });
-                        const submit = container.querySelector('.community-rating-submit');
-                        if (submit) submit.disabled = container.dataset.canRate !== 'true' || !container.dataset.selectedRating;
+                        container.querySelectorAll('.community-rating-submit').forEach((submit) => {
+                            submit.disabled = container.dataset.canRate !== 'true' || !container.dataset.selectedRating;
+                        });
                     })
                     .finally(() => { container.dataset.submitting = 'false'; });
         }
@@ -4144,6 +4630,8 @@ document.addEventListener('keydown', (e) => {
 
         window.closeDetails = function() {
             document.getElementById('detailsPage').classList.remove('open');
+            window.__flimfyActiveDetailMovie = null;
+            window.dispatchEvent(new CustomEvent('flimfy:details-close'));
             if (detailsController) detailsController.abort();
             detailsRequestId++;
             closeTrailer();

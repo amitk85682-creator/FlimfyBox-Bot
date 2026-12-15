@@ -23,9 +23,10 @@
         const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
         return date > today;
     }
-    function themePreference(value) { return ['dark', 'light', 'system'].includes(value) ? value : 'dark'; }
+    function themePreference(value) { return ['dark', 'light', 'glass', 'system'].includes(value) ? value : 'dark'; }
     function resolveTheme(value, systemDark) {
         const pref = themePreference(value);
+        if (pref === 'glass') return 'light';
         return pref === 'system' ? (systemDark ? 'dark' : 'light') : pref;
     }
     function availabilityLabel(movie) {
@@ -53,11 +54,14 @@
     api.applyTheme = function (value, persist = true) {
         preference = themePreference(value);
         const theme = resolveTheme(preference, media.matches);
+        const look = preference === 'glass' ? 'glass' : 'default';
         const html = root.document.documentElement;
         html.dataset.theme = theme;
+        html.dataset.look = look;
         html.dataset.themePreference = preference;
         html.style.colorScheme = theme;
-        root.document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#0c0e17' : '#f6f7fb');
+        const themeColor = look === 'glass' ? '#e6eff9' : (theme === 'dark' ? '#0c0e17' : '#f6f7fb');
+        root.document.querySelector('meta[name="theme-color"]')?.setAttribute('content', themeColor);
         if (persist) { try { root.localStorage.setItem('flimfybox-theme', preference); } catch (_) {} }
         root.document.querySelectorAll('[data-theme-choice]').forEach(button => {
             const selected = button.dataset.themeChoice === preference;

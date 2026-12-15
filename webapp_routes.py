@@ -3524,10 +3524,31 @@ def register_webapp_routes(
         if not TMDB_API_KEY:
             return jsonify({'status': 'error', 'message': 'TMDb metadata is not configured'}), 503
 
+        def _pick_best_tmdb_logo(images_obj):
+            logos = (images_obj or {}).get('logos') or []
+            best_path = None
+            best_score = -1.0
+            for item in logos:
+                if not isinstance(item, dict) or not item.get('file_path'):
+                    continue
+                fp = str(item['file_path'])
+                lang = str(item.get('iso_639_1') or '')
+                ar = float(item.get('aspect_ratio') or 1.0)
+                votes = float(item.get('vote_average') or 0.0)
+                count = float(item.get('vote_count') or 0.0)
+                lang_score = 40.0 if lang == 'en' else (22.0 if lang in ('', 'null') else (18.0 if lang == 'hi' else 5.0))
+                shape_score = 20.0 if 1.4 <= ar <= 6.0 else (8.0 if ar >= 1.0 else 0.0)
+                fmt_score = 10.0 if fp.lower().endswith('.png') else 0.0
+                score = lang_score + shape_score + fmt_score + votes * 2.0 + min(count, 25.0) * 0.4
+                if score > best_score:
+                    best_score = score
+                    best_path = fp
+            return f"https://image.tmdb.org/t/p/w500{best_path}" if best_path else None
+
         data, _hit = tmdb_cached_request(
             f'/{media_type}/{tmdb_id}',
-            {'append_to_response': 'credits,videos,external_ids'},
-            f'tmdb-title-details:v1:{media_type}:{tmdb_id}',
+            {'append_to_response': 'credits,videos,external_ids,images', 'include_image_language': 'en,hi,null'},
+            f'tmdb-title-details:v2:{media_type}:{tmdb_id}',
             ttl_seconds=3600,
             attempts=2,
             request_timeout=5,
@@ -3551,6 +3572,7 @@ def register_webapp_routes(
             f"https://image.tmdb.org/t/p/w500{backdrop_path}" if backdrop_path else '/static/miniapp/poster-placeholder.svg'
         )
         backdrop_url = f"https://image.tmdb.org/t/p/w1280{backdrop_path}" if backdrop_path else poster_url
+        logo_url = _pick_best_tmdb_logo(data.get('images'))
 
         genres = [g.get('name') for g in (data.get('genres') or []) if isinstance(g, dict) and g.get('name')]
         cast_rows = ((data.get('credits') or {}).get('cast') or [])[:10]
@@ -3586,6 +3608,7 @@ def register_webapp_routes(
             'first_air_date': release_date if media_type == 'tv' else '',
             'image': poster_url,
             'backdrop': backdrop_url,
+            'logo_url': logo_url,
             'rating': rating_str,
             'genre': ', '.join(genres) if genres else '',
             'category': 'TV Series' if media_type == 'tv' else 'Movie',
@@ -3604,6 +3627,181 @@ def register_webapp_routes(
             'files': [],
         }
         return jsonify({'status': 'success', 'movie': movie_payload})
+
+    def _resolve_title_media_dict(title, year='', raw_type='', tmdb_id=0):
+        title = (title or '').strip()
+        year = re.sub(r'[^0-9]', '', str(year or ''))[:4]
+        raw_type = str(raw_type or '').lower()
+        preferred_type = 'tv' if ('tv' in raw_type or 'series' in raw_type) else 'movie'
+        try:
+            tmdb_id = int(tmdb_id or 0)
+        except (TypeError, ValueError):
+            tmdb_id = 0
+
+        if not TMDB_API_KEY or (not title and tmdb_id <= 0):
+            return {'logo_url': None, 'trailer_key': None, 'backdrop_url': None}
+
+        resolved_type = preferred_type
+        if tmdb_id <= 0:
+            search_params = {'query': title}
+            if year:
+                search_params['first_air_date_year' if preferred_type == 'tv' else 'year'] = year
+            search_data, _ = tmdb_cached_request(
+                f'/search/{preferred_type}',
+                search_params,
+                f'title-media-search:{preferred_type}:{title.lower()}:{year}',
+                ttl_seconds=86400,
+                attempts=1,
+                request_timeout=4,
+            )
+            results = (search_data or {}).get('results') or []
+            if not results:
+                multi_data, _ = tmdb_cached_request(
+                    '/search/multi',
+                    {'query': title},
+                    f'title-media-multi:{title.lower()}',
+                    ttl_seconds=86400,
+                    attempts=1,
+                    request_timeout=4,
+                )
+                results = [r for r in ((multi_data or {}).get('results') or []) if isinstance(r, dict) and r.get('media_type') in {'movie', 'tv'}]
+                if results:
+                    resolved_type = results[0].get('media_type', preferred_type)
+            if results and isinstance(results[0], dict):
+                tmdb_id = int(results[0].get('id') or 0)
+
+        if tmdb_id <= 0:
+            return {'logo_url': None, 'trailer_key': None, 'backdrop_url': None}
+
+        detail_data, _ = tmdb_cached_request(
+            f'/{resolved_type}/{tmdb_id}',
+            {'append_to_response': 'images,videos,credits,reviews', 'include_image_language': 'en,hi,null'},
+            f'title-media-detail:v2:{resolved_type}:{tmdb_id}',
+            ttl_seconds=86400,
+            attempts=1,
+            request_timeout=4,
+        )
+        if not isinstance(detail_data, dict):
+            return {'logo_url': None, 'trailer_key': None, 'backdrop_url': None, 'cast': [], 'reviews': []}
+
+        logos = ((detail_data.get('images') or {}).get('logos') or [])
+        best_path = None
+        best_score = -1.0
+        for item in logos:
+            if not isinstance(item, dict) or not item.get('file_path'):
+                continue
+            fp = str(item['file_path'])
+            lang = str(item.get('iso_639_1') or '')
+            ar = float(item.get('aspect_ratio') or 1.0)
+            votes = float(item.get('vote_average') or 0.0)
+            count = float(item.get('vote_count') or 0.0)
+            lang_score = 40.0 if lang == 'en' else (22.0 if lang in ('', 'null') else (18.0 if lang == 'hi' else 5.0))
+            shape_score = 20.0 if 1.4 <= ar <= 6.0 else (8.0 if ar >= 1.0 else 0.0)
+            score = lang_score + shape_score + (10.0 if fp.lower().endswith('.png') else 0.0) + votes * 2.0 + min(count, 25.0) * 0.4
+            if score > best_score:
+                best_score = score
+                best_path = fp
+
+        videos = ((detail_data.get('videos') or {}).get('results') or [])
+        trailer_key = None
+        for v in videos:
+            if isinstance(v, dict) and v.get('site') == 'YouTube' and v.get('type') == 'Trailer' and v.get('key'):
+                trailer_key = v['key']
+                break
+        if not trailer_key:
+            for v in videos:
+                if isinstance(v, dict) and v.get('site') == 'YouTube' and v.get('type') == 'Teaser' and v.get('key'):
+                    trailer_key = v['key']
+                    break
+
+        credits_obj = detail_data.get('credits') or {}
+        cast_list = []
+        for p in (credits_obj.get('cast') or [])[:12]:
+            if isinstance(p, dict) and p.get('name'):
+                pp = p.get('profile_path')
+                cast_list.append({
+                    'name': str(p['name']).strip(),
+                    'character': str(p.get('character') or '').strip(),
+                    'profile_url': f'https://image.tmdb.org/t/p/w185{pp}' if pp else None,
+                })
+        director = None
+        for c in (credits_obj.get('crew') or []):
+            if isinstance(c, dict) and c.get('job') == 'Director' and c.get('name'):
+                director = str(c['name']).strip()
+                break
+        if not director and isinstance(detail_data.get('created_by'), list) and detail_data['created_by']:
+            director = str((detail_data['created_by'][0] or {}).get('name') or '').strip() or None
+
+        review_list = []
+        for r in ((detail_data.get('reviews') or {}).get('results') or [])[:6]:
+            if not isinstance(r, dict) or not r.get('content'):
+                continue
+            ad = r.get('author_details') or {}
+            av = str(ad.get('avatar_path') or '').strip()
+            av_url = None
+            if av.startswith('/http://') or av.startswith('/https://'):
+                av_url = av[1:]
+            elif av.startswith('http://') or av.startswith('https://'):
+                av_url = av
+            elif av.startswith('/'):
+                av_url = f'https://image.tmdb.org/t/p/w185{av}'
+            rating_val = ad.get('rating')
+            try:
+                rating_num = float(rating_val) if rating_val is not None else None
+            except (TypeError, ValueError):
+                rating_num = None
+            review_list.append({
+                'author': str(ad.get('name') or r.get('author') or 'Film Critic').strip(),
+                'avatar_url': av_url,
+                'rating': rating_num,
+                'content': re.sub(r'\s+', ' ', str(r['content'])).strip()[:420],
+                'created_at': str(r.get('created_at') or ''),
+            })
+
+        bp = detail_data.get('backdrop_path')
+        vote_avg = detail_data.get('vote_average')
+        vote_cnt = detail_data.get('vote_count')
+        return {
+            'tmdb_id': tmdb_id,
+            'media_type': resolved_type,
+            'logo_url': f'https://image.tmdb.org/t/p/w500{best_path}' if best_path else None,
+            'trailer_key': trailer_key,
+            'backdrop_url': f'https://image.tmdb.org/t/p/w1280{bp}' if bp else None,
+            'vote_average': round(float(vote_avg), 1) if vote_avg else None,
+            'vote_count': int(vote_cnt) if vote_cnt else None,
+            'director': director,
+            'cast': cast_list,
+            'reviews': review_list,
+        }
+
+    @flask_app.route('/api/title-media', methods=['GET'])
+    def get_title_media():
+        payload = _resolve_title_media_dict(
+            request.args.get('title') or '',
+            request.args.get('year') or '',
+            request.args.get('media_type') or '',
+            request.args.get('tmdb_id') or 0,
+        )
+        return jsonify({'status': 'success', **payload})
+
+    @flask_app.route('/api/title-media/batch', methods=['POST'])
+    def post_title_media_batch():
+        body = request.get_json(silent=True) or {}
+        raw_items = body.get('items') if isinstance(body.get('items'), list) else []
+        results = {}
+        for item in raw_items[:24]:
+            if not isinstance(item, dict):
+                continue
+            key = str(item.get('key') or '').strip()
+            if not key:
+                continue
+            results[key] = _resolve_title_media_dict(
+                item.get('title') or '',
+                item.get('year') or '',
+                item.get('media_type') or '',
+                item.get('tmdb_id') or 0,
+            )
+        return jsonify({'status': 'success', 'results': results})
 
     @flask_app.route('/api/movie/<int:movie_id>/rating', methods=['POST'])
     def submit_movie_rating(movie_id):
