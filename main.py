@@ -9929,12 +9929,78 @@ def _format_file_link_label(file_size, title, extra_info, quality, language=""):
     return " | ".join(part for part in parts if part)
 
 
+def _extract_search_season_episode(query: str):
+    """Extract (clean_title, season_num, episode_num) from queries like 'reacher s05e01' or 'reacher s5'."""
+    raw = str(query or "").strip()
+    if not raw:
+        return "", None, None
+    se_match = re.search(
+        r"(?i)\b(?:s(?:eason)?\s*0*(\d{1,2})\s*[-._ ]*\s*(?:e(?:p(?:isode)?)?|ep)\s*0*(\d{1,3}))\b",
+        raw,
+    )
+    if se_match:
+        s_num = int(se_match.group(1))
+        e_num = int(se_match.group(2))
+        cleaned = (raw[:se_match.start()] + " " + raw[se_match.end():]).strip(" -_.")
+        cleaned = re.sub(r"\s+", " ", cleaned).strip()
+        return (cleaned or raw), s_num, e_num
+
+    s_only_match = re.search(r"(?i)\b(?:season\s*0*(\d{1,2})|s0*(\d{1,2}))\b", raw)
+    if s_only_match:
+        s_num = int(s_only_match.group(1) or s_only_match.group(2))
+        cleaned = (raw[:s_only_match.start()] + " " + raw[s_only_match.end():]).strip(" -_.")
+        cleaned = re.sub(r"\s+", " ", cleaned).strip()
+        return (cleaned or raw), s_num, None
+
+    return raw, None, None
+
+
+def _filter_qualities_by_season_episode(qualities, target_season=None, target_episode=None):
+    """Filter movie_files tuples by (target_season, target_episode). Returns (matched, match_kind)."""
+    if not qualities or target_season is None:
+        return qualities, "full"
+
+    season_matches = []
+    episode_matches = []
+    for f_data in qualities:
+        q_txt = str(f_data[0] if len(f_data) > 0 else "")
+        e_txt = str(f_data[5] if len(f_data) > 5 else "")
+        hay = f"{e_txt} {q_txt}".upper()
+
+        s_match = re.search(r"\bS(?:EASON)?\s*0*(\d{1,2})(?=\b|E|EP|P|\s|$)", hay)
+        f_season = int(s_match.group(1)) if s_match else None
+        if f_season != target_season:
+            continue
+
+        season_matches.append(f_data)
+        if target_episode is not None:
+            range_m = re.search(
+                r"\b(?:S\s*0*\d+\s*)?(?:E(?:PISODE)?|EP)\s*0*(\d{1,3})\s*[-~]\s*(?:E(?:PISODE)?|EP)?\s*0*(\d{1,3})\b",
+                hay,
+            )
+            if range_m:
+                if int(range_m.group(1)) <= target_episode <= int(range_m.group(2)):
+                    episode_matches.append(f_data)
+                    continue
+            single_m = re.search(r"\b(?:S\s*0*\d+\s*)?(?:E(?:PISODE)?|EP)\s*0*(\d{1,3})\b", hay)
+            if single_m and int(single_m.group(1)) == target_episode:
+                episode_matches.append(f_data)
+
+    if target_episode is not None and episode_matches:
+        return episode_matches, "exact_episode"
+    if season_matches:
+        return season_matches, "season_only"
+    return qualities, "none"
+
+
 async def process_movie_exact_match(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
     movie_id: int,
     title: str,
     timing: Optional[dict] = None,
+    target_season: Optional[int] = None,
+    target_episode: Optional[int] = None,
 ):
     delivery_start = time.perf_counter() if SEARCH_TIMING_ENABLED else None
     qualities, (category, poster_url) = await run_interactive(
@@ -9957,14 +10023,31 @@ async def process_movie_exact_match(
     if not bot_info.username:
         bot_info = await context.bot.get_me()
     bot_username = bot_info.username
+    displayed_qualities, match_kind = _filter_qualities_by_season_episode(
+        qualities, target_season=target_season, target_episode=target_episode
+    )
+    display_title = title
+    status_note = ""
+    if match_kind == "exact_episode" and target_season is not None and target_episode is not None:
+        display_title = f"{title} — S{target_season:02d}E{target_episode:02d}"
+    elif match_kind == "season_only" and target_season is not None:
+        display_title = f"{title} — Season {target_season}"
+        if target_episode is not None:
+            status_note = f"ℹ️ <i>S{target_season:02d}E{target_episode:02d} abhi available nahi hai — Season {target_season} ke files niche hain:</i>\n\n"
+    elif match_kind == "none" and target_season is not None:
+        req_lbl = f"S{target_season:02d}E{target_episode:02d}" if target_episode is not None else f"Season {target_season}"
+        status_note = f"ℹ️ <i>{req_lbl} abhi available nahi hai — available seasons/files niche hain:</i>\n\n"
+
     file_list_text = _format_requested_files_header(
-        title,
-        qualities,
+        display_title,
+        displayed_qualities,
         update.effective_user,
         bot_info,
     )
+    if status_note:
+        file_list_text += status_note
     
-    for idx, file_data in enumerate(qualities[:10], start=1):
+    for idx, file_data in enumerate(displayed_qualities[:10], start=1):
         quality = file_data[0]
         file_size = file_data[3] if len(file_data) > 3 else "Unknown Size"
         lang_name = str(file_data[4]).strip() if len(file_data) > 4 and file_data[4] else ""
@@ -9976,16 +10059,17 @@ async def process_movie_exact_match(
         file_list_text += f"<b>{idx}.</b> <b><a href='https://t.me/{bot_username}?start=file_{movie_id}_{real_idx}'>{label}</a></b>\n\n"
 
     limit = 10
-    total_pages = (len(qualities) + limit - 1) // limit if qualities else 1
+    total_pages = (len(displayed_qualities) + limit - 1) // limit if displayed_qualities else 1
     context.user_data['active_filter'] = None
     
-    current_files = qualities[:limit]
+    current_files = displayed_qualities[:limit]
     keyboard_markup = create_quality_selection_keyboard(
         movie_id=movie_id, 
         view="main", 
         page=1, 
         total_pages=total_pages, 
-        current_files=current_files
+        current_files=current_files,
+        season_view=(match_kind in ("exact_episode", "season_only")),
     )
     
     # File links are the result. Do not delay them for remote poster downloads,
@@ -10068,10 +10152,12 @@ async def search_movies(update: Update, context: ContextTypes.DEFAULT_TYPE, quer
         # caching transient DB outages.
         if SEARCH_TIMING_ENABLED:
             times['before_first_db'] = time.perf_counter()
-        short_prefix_query = len(_normalize_search_text(search_term)) < 3
+        clean_search_title, req_season, req_episode = _extract_search_season_episode(search_term)
+        effective_search_term = clean_search_title if (req_season is not None and clean_search_title) else search_term
+        short_prefix_query = len(_normalize_search_text(effective_search_term)) < 3
         movies, db_error = await run_interactive(
             search_movies_catalog,
-            search_term,
+            effective_search_term,
             limit=100,
             include_fuzzy=not short_prefix_query,
         )
@@ -10147,7 +10233,7 @@ async def search_movies(update: Update, context: ContextTypes.DEFAULT_TYPE, quer
             return # <--- YAHAN SE MAIN_MENU HATA DIYA HAI
 
         # 3. Found
-        chosen_movie = _select_single_search_result(query, movies)
+        chosen_movie = _select_single_search_result(effective_search_term, movies)
         
         if chosen_movie:
             movie_id, title, url, file_id = chosen_movie[:4]
@@ -10158,11 +10244,12 @@ async def search_movies(update: Update, context: ContextTypes.DEFAULT_TYPE, quer
                 movie_id=movie_id,
                 metadata={'query': search_term[:200], 'title': title},
             )
-            # Exact match par qualities menu dikhao
+            # Exact match par qualities menu dikhao (with season/episode deep-jump if requested)
             if SEARCH_TIMING_ENABLED:
                 times['exact_match_decision'] = time.perf_counter()
             await process_movie_exact_match(
-                update, context, movie_id, title, timing=times
+                update, context, movie_id, title, timing=times,
+                target_season=req_season, target_episode=req_episode,
             )
             return
 
@@ -23616,8 +23703,10 @@ async def handle_group_message(update: Update, context: ContextTypes.DEFAULT_TYP
         return
 
     # 3. 🚀 FAST SEARCH CALL (Indexed SQL + alias lookup, no cache poisoning on DB error)
+    clean_group_title, req_season, req_episode = _extract_search_season_episode(text)
+    effective_group_query = clean_group_title if (req_season is not None and clean_group_title) else text
     movies, _db_error = await run_interactive(
-        search_movies_catalog, text, limit=100, include_fuzzy=False
+        search_movies_catalog, effective_group_query, limit=100, include_fuzzy=False
     )
     schedule_recommendation_event(
         user_id=update.effective_user.id if update.effective_user else None,
@@ -23632,7 +23721,7 @@ async def handle_group_message(update: Update, context: ContextTypes.DEFAULT_TYP
         return
 
     # 4. Results mil gaye, ab show karo
-    chosen_movie = _select_single_search_result(text, movies)
+    chosen_movie = _select_single_search_result(effective_group_query, movies)
     
     if chosen_movie:
         movie_id, title, url, file_id = chosen_movie[:4]
@@ -23643,8 +23732,11 @@ async def handle_group_message(update: Update, context: ContextTypes.DEFAULT_TYP
             movie_id=movie_id,
             metadata={'query': text[:200], 'title': title, 'chat_id': update.effective_chat.id},
         )
-        # Exact match par qualities menu dikhao
-        await process_movie_exact_match(update, context, movie_id, title)
+        # Exact match par qualities menu dikhao (with season/episode deep-jump if requested)
+        await process_movie_exact_match(
+            update, context, movie_id, title,
+            target_season=req_season, target_episode=req_episode,
+        )
         return
 
     context.user_data['search_results'] = movies
