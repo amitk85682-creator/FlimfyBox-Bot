@@ -12794,27 +12794,180 @@ def get_readable_file_size(size_in_bytes):
 # ============================================================================
 # 🎬 BATCH ID COMMAND (Fully Automatic via TMDB/IMDb)
 # ============================================================================
+def _parse_provider_id_input(raw_arg: str):
+    """Parse IMDb ID/URL or TMDb ID/URL into ('imdb', tt_id) or ('tmdb', (media_hint, numeric_id))."""
+    raw = str(raw_arg or "").strip()
+    if not raw:
+        return None, None
+    imdb_m = re.search(r"\b(tt\d{5,10})\b", raw, re.IGNORECASE)
+    if imdb_m:
+        return "imdb", imdb_m.group(1).lower()
+    tmdb_url_m = re.search(r"themoviedb\.org/(movie|tv)/(\d+)", raw, re.IGNORECASE)
+    if tmdb_url_m:
+        return "tmdb", (tmdb_url_m.group(1).lower(), int(tmdb_url_m.group(2)))
+    tmdb_pref_m = re.match(r"^(?:tmdb[:/\s]+)?(movie|tv)[:/\s]+(\d+)$", raw, re.IGNORECASE)
+    if tmdb_pref_m:
+        return "tmdb", (tmdb_pref_m.group(1).lower(), int(tmdb_pref_m.group(2)))
+    tmdb_num_m = re.match(r"^(?:tmdb[:/\s]+)?(\d{1,10})$", raw, re.IGNORECASE)
+    if tmdb_num_m:
+        return "tmdb", (None, int(tmdb_num_m.group(1)))
+    return None, None
+
+
+def _fetch_tmdb_details_by_id(tmdb_id: int, media_hint: str = None):
+    """Fetch 9-tuple + (tmdb_id, cast_str, trailer_key) directly from TMDb by numeric ID."""
+    if not TMDB_API_KEY or not tmdb_id:
+        return None
+    endpoints = [media_hint] if media_hint in ("movie", "tv") else ["movie", "tv"]
+    for ep in endpoints:
+        try:
+            resp = requests.get(
+                f"https://api.themoviedb.org/3/{ep}/{int(tmdb_id)}",
+                params={"api_key": TMDB_API_KEY, "append_to_response": "credits,external_ids,videos"},
+                timeout=10,
+            )
+            if getattr(resp, "status_code", 200) >= 400:
+                continue
+            det = resp.json() or {}
+            if not det.get("id"):
+                continue
+            title = det.get("title") or det.get("name") or "Unknown"
+            raw_date = str(det.get("release_date") or det.get("first_air_date") or "")[:4]
+            year = int(raw_date) if raw_date.isdigit() else 0
+            genres_list = [g.get("name") for g in (det.get("genres") or []) if isinstance(g, dict) and g.get("name")]
+            genre = ", ".join(genres_list[:3]) if genres_list else "Drama"
+            rating = str(round(det.get("vote_average", 0), 1)) if det.get("vote_average") else "N/A"
+            plot = det.get("overview") or "No story available."
+            poster_path = det.get("poster_path")
+            poster_url = normalize_artwork_url(f"https://image.tmdb.org/t/p/original{poster_path}" if poster_path else None)
+            ext = det.get("external_ids") or {}
+            imdb_id = ext.get("imdb_id") or det.get("imdb_id")
+            orig_lang = str(det.get("original_language") or "").strip().lower()
+            origin_countries = {str(c).strip().upper() for c in (det.get("origin_country") or []) if str(c).strip()}
+            is_anime = any(g.lower() == "animation" for g in genres_list) and (orig_lang == "ja" or "JP" in origin_countries)
+            category = "Anime" if is_anime else ("Web Series" if ep == "tv" else "Movies")
+            cast_items = (det.get("credits") or {}).get("cast") or []
+            cast_str = ", ".join(c.get("name") for c in cast_items[:5] if isinstance(c, dict) and c.get("name"))
+            trailer_key = None
+            for vid in (det.get("videos") or {}).get("results") or []:
+                if isinstance(vid, dict) and vid.get("site") == "YouTube" and vid.get("key") and vid.get("type") in ("Trailer", "Teaser"):
+                    trailer_key = normalize_trailer_key(vid["key"])
+                    break
+            seasons_data = {}
+            if ep == "tv":
+                for s in det.get("seasons") or []:
+                    s_num = str(s.get("season_number", ""))
+                    if s_num and s_num != "0":
+                        s_air = str(s.get("air_date") or "")
+                        s_yr = s_air[:4]
+                        seasons_data[s_num] = {
+                            "year": int(s_yr) if s_yr.isdigit() else 0,
+                            "poster": f"https://image.tmdb.org/t/p/original{s['poster_path']}" if s.get("poster_path") else None,
+                            "air_date": s_air,
+                            "episode_count": s.get("episode_count", 0),
+                            "episodes": {},
+                        }
+            return {
+                "tuple": (title, year, poster_url, genre, imdb_id, rating, plot, category, seasons_data),
+                "tmdb_id": int(det["id"]),
+                "cast_str": cast_str,
+                "trailer_key": trailer_key,
+            }
+        except Exception:
+            continue
+    return None
+
+
 async def batch_id_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id not in ADMIN_IDS: return
     if not context.args:
-        await update.message.reply_text("❌ Usage: `/batchid tt1234567`")
+        await update.message.reply_text(
+            "❌ Usage: `/batchid tt1234567` ya `/batchid 123456` (IMDb / TMDb ID ya URL)",
+            parse_mode='Markdown',
+        )
         return
-        
-    imdb_id = context.args[0].strip()
-    status_msg = await update.message.reply_text(f"⏳ Extracting all details for {imdb_id}...")
+
+    kind, parsed_val = _parse_provider_id_input(" ".join(context.args))
+    if not kind:
+        await update.message.reply_text(
+            "❌ Valid IMDb (`tt1234567`) ya TMDb (`123456`, `tv/123456`, URL) dein.",
+            parse_mode='Markdown',
+        )
+        return
+
+    coordinator_session = batch_upload_coordinator._sessions.get(update.effective_user.id)
+    if (
+        coordinator_session
+        and (
+            coordinator_session.get("start_failed")
+            or coordinator_session.get("kind") != "movie"
+            or coordinator_session.get("finalization_started")
+        )
+    ):
+        coordinator_session = None
+
+    if _has_valid_active_movie_batch() or SUPER_BATCH_SESSION.get("active"):
+        if coordinator_session and coordinator_session.get("starting"):
+            batch_upload_coordinator.mark_failed(update.effective_user.id, coordinator_session)
+        active_cmd = "/superdone ya /cancelsuperbatch" if SUPER_BATCH_SESSION.get("active") else "/done ya /cancelbatch"
+        await update.message.reply_text(
+            f"❌ Ek batch pehle se active hai. Pehle `{active_cmd}` use karke usse clear karein.",
+            parse_mode='Markdown',
+        )
+        return
+
+    raw_id_display = parsed_val if kind == "imdb" else f"TMDb:{parsed_val[1]}"
+    status_msg = await update.message.reply_text(f"⏳ Extracting all details for {raw_id_display}...")
     
     try:
-        # 1. Metadata + Poster
-        data = await run_async(fetch_movie_metadata, imdb_id)
-        if not data:
-            await status_msg.edit_text("❌ IMDb से डेटा नहीं मिला। API Key चेक करें।")
-            return
-        
-        title, year, poster, genre, imdb_id_f, rating, plot, category, seasons_data = data
+        # 1. Metadata + Poster (IMDb with TMDb fallback, OR direct TMDb ID)
+        tmdb_id = None
+        cast_str = ""
+        trailer_key = None
+        if kind == "imdb":
+            imdb_id = parsed_val
+            data = await run_async(fetch_movie_metadata, imdb_id)
+            if not data and TMDB_API_KEY:
+                # Fallback to TMDb /find when OMDb is 401/unavailable
+                find_resp = await run_async(_tmdb_find_by_imdb_id, imdb_id, 10)
+                if isinstance(find_resp, dict):
+                    if find_resp.get("movie_results"):
+                        res_obj = await run_async(_fetch_tmdb_details_by_id, find_resp["movie_results"][0].get("id"), "movie")
+                        if res_obj:
+                            data = res_obj["tuple"]
+                            tmdb_id = res_obj["tmdb_id"]
+                            cast_str = res_obj["cast_str"]
+                            trailer_key = res_obj["trailer_key"]
+                    elif find_resp.get("tv_results"):
+                        res_obj = await run_async(_fetch_tmdb_details_by_id, find_resp["tv_results"][0].get("id"), "tv")
+                        if res_obj:
+                            data = res_obj["tuple"]
+                            tmdb_id = res_obj["tmdb_id"]
+                            cast_str = res_obj["cast_str"]
+                            trailer_key = res_obj["trailer_key"]
+            if not data:
+                if coordinator_session and coordinator_session.get("starting"):
+                    batch_upload_coordinator.mark_failed(update.effective_user.id, coordinator_session)
+                await status_msg.edit_text("❌ IMDb/TMDb se is ID ka data nahi mila.")
+                return
+            title, year, poster, genre, imdb_id_f, rating, plot, category, seasons_data = data
+            imdb_id_f = imdb_id_f or imdb_id
+        else:
+            media_hint, numeric_tmdb_id = parsed_val
+            res_obj = await run_async(_fetch_tmdb_details_by_id, numeric_tmdb_id, media_hint)
+            if not res_obj:
+                if coordinator_session and coordinator_session.get("starting"):
+                    batch_upload_coordinator.mark_failed(update.effective_user.id, coordinator_session)
+                await status_msg.edit_text("❌ TMDb se is ID ka data nahi mila. (Series ho to `tv/ID` try karein)")
+                return
+            title, year, poster, genre, imdb_id_f, rating, plot, category, seasons_data = res_obj["tuple"]
+            tmdb_id = res_obj["tmdb_id"]
+            cast_str = res_obj["cast_str"]
+            trailer_key = res_obj["trailer_key"]
+
         seasons_data = normalize_seasons_data(seasons_data)
-        tmdb_id = await run_async(
-            resolve_tmdb_id_from_imdb, imdb_id_f, category
-        )
+        if not tmdb_id and imdb_id_f:
+            tmdb_id = await run_async(resolve_tmdb_id_from_imdb, imdb_id_f, category)
         category, content_type = normalize_catalog_labels(
             category=category,
             language="Hindi",
@@ -12823,13 +12976,15 @@ async def batch_id_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             title=title,
         )
         
-        # 2. Cast/Stars लाना
-        cast_str = await run_async(fetch_cast_from_imdb, imdb_id_f, 5)
+        # 2. Cast/Stars लाना (if not already populated from TMDb)
+        if not cast_str and imdb_id_f:
+            cast_str = await run_async(fetch_cast_from_imdb, imdb_id_f, 5)
         
         # 3. DB Insertion (All Fields)
-        trailer_key = await run_async(
-            resolve_trailer_key, title, year, imdb_id_f, content_type, title
-        )
+        if not trailer_key:
+            trailer_key = await run_async(
+                resolve_trailer_key, title, year, imdb_id_f, content_type, title
+            )
         trailer_key = normalize_trailer_key(trailer_key)
         poster = normalize_artwork_url(poster)
         conn = get_db_connection()
