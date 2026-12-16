@@ -2829,12 +2829,23 @@ async def fallback_extraction(caption_text):
         text = clean_telegram_text(caption_text.strip())
         original = text
 
-        # 1. Remove obvious group prefixes and promotional words
-        text = re.sub(r'(?i)^(join\s+)?@\w+\s*', '', text)  # JOIN @channel ko udayega
+        # 1. Remove obvious group prefixes, @handles (even when joined by _), and piracy site prefixes
+        text = re.sub(r'(?i)^(join\s+)?@[a-z0-9]+(?:[_\-.]+|\s+)', '', text)
         text = re.sub(r'(?i)^join\s+', '', text)            # Sirf JOIN likha ho toh udayega
         text = re.sub(r'^\{[^}]+\}\s*', '', text)           # {@Royal_Backup2} ko udayega
-        text = re.sub(r'^@\w+\s+', '', text)                # @MRKUPDATES4U6 ko udayega
+        text = re.sub(r'^@[a-z0-9_]+\s+', '', text)         # @MRKUPDATES4U6 ko udayega
         text = re.sub(r'^\[[^\]]+\]\s*', '', text)          # [Group] ko udayega
+        text = re.sub(
+            r'(?i)^(?:www\.)?(?:'
+            r'filmy4wap|filmyzilla|filmywap|vegamovies|hdhub4u|hub4u|katmoviehd|ssrmovies|'
+            r'pagalworld|9xmovies|bolly4u|skymovieshd|mkvcinemas|downloadhub|worldfree4u|'
+            r'123mkv|tamilrockers|movierulz|jiorockers|desiremovies|khatrimaza|okkhatrimaza|'
+            r'extramovies|moviesflix|themoviesflix|hdmovie2|movies4u|uhdmovies|olamovies|'
+            r'cinevood|mkvking|toonworld4all|animesalt'
+            r')(?:\s*[.\-]?\s*(?:xyz|com|in|net|org|fun|lol|vip|site|club|icu|pro|live|cc|to|me|tv|co|info))*\b[\s._\-:|]*',
+            '',
+            text,
+        ).strip()
 
         # SubsPlease releases encode episodes as "- 01v2" without S01.
         # Normalize that distinctive prefix format before generic movie parsing.

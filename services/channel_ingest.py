@@ -44,7 +44,16 @@ _NORMAL_CLEAN_RE = re.compile(
     r")\b"
 )
 _SEASON_EP_RE = re.compile(r"(?i)\b(?:s\d{1,2}\s*e\d{1,3}|s\d{1,2}|season\s*\d{1,2}|ep(?:isode)?\s*\d{1,3}|vol(?:ume)?\s*\d{1,2})\b.*$")
-_HANDLE_OR_URL_RE = re.compile(r"(?i)(?:https?://\S+|t\.me/\S+|@[a-z0-9_]{3,})")
+_HANDLE_OR_URL_RE = re.compile(r"(?i)(?:https?://\S+|t\.me/\S+|@[a-z0-9]+(?:\s|$|(?=[_\-.])))")
+_PIRACY_SITE_PREFIX_RE = re.compile(
+    r"(?i)^(?:www\.)?(?:"
+    r"filmy4wap|filmyzilla|filmywap|vegamovies|hdhub4u|hub4u|katmoviehd|ssrmovies|"
+    r"pagalworld|9xmovies|bolly4u|skymovieshd|mkvcinemas|downloadhub|worldfree4u|"
+    r"123mkv|tamilrockers|movierulz|jiorockers|desiremovies|khatrimaza|okkhatrimaza|"
+    r"extramovies|moviesflix|themoviesflix|hdmovie2|movies4u|uhdmovies|olamovies|"
+    r"cinevood|mkvking|psa|yify|yts|rarbg|pahe|toonworld4all|animesalt"
+    r")(?:\s*[.\-]?\s*(?:xyz|com|in|net|org|fun|lol|vip|site|club|icu|pro|live|cc|to|me|tv|co|info))*\b[\s._\-:|]*"
+)
 _YEAR_RE = re.compile(r"\b(19\d{2}|20\d{2})\b")
 _SIZE_RE = re.compile(r"(?i)\b\d+(?:\.\d+)?\s*(?:gb|mb|kb)\b")
 _EXT_RE = re.compile(r"(?i)\.(?:mkv|mp4|avi|mov|wmv|flv|webm|m4v|ts|mpeg|mpg)$")
@@ -259,7 +268,8 @@ def _clean_normal_title_and_year(raw_text: str) -> Tuple[str, str]:
         cleaned = _HANDLE_OR_URL_RE.sub(" ", candidate)
         cleaned = _EXT_RE.sub("", cleaned)
         cleaned = re.sub(r"[\[\](){}|•✦★🎬🔥🔞📦👉]+", " ", cleaned)
-        cleaned = re.sub(r"[._]+", " ", cleaned)
+        cleaned = re.sub(r"[._]+", " ", cleaned).strip()
+        cleaned = _PIRACY_SITE_PREFIX_RE.sub("", cleaned).strip()
         cleaned = _SIZE_RE.sub(" ", cleaned)
 
         year = ""
