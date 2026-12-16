@@ -3609,6 +3609,9 @@ document.addEventListener('keydown', (e) => {
                 panel.hidden = !isActive;
                 if (panel.classList) panel.classList.toggle('is-active', isActive);
             });
+            if ((normalized === 'rating' || normalized === 'reviews') && typeof window.__flimfyStartDetailEnhancements === 'function') {
+                window.__flimfyStartDetailEnhancements();
+            }
             return normalized;
         };
 
@@ -3839,20 +3842,32 @@ document.addEventListener('keydown', (e) => {
                 : fetchLocalMovieDetails();
 
             let detailEnhancementsStarted = false;
+            let detailEnhancementsTimer = null;
             const startDetailEnhancements = () => {
+                if (detailEnhancementsTimer) {
+                    clearTimeout(detailEnhancementsTimer);
+                    detailEnhancementsTimer = null;
+                }
                 if (detailEnhancementsStarted || requestId !== detailsRequestId || detailsController.signal.aborted) return;
                 detailEnhancementsStarted = true;
                 renderCommunityRating(movie.id, movie.title || 'this title', requestId, detailsController.signal);
                 loadMovieRatingSources(movie, isTMDB, requestId, detailsController.signal);
                 loadFlimfyCommunityReviews(movie, requestId, detailsController.signal);
             };
+            window.__flimfyStartDetailEnhancements = startDetailEnhancements;
+            detailsController.signal.addEventListener('abort', () => {
+                if (detailEnhancementsTimer) {
+                    clearTimeout(detailEnhancementsTimer);
+                    detailEnhancementsTimer = null;
+                }
+            }, { once: true });
 
             detailsRequest
                 .then(data => {
                     if (requestId !== detailsRequestId || String(activeMovie?.id) !== String(id)) return;
-                    // Finish the title/files request before spending connections
-                    // on independent rating and review panels.
-                    startDetailEnhancements();
+                    // Defer secondary Rating/Reviews tab fetches slightly so Download tab
+                    // & files render without Waitress/DB contention; tab switch triggers immediately.
+                    detailEnhancementsTimer = setTimeout(startDetailEnhancements, 800);
                     if (data.status === 'success') {
                         const m = data.movie;
                         movieDetailsCache.set(String(id), { movie: m, cachedAt: Date.now() });

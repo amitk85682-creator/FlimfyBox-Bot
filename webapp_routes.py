@@ -3842,13 +3842,21 @@ def register_webapp_routes(
         finally:
             close_db_connection(conn)
 
+    movie_details_ttl_cache = {}
+    movie_details_ttl_lock = threading.Lock()
+    MOVIE_DETAILS_TTL_SECONDS = 30
+    MOVIE_DETAILS_CACHE_MAX = 128
+
     @flask_app.route('/api/movie/<int:movie_id>', methods=['GET'])
     @singleflight_movie_details
     def get_movie_details(movie_id):
         if movie_id <= 0:
             return jsonify({'status': 'error', 'message': 'Movie not found'}), 404
-        # Details include live movie_files rows. Do not serve a stale cached
-        # response that was generated before files finished being ingested.
+        now_ts = time.monotonic()
+        with movie_details_ttl_lock:
+            cached_entry = movie_details_ttl_cache.get(movie_id)
+            if cached_entry and (now_ts - cached_entry[0]) < MOVIE_DETAILS_TTL_SECONDS:
+                return jsonify({'status': 'success', 'movie': cached_entry[1]})
         conn = get_db_connection()
         if not conn:
             return jsonify({'status': 'error', 'message': 'Database connection failed'}), 500
@@ -3917,6 +3925,12 @@ def register_webapp_routes(
             # block the local detail response. A poster is a reliable backdrop
             # fallback, while saved trailer keys remain available immediately.
             result = {'status': 'success', 'movie': movie}
+            if movie.get('is_available'):
+                with movie_details_ttl_lock:
+                    if len(movie_details_ttl_cache) >= MOVIE_DETAILS_CACHE_MAX:
+                        oldest_key = min(movie_details_ttl_cache, key=lambda k: movie_details_ttl_cache[k][0])
+                        movie_details_ttl_cache.pop(oldest_key, None)
+                    movie_details_ttl_cache[movie_id] = (time.monotonic(), movie)
             return jsonify(result)
         except Exception as e:
             logger.error(f"Error in /api/movie/{movie_id}: {e}")
