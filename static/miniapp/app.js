@@ -115,8 +115,7 @@ const tg = window.Telegram?.WebApp || {
 
         function parseMiniAppEpisodeMetadata(value) {
             const text = String(value || '').toUpperCase();
-            const seasonMatch = text.match(/\bS(?:EASON)?\s*0*(\d+)\b/);
-            const season = seasonMatch ? parseInt(seasonMatch[1], 10) : null;
+            const seasonMatch = text.match(/\bS(?:EASON)?\s*0*(\d+)(?=\b|E|EP|P|\s|$)/);
             const rangeMatch = text.match(
                 /\b(?:S\s*0*\d+\s*)?(?:E(?:PISODE)?|EP)\s*0*(\d+)\s*(?:[-~]\s*(?:E(?:PISODE)?|EP)?\s*0*(\d+))\b/
             );
@@ -127,6 +126,9 @@ const tg = window.Telegram?.WebApp || {
                 ? parseInt(rangeMatch[1], 10)
                 : (singleMatch ? parseInt(singleMatch[1], 10) : null);
             const episodeEnd = rangeMatch ? parseInt(rangeMatch[2], 10) : null;
+            const season = seasonMatch
+                ? parseInt(seasonMatch[1], 10)
+                : (episodeStart !== null ? 1 : null);
             return { season, episodeStart, episodeEnd };
         }
 
