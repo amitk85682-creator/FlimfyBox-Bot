@@ -8760,6 +8760,8 @@ async def send_movie_to_user(update: Update, context: ContextTypes.DEFAULT_TYPE,
         join_keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("➡️ Join Channel", url=FILMFYBOX_CHANNEL_URL)]])
 
         sent_msg = None
+        permanent_copy_dead = False
+        permanent_file_dead = False
         if url and ("t.me/c/" in url or "t.me/" in url) and "http" in url:
             try:
                 clean_url = url.strip()
@@ -8780,6 +8782,9 @@ async def send_movie_to_user(update: Update, context: ContextTypes.DEFAULT_TYPE,
                     reply_markup=join_keyboard
                 ))
             except Exception as e:
+                err_low = str(e).lower()
+                if any(tok in err_low for tok in ("message to copy not found", "message_id_invalid", "message can't be copied")):
+                    permanent_copy_dead = True
                 logger.error(f"Copy link failed: {e}")
 
         if not sent_msg and file_id:
@@ -8792,7 +8797,7 @@ async def send_movie_to_user(update: Update, context: ContextTypes.DEFAULT_TYPE,
                     parse_mode='HTML',
                     reply_markup=join_keyboard
                 ))
-            except telegram.error.BadRequest:
+            except telegram.error.BadRequest as video_err:
                 try:
                     sent_msg = await safe_send(lambda: context.bot.send_document(
                         chat_id=target_chat_id,
@@ -8802,7 +8807,47 @@ async def send_movie_to_user(update: Update, context: ContextTypes.DEFAULT_TYPE,
                         reply_markup=join_keyboard
                     ))
                 except Exception as e:
+                    err_low = f"{video_err} {e}".lower()
+                    if any(tok in err_low for tok in ("wrong file identifier", "wrong remote file", "file_id")):
+                        permanent_file_dead = True
                     logger.error(f"Send Document failed: {e}")
+
+        if not sent_msg and (permanent_copy_dead or permanent_file_dead) and (not url or permanent_copy_dead or "t.me/" not in str(url)) and (not file_id or permanent_file_dead):
+            def _prune_dead_file_row():
+                c = get_background_db_connection() or get_db_connection()
+                if not c:
+                    return
+                try:
+                    with c.cursor() as cur:
+                        cur.execute(
+                            """
+                            DELETE FROM movie_files
+                            WHERE movie_id = %s
+                              AND (
+                                  (%s IS NOT NULL AND url = %s)
+                                  OR (%s IS NOT NULL AND file_id = %s)
+                              )
+                            """,
+                            (
+                                movie_id,
+                                str(url).strip() if url else None,
+                                str(url).strip() if url else None,
+                                str(file_id).strip() if file_id else None,
+                                str(file_id).strip() if file_id else None,
+                            ),
+                        )
+                        removed = cur.rowcount or 0
+                    c.commit()
+                    if removed:
+                        logger.warning("🧹 Auto-pruned %s permanently dead movie_files row(s) for movie_id=%s", removed, movie_id)
+                except Exception:
+                    try:
+                        c.rollback()
+                    except Exception:
+                        pass
+                finally:
+                    close_db_connection(c)
+            await run_async(_prune_dead_file_row)
 
         if not sent_msg and url and "http" in url and "t.me" not in url:
              sent_msg = await safe_send(lambda: context.bot.send_message(
