@@ -4782,7 +4782,16 @@ def _select_single_search_result(query, movies):
     normalized_title = _normalize_search_text(candidate[1])
     if normalized_query and normalized_title == normalized_query:
         return candidate
-    return candidate if fuzz.WRatio(normalized_query, normalized_title) >= 62 else None
+
+    # Never auto-open a mismatched sequel/part when user explicitly typed a number (e.g. 'Sidelined 3' vs 'Sidelined')
+    query_nums = set(re.findall(r'\b(\d{1,2})\b', str(query or '')))
+    title_nums = set(re.findall(r'\b(\d{1,2})\b', str(candidate[1] or '')))
+    if query_nums and not query_nums.issubset(title_nums):
+        return None
+
+    # Allow typo-tolerant auto-select (e.g. 'spiderman: barnd new day' -> 'Spider-Man: Brand New Day' ~95%),
+    # while blocking unrelated subtitles/sequels (e.g. 'Sidelined 3: end game' -> 'Sidelined: The QB and Me' ~44%).
+    return candidate if fuzz.ratio(normalized_query, normalized_title) >= 82 else None
 
 
 def get_google_title_suggestions(query: str, limit: int = 3):
