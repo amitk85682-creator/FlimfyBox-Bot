@@ -24803,6 +24803,65 @@ def _ingest_fetch_movie_record(movie_id: int):
         close_db_connection(conn)
 
 
+def _resolve_post_ott_and_runtime(movie_info: dict, saved_labels: list, items: list):
+    """Best-effort OTT platform (filename + TMDb IN watch/providers) and runtime ('2h 21m') lookup."""
+    hay = " ".join(
+        [str(l or "") for l in (saved_labels or [])]
+        + [str(it.get("file_name") or "") + " " + str(it.get("caption") or "") for it in (items or [])]
+    ).lower()
+
+    ott = ""
+    for pattern, label in (
+        (r"\b(?:nf|netflix)\b", "Netflix"),
+        (r"\b(?:amzn|amazon|prime\s*video)\b", "Prime Video"),
+        (r"\b(?:jiohotstar|dsnp|hotstar|disney\+?)\b", "JioHotstar"),
+        (r"\b(?:zee5)\b", "ZEE5"),
+        (r"\b(?:sonyliv|sony\s*liv)\b", "SonyLIV"),
+        (r"\b(?:jiocinema|jc)\b", "JioCinema"),
+        (r"\b(?:aha)\b", "Aha"),
+        (r"\b(?:mxplayer|mx\s*player)\b", "MX Player"),
+        (r"\b(?:atvp|apple\s*tv\+?)\b", "Apple TV+"),
+    ):
+        if re.search(pattern, hay, re.IGNORECASE):
+            ott = label
+            break
+
+    runtime_str = ""
+    tmdb_id = str(movie_info.get("tmdb_id") or "").strip()
+    if tmdb_id.isdigit() and int(tmdb_id) > 0 and TMDB_API_KEY:
+        ct_low = str(movie_info.get("content_type") or movie_info.get("category") or "").lower()
+        ep_type = "tv" if ("series" in ct_low or "tv" in ct_low) else "movie"
+        try:
+            resp = requests.get(
+                f"https://api.themoviedb.org/3/{ep_type}/{tmdb_id}",
+                params={"api_key": TMDB_API_KEY, "append_to_response": "watch/providers"},
+                timeout=4,
+            )
+            if getattr(resp, "status_code", 200) == 200:
+                data = resp.json() or {}
+                mins = 0
+                if ep_type == "movie":
+                    mins = int(data.get("runtime") or 0)
+                else:
+                    ep_rt = data.get("episode_run_time") or []
+                    if isinstance(ep_rt, list) and ep_rt:
+                        mins = int(ep_rt[0] or 0)
+                    if not mins and isinstance(data.get("last_episode_to_air"), dict):
+                        mins = int(data["last_episode_to_air"].get("runtime") or 0)
+                if mins > 0:
+                    h, m = divmod(mins, 60)
+                    runtime_str = f"{h}h {m}m" if h and m else (f"{h}h" if h else f"{m}m")
+                if not ott:
+                    in_prov = (((data.get("watch/providers") or {}).get("results") or {}).get("IN") or {})
+                    flat = in_prov.get("flatrate") or in_prov.get("free") or in_prov.get("ads") or []
+                    if flat and isinstance(flat[0], dict) and flat[0].get("provider_name"):
+                        ott = str(flat[0]["provider_name"]).strip()
+        except Exception:
+            pass
+
+    return ott or None, runtime_str or None
+
+
 async def _ingest_publish_normal_post(
     bot,
     movie_info: dict,
@@ -24875,6 +24934,14 @@ async def _ingest_publish_normal_post(
             lang_tokens.append("Multi Audio")
     dynamic_audio = ", ".join(lang_tokens) if lang_tokens else movie_lang
 
+    try:
+        detected_ott, detected_runtime = await asyncio.wait_for(
+            run_async(_resolve_post_ott_and_runtime, movie_info, saved_labels, items),
+            timeout=6,
+        )
+    except Exception:
+        detected_ott, detected_runtime = None, None
+
     caption = build_cinema_channel_caption(
         title=title,
         year=year,
@@ -24885,6 +24952,8 @@ async def _ingest_publish_normal_post(
         imdb_id=imdb_id,
         tmdb_id=movie_info.get("tmdb_id"),
         content_type=movie_info.get("content_type") or category,
+        ott=detected_ott,
+        runtime=detected_runtime,
     )
     secure_url = f"https://flimfybox-bot-yht0.onrender.com/watch/{movie_id}"
     post_keyboard = InlineKeyboardMarkup([
