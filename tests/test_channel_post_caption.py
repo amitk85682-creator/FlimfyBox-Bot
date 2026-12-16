@@ -34,16 +34,14 @@ class ChannelPostCaptionTests(unittest.TestCase):
             resolutions=["1080p", "720p", "480p"],
             rating="N/A",
         )
-        self.assertTrue(caption.startswith("<blockquote>"))
-        self.assertTrue(caption.endswith("</blockquote>"))
-        self.assertIn("🎬 <b>MAATRUBHUMI</b> <code>(2026)</code>", caption)
-        self.assertIn("✦ <b>Genre:</b> Action • Drama • History", caption)
-        self.assertIn("✦ <b>Audio:</b> Hindi", caption)
-        self.assertIn(
-            "✦ <b>Quality:</b> <code>1080p</code> • <code>720p</code> • <code>480p</code> <i>(V2 HQ-HDTC)</i>",
-            caption,
-        )
-        self.assertIn("✦ <b>IMDb:</b> ★ Pending", caption)
+        self.assertIn("<b>MAATRUBHUMI (2026)</b>", caption)
+        self.assertNotIn("🎬 <b>MAATRUBHUMI", caption)
+        self.assertIn("<blockquote>🎭 <b>Genre:</b> Action • Drama • History", caption)
+        self.assertIn("🍿 <b>OTT :</b> N/A", caption)
+        self.assertIn("⏱️ <b>RUNTIME :</b> N/A", caption)
+        self.assertIn("🎬 <b>Quality:</b> <code>1080p</code>, <code>720p</code>, <code>480p</code>", caption)
+        self.assertIn("🔉 <b>Audio:</b> Hindi", caption)
+        self.assertIn("🌟 <b>IMDB/TMDB:</b> ★ Pending</blockquote>", caption)
         self.assertNotIn("N/A/10", caption)
         self.assertIn("<a href='https://t.me/FlimfyBoxBackUp'>Join FlimfyBox Backup</a>", caption)
         self.assertIn("<b>⬇ Tap below to download</b>", caption)
@@ -55,13 +53,19 @@ class ChannelPostCaptionTests(unittest.TestCase):
             year="N/A",
             genre="Animation, Comedy",
             language="Hindi + English",
-            resolutions="1080p | 720p",
+            resolutions="480p | 720p | 1080p | WEB-DL",
             rating="8.4/10",
+            imdb_id="tt1361336",
+            runtime="1h 41m",
+            ott="JioCinema",
         )
-        self.assertIn("🎬 <b>TOM &amp; JERRY &lt;SPECIAL&gt;</b>\n\n", caption)
+        self.assertIn("<a href='https://www.imdb.com/title/tt1361336/'><b>TOM &amp; JERRY &lt;SPECIAL&gt;</b></a>", caption)
         self.assertNotIn("(N/A)", caption)
-        self.assertIn("✦ <b>IMDb:</b> ★ 8.4/10", caption)
-        self.assertIn("<code>1080p</code> • <code>720p</code>", caption)
+        self.assertIn("🍿 <b>OTT :</b> JioCinema", caption)
+        self.assertIn("⏱️ <b>RUNTIME :</b> 1h 41m", caption)
+        self.assertIn("🔉 <b>Audio:</b> Hindi, English", caption)
+        self.assertIn("🌟 <b>IMDB/TMDB:</b> 8.4/10", caption)
+        self.assertIn("<code>480p</code>, <code>720p</code>, <code>1080p</code>, <code>WEB-DL</code>", caption)
 
     def test_adult_icon_override(self):
         caption = self.build_caption(
@@ -73,7 +77,7 @@ class ChannelPostCaptionTests(unittest.TestCase):
             rating=None,
             icon="🔞",
         )
-        self.assertIn("🔞 <b>MARHAM</b> <code>(2026)</code>", caption)
+        self.assertIn("🔞 <b>MARHAM (2026)</b>", caption)
 
     def test_note_and_extra_html_support(self):
         caption = self.build_caption(

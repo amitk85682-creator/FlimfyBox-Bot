@@ -554,7 +554,7 @@ async def post_to_topic_command(update: Update, context: ContextTypes.DEFAULT_TY
             InlineKeyboardButton("📤 Click Here To Download 📤", url=secure_url)
         ],
         [
-            InlineKeyboardButton("Join Channel", url=FILMFYBOX_CHANNEL_URL)
+            InlineKeyboardButton("🍿 All Movies / Series", url=WEB_APP_URL)
         ]
     ])
 
@@ -856,20 +856,42 @@ def build_cinema_channel_caption(
     language=None,
     resolutions=None,
     rating=None,
-    quality_tag="V2 HQ-HDTC",
-    icon="🎬",
+    quality_tag="",
+    icon="",
     backup_url=None,
     note=None,
     extra_html=None,
+    imdb_id=None,
+    tmdb_id=None,
+    content_type=None,
+    ott=None,
+    runtime=None,
 ):
-    """Build Option 1 (Cinema Minimal) Telegram HTML channel post caption."""
+    """Build Telegram HTML channel post caption with clickable title, quoted metadata, and dynamic audio/quality."""
     raw_title = str(title or "Unknown Title").strip()
     safe_title = html_escape(raw_title.upper())
 
     raw_year = str(year or "").strip()
     year_part = ""
     if raw_year and raw_year.lower() not in {"n/a", "none", "null", "unknown", "0"}:
-        year_part = f" <code>({html_escape(raw_year)})</code>"
+        year_part = f" ({html_escape(raw_year)})"
+
+    raw_imdb = str(imdb_id or "").strip()
+    raw_tmdb = str(tmdb_id or "").strip()
+    title_link = ""
+    if re.fullmatch(r"tt\d{5,10}", raw_imdb):
+        title_link = f"https://www.imdb.com/title/{raw_imdb}/"
+    elif raw_tmdb.isdigit() and int(raw_tmdb) > 0:
+        ct_low = str(content_type or "").strip().lower()
+        tmdb_kind = "tv" if ("series" in ct_low or "tv" in ct_low) else "movie"
+        title_link = f"https://www.themoviedb.org/{tmdb_kind}/{raw_tmdb}"
+
+    icon_prefix = f"{html_escape(str(icon).strip())} " if str(icon or "").strip() else ""
+    title_inner = f"<b>{safe_title}{year_part}</b>"
+    title_line = (
+        f"{icon_prefix}<a href='{html_escape(title_link, quote=True)}'>{title_inner}</a>"
+        if title_link else f"{icon_prefix}{title_inner}"
+    )
 
     raw_genre = str(genre or "").strip()
     genre_items = [
@@ -882,7 +904,13 @@ def build_cinema_channel_caption(
     raw_lang = str(language or "").strip()
     if not raw_lang or raw_lang.lower() in {"n/a", "none", "unknown"}:
         raw_lang = "Hindi"
-    lang_display = html_escape(raw_lang)
+    lang_parts = []
+    for part in re.split(r"[,+/|•]+", raw_lang):
+        clean_p = part.strip()
+        if clean_p and clean_p.lower() not in {"n/a", "none", "unknown"}:
+            if clean_p not in lang_parts:
+                lang_parts.append(clean_p)
+    lang_display = html_escape(", ".join(lang_parts) if lang_parts else "Hindi")
 
     if isinstance(resolutions, (list, tuple, set)):
         res_items = [str(r).strip() for r in resolutions if str(r).strip()]
@@ -893,38 +921,46 @@ def build_cinema_channel_caption(
             for part in re.split(r"[|•,]+", raw_res)
             if part.strip()
         ]
+    safe_quality_tag = str(quality_tag or "").strip()
+    if safe_quality_tag and safe_quality_tag.lower() not in {r.lower() for r in res_items}:
+        res_items.append(safe_quality_tag)
     if not res_items:
-        res_items = ["1080p", "720p", "480p"]
-    res_display = " • ".join(f"<code>{html_escape(r)}</code>" for r in res_items)
-    safe_quality_tag = html_escape(str(quality_tag or "").strip())
-    quality_line = f"{res_display} <i>({safe_quality_tag})</i>" if safe_quality_tag else res_display
+        res_items = ["480p", "720p", "1080p"]
+    quality_line = ", ".join(f"<code>{html_escape(r)}</code>" for r in res_items)
+
+    raw_ott = str(ott or "").strip()
+    ott_display = html_escape(raw_ott) if raw_ott and raw_ott.lower() not in {"n/a", "none", "unknown"} else "N/A"
+
+    raw_runtime = str(runtime or "").strip()
+    runtime_display = html_escape(raw_runtime) if raw_runtime and raw_runtime.lower() not in {"n/a", "none", "unknown", "0"} else "N/A"
 
     raw_rating = str(rating or "").strip()
     cleaned_rating = re.sub(r"/\s*10\s*$", "", raw_rating, flags=re.IGNORECASE).strip()
     if not cleaned_rating or cleaned_rating.lower() in {"n/a", "none", "null", "0", "0.0", "nan", "unknown"}:
         rating_display = "★ Pending"
     else:
-        rating_display = f"★ {html_escape(cleaned_rating)}/10"
+        rating_display = f"{html_escape(cleaned_rating)}/10"
 
-    safe_icon = html_escape(str(icon or "🎬"))
     target_backup = html_escape(str(backup_url or UPDATE_CHANNEL_URL), quote=True)
     note_str = str(note or "").strip()
     note_line = f"✨ <i>{html_escape(note_str)}</i>\n" if note_str else ""
     extra_block = f"{extra_html}\n" if extra_html else ""
 
     return (
-        f"<blockquote>"
-        f"{safe_icon} <b>{safe_title}</b>{year_part}\n\n"
+        f"{title_line}\n"
         f"{note_line}"
-        f"✦ <b>Genre:</b> {genre_display}\n"
-        f"✦ <b>Audio:</b> {lang_display}\n"
-        f"✦ <b>Quality:</b> {quality_line}\n"
-        f"✦ <b>IMDb:</b> {rating_display}\n\n"
+        f"<blockquote>"
+        f"🎭 <b>Genre:</b> {genre_display}\n"
+        f"🍿 <b>OTT :</b> {ott_display}\n"
+        f"⏱️ <b>RUNTIME :</b> {runtime_display}\n"
+        f"🎬 <b>Quality:</b> {quality_line}\n"
+        f"🔉 <b>Audio:</b> {lang_display}\n"
+        f"🌟 <b>IMDB/TMDB:</b> {rating_display}"
+        f"</blockquote>\n"
         f"━━━━━━━━━━━━━━━\n"
         f"{extra_block}"
         f"🔔 <b>Backup:</b> <a href='{target_backup}'>Join FlimfyBox Backup</a>\n"
         f"<b>⬇ Tap below to download</b>"
-        f"</blockquote>"
     )
 
 
@@ -13770,7 +13806,7 @@ async def _superbatch_done_impl(
 
             post_keyboard = InlineKeyboardMarkup([
                 [InlineKeyboardButton("📤 Click Here To Download 📤", url=secure_url)],
-                [InlineKeyboardButton("Join Channel", url=FILMFYBOX_CHANNEL_URL)]
+                [InlineKeyboardButton("🍿 All Movies / Series", url=WEB_APP_URL)]
             ])
 
             # --- TARGET CHANNEL SELECTION (New System) ---
@@ -16321,7 +16357,7 @@ async def batch_done_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
         post_keyboard = InlineKeyboardMarkup([
             [InlineKeyboardButton("📤 Click Here To Download 📤", url=secure_url)],
-            [InlineKeyboardButton("Join Channel", url=FILMFYBOX_CHANNEL_URL)]
+            [InlineKeyboardButton("🍿 All Movies / Series", url=WEB_APP_URL)]
         ])
         
         photo_to_send = m_poster if (m_poster and m_poster != 'N/A' and m_poster.startswith('http')) else None
@@ -16448,7 +16484,7 @@ async def handle_admin_poster(update: Update, context: ContextTypes.DEFAULT_TYPE
 
     keyboard = InlineKeyboardMarkup([
         [InlineKeyboardButton("📤 Click Here To Download 📤", url=secure_url)],
-        [InlineKeyboardButton("Join Channel", url=FILMFYBOX_CHANNEL_URL)]
+        [InlineKeyboardButton("🍿 All Movies / Series", url=WEB_APP_URL)]
     ])
 
     # 4. Channels me Post karo
@@ -16684,7 +16720,7 @@ async def process_post_query_album(mg_id: str, update: Update, context: ContextT
     # Build Keyboard
     keyboard = InlineKeyboardMarkup([
         [InlineKeyboardButton("📤 Click Here To Download 📤", url=link1)],
-        [InlineKeyboardButton("Join Channel", url=FILMFYBOX_CHANNEL_URL)]
+        [InlineKeyboardButton("🍿 All Movies / Series", url=WEB_APP_URL)]
     ])
 
     # Build Caption (Option 1: Cinema Minimal)
@@ -16924,13 +16960,13 @@ async def admin_post_query(update: Update, context: ContextTypes.DEFAULT_TYPE):
             # ✅ Yahan se web_app= hata diya hai, ab direct tumhara /watch/ wala link khulega
             keyboard = InlineKeyboardMarkup([
                 [InlineKeyboardButton("📤 Click Here To Download 📤", url=link1)],
-                [InlineKeyboardButton("Join Channel", url=FILMFYBOX_CHANNEL_URL)]
+                [InlineKeyboardButton("🍿 All Movies / Series", url=WEB_APP_URL)]
             ])
         else:
             # Agar fallback tg:// link hai, toh normal URL rehne do
             keyboard = InlineKeyboardMarkup([
                 [InlineKeyboardButton("📤 Click Here To Download 📤", url=link1)],
-                [InlineKeyboardButton("Join Channel", url=FILMFYBOX_CHANNEL_URL)]
+                [InlineKeyboardButton("🍿 All Movies / Series", url=WEB_APP_URL)]
             ])
         # 7. Build Caption (Option 1: Cinema Minimal)
         channel_caption = build_cinema_channel_caption(
@@ -17111,7 +17147,7 @@ async def admin_post_query_text(update: Update, context: ContextTypes.DEFAULT_TY
         # 3. Build Keyboard
         keyboard = InlineKeyboardMarkup([
             [InlineKeyboardButton("📤 Click Here To Download 📤", url=link1)],
-            [InlineKeyboardButton("Join Channel", url=FILMFYBOX_CHANNEL_URL)]
+            [InlineKeyboardButton("🍿 All Movies / Series", url=WEB_APP_URL)]
         ])
 
         # 4. Target Channels
@@ -20308,7 +20344,7 @@ async def _batch18_publish_adult_post(
     secure_url = f"https://flimfybox-bot-yht0.onrender.com/watch/{movie_id}"
     post_keyboard = InlineKeyboardMarkup([
         [InlineKeyboardButton("📤 Click Here To Download 📤", url=secure_url)],
-        [InlineKeyboardButton("Join Channel", url=FILMFYBOX_CHANNEL_URL)],
+        [InlineKeyboardButton("🍿 All Movies / Series", url=WEB_APP_URL)],
     ])
 
     candidate_targets = _adult_channel_id_candidates(adult_channel_id)
@@ -24739,7 +24775,7 @@ def _ingest_fetch_movie_record(movie_id: int):
             cur.execute(
                 """
                 SELECT id, title, year, genre, rating, description,
-                       category, language, poster_url, imdb_id
+                       category, language, poster_url, imdb_id, tmdb_id, content_type
                 FROM movies
                 WHERE id = %s
                 """,
@@ -24760,6 +24796,8 @@ def _ingest_fetch_movie_record(movie_id: int):
                 "language": row[7] or "Hindi",
                 "poster_url": row[8] or "",
                 "imdb_id": row[9],
+                "tmdb_id": row[10] if len(row) > 10 else None,
+                "content_type": row[11] if len(row) > 11 else None,
             }
     finally:
         close_db_connection(conn)
@@ -24815,20 +24853,43 @@ async def _ingest_publish_normal_post(
             if match:
                 res_set.add(match.group(1).lower())
     res_list = sorted(res_set, key=lambda x: int(x.replace("p", "")), reverse=True)
-    dynamic_res = " | ".join(res_list) if res_list else "HD"
+    source_tags = []
+    for src_tok, canonical in (
+        ("web-dl", "WEB-DL"), ("webdl", "WEB-DL"), ("bluray", "BluRay"), ("blu-ray", "BluRay"),
+        ("webrip", "WEBRip"), ("hdrip", "HDRip"), ("hdtc", "HDTC"), ("hdts", "HDTS"), ("cam", "CAM"),
+    ):
+        hay_all = " ".join([str(l or "") for l in saved_labels] + [str(it.get("file_name") or "") for it in items]).lower()
+        if src_tok in hay_all and canonical not in source_tags:
+            source_tags.append(canonical)
+    quality_items = list(res_list) + source_tags
+    dynamic_res = ", ".join(quality_items) if quality_items else "HD"
+
+    # Dynamic Audio: combine movie language + all languages detected from files/labels
+    lang_tokens = []
+    for raw_l in [movie_lang] + [str(l or "") for l in saved_labels] + [str(it.get("file_name") or "") for it in items]:
+        low_l = raw_l.lower()
+        for lang_name in ("Hindi", "English", "Tamil", "Telugu", "Malayalam", "Kannada", "Punjabi", "Bengali", "Marathi", "Japanese", "Korean"):
+            if lang_name.lower() in low_l and lang_name not in lang_tokens:
+                lang_tokens.append(lang_name)
+        if ("multi audio" in low_l or "multi-audio" in low_l) and "Multi Audio" not in lang_tokens:
+            lang_tokens.append("Multi Audio")
+    dynamic_audio = ", ".join(lang_tokens) if lang_tokens else movie_lang
 
     caption = build_cinema_channel_caption(
         title=title,
         year=year,
         genre=genre,
-        language=movie_lang,
-        resolutions=res_list or dynamic_res,
+        language=dynamic_audio,
+        resolutions=quality_items or dynamic_res,
         rating=rating,
+        imdb_id=imdb_id,
+        tmdb_id=movie_info.get("tmdb_id"),
+        content_type=movie_info.get("content_type") or category,
     )
     secure_url = f"https://flimfybox-bot-yht0.onrender.com/watch/{movie_id}"
     post_keyboard = InlineKeyboardMarkup([
         [InlineKeyboardButton("📤 Click Here To Download 📤", url=secure_url)],
-        [InlineKeyboardButton("Join Channel", url=FILMFYBOX_CHANNEL_URL)],
+        [InlineKeyboardButton("🍿 All Movies / Series", url=WEB_APP_URL)],
     ])
     post_content_type = (
         "anime" if is_anime_target
