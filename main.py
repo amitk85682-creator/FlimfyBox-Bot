@@ -7920,11 +7920,68 @@ def get_movie_options_keyboard(movie_title, url, movie_id=None, file_info=None):
 
     return InlineKeyboardMarkup(keyboard)
 
+def _format_series_year_range(base_year_text: str, seasons_data) -> str:
+    """Return '2022–2026' for multi-year series using stored seasons_data, or base_year_text."""
+    years = []
+    if base_year_text and str(base_year_text).isdigit():
+        years.append(int(base_year_text))
+    if isinstance(seasons_data, str):
+        try:
+            seasons_data = json.loads(seasons_data)
+        except Exception:
+            seasons_data = None
+    if isinstance(seasons_data, dict):
+        for s_info in seasons_data.values():
+            if not isinstance(s_info, dict):
+                continue
+            y_val = s_info.get("year")
+            if y_val and str(y_val).isdigit() and int(y_val) > 1900:
+                years.append(int(y_val))
+                continue
+            air_d = str(s_info.get("air_date") or "").strip()
+            if len(air_d) >= 4 and air_d[:4].isdigit() and int(air_d[:4]) > 1900:
+                years.append(int(air_d[:4]))
+    if not years:
+        return base_year_text
+    min_y, max_y = min(years), max(years)
+    if max_y > min_y:
+        return f"{min_y}–{max_y}"
+    return str(min_y)
+
+
+def _load_series_seasons_map(series_ids):
+    """Fetch seasons_data for visible series buttons in one fast query."""
+    if not series_ids:
+        return {}
+    conn = None
+    try:
+        conn = get_db_connection()
+        if not conn:
+            return {}
+        with conn.cursor() as cur:
+            cur.execute("SET LOCAL statement_timeout = '2s'")
+            cur.execute("SELECT id, seasons_data FROM movies WHERE id = ANY(%s)", (list(series_ids),))
+            return {int(r[0]): r[1] for r in (cur.fetchall() or []) if r[1]}
+    except Exception:
+        return {}
+    finally:
+        if conn:
+            close_db_connection(conn)
+
+
 def create_movie_selection_keyboard(movies, page=0, movies_per_page=5, requester_id=None):
     """Movie selection keyboard. requester_id set karo to group me buttons locked honge sirf us user ke liye."""
     start_idx = page * movies_per_page
     end_idx = start_idx + movies_per_page
     current_movies = movies[start_idx:end_idx]
+
+    visible_series_ids = []
+    for m in current_movies:
+        if len(m) >= 9:
+            ct = str(m[8] or "").strip().lower()
+            if "series" in ct or "tv" in ct:
+                visible_series_ids.append(int(m[0]))
+    series_seasons_map = _load_series_seasons_map(visible_series_ids)
 
     # Group buttons ke liye user_id suffix
     u_suffix = f"_u{requester_id}" if requester_id else ""
@@ -7952,6 +8009,8 @@ def create_movie_selection_keyboard(movies, page=0, movies_per_page=5, requester
         raw_content_type = str(movie[8] or "").strip().lower() if len(movie) >= 9 else ""
         if "series" in raw_content_type or "tv" in raw_content_type:
             media_type = "Series"
+            if int(movie_id) in series_seasons_map:
+                year_text = _format_series_year_range(year_text, series_seasons_map[int(movie_id)])
         elif raw_content_type in ("movie", "film"):
             media_type = "Movie"
         else:
