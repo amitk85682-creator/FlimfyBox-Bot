@@ -7054,18 +7054,22 @@ def fetch_movie_metadata(query: str, search_year: str = "", search_lang: str = "
 
     try:
         omdb_resp = None
-        
-        # ━━━━━ STEP 1: OMDb Search (agar key hai toh) ━━━━━
-        if omdb_api_key and not is_imdb_id:
-            from catalog_identity import lookup_omdb_identity
-            omdb_resp = lookup_omdb_identity(
-                requests, omdb_api_key, search_query, search_year, hint_category
-            )
-        elif omdb_api_key and is_imdb_id:
+        prefer_tmdb = (
+            str(os.environ.get("PREFER_TMDB_PRIMARY", "true")).strip().lower()
+            not in ("0", "false", "no", "off")
+        )
+
+        # ━━━━━ STEP 1: Direct IMDb ID (ya agar TMDb key missing ho to OMDb) ━━━━━
+        if omdb_api_key and is_imdb_id:
             url = f"https://www.omdbapi.com/?i={search_query}&apikey={omdb_api_key}&plot=full"
             resp = requests.get(url, timeout=10).json()
             if resp.get("Response") == "True":
                 omdb_resp = resp
+        elif omdb_api_key and not is_imdb_id and (not tmdb_api_key or not prefer_tmdb):
+            from catalog_identity import lookup_omdb_identity
+            omdb_resp = lookup_omdb_identity(
+                requests, omdb_api_key, search_query, search_year, hint_category
+            )
 
         # ━━━━━ STEP 2: OMDb se data mila — process karo ━━━━━
         if omdb_resp:
@@ -7324,6 +7328,28 @@ def fetch_movie_metadata(query: str, search_year: str = "", search_lang: str = "
                 )
 
         if not best_match:
+            # Optional OMDb fallback only when TMDb found nothing
+            if omdb_api_key and not is_imdb_id and prefer_tmdb:
+                try:
+                    from catalog_identity import lookup_omdb_identity
+                    omdb_fb = lookup_omdb_identity(
+                        requests, omdb_api_key, search_query, search_year, hint_category
+                    )
+                    if omdb_fb and omdb_fb.get("Title"):
+                        fb_title = omdb_fb.get("Title")
+                        fb_year_raw = str(omdb_fb.get("Year") or "").split("–")[0]
+                        fb_year = int(fb_year_raw) if fb_year_raw.isdigit() else 0
+                        fb_genre = omdb_fb.get("Genre", "Action, Drama")
+                        fb_rating = omdb_fb.get("imdbRating", "N/A")
+                        fb_plot = omdb_fb.get("Plot", "No story available.")
+                        fb_imdb = omdb_fb.get("imdbID")
+                        fb_poster = normalize_artwork_url(omdb_fb.get("Poster"))
+                        fb_type = str(omdb_fb.get("Type") or "").lower()
+                        fb_cat = "Web Series" if fb_type == "series" else "Movies"
+                        logger.info(f"✅ OMDb Fallback Success: '{fb_title}' ({fb_year}) [{fb_cat}]")
+                        return fb_title, fb_year, fb_poster, fb_genre, fb_imdb, fb_rating, fb_plot, fb_cat, {}
+                except Exception:
+                    pass
             if not (t_resp.get('results') or []):
                 logger.warning('TMDb metadata search returned no results')
             return None

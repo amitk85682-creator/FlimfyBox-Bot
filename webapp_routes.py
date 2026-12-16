@@ -964,8 +964,12 @@ def register_webapp_routes(
             'review_count': review_count, 'cache_status': cache_status,
         }
 
+    omdb_auth_cooldown_until = [0.0]
+
     def fetch_omdb_rating(imdb_id, api_key):
         if not api_key or not re.fullmatch(r'tt\d{7,8}', str(imdb_id or '')):
+            return None
+        if time.monotonic() < omdb_auth_cooldown_until[0]:
             return None
         provider_started = time.perf_counter()
         try:
@@ -980,6 +984,11 @@ def register_webapp_routes(
                 imdb_id, response.status_code,
                 (time.perf_counter() - provider_started) * 1000,
             )
+            if response.status_code in (401, 403):
+                cooldown_s = _env_int('OMDB_AUTH_FAILURE_COOLDOWN_SECONDS', 900)
+                omdb_auth_cooldown_until[0] = time.monotonic() + cooldown_s
+                logger.warning('OMDb credentials rejected in MiniApp; pausing OMDb lookups cooldown_seconds=%s', cooldown_s)
+                return None
             response.raise_for_status()
             payload = response.json()
         except (requests.RequestException, ValueError, TypeError) as error:
