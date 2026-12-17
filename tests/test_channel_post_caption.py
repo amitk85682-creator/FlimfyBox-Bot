@@ -34,11 +34,11 @@ class ChannelPostCaptionTests(unittest.TestCase):
             resolutions=["1080p", "720p", "480p"],
             rating="N/A",
         )
-        self.assertIn("<b>MAATRUBHUMI (2026)</b>", caption)
+        self.assertIn("<b>MAATRUBHUMI (2026)</b>\n━━━━━━━━━━━━━━━\n<blockquote>", caption)
         self.assertNotIn("🎬 <b>MAATRUBHUMI", caption)
-        self.assertIn("<blockquote>🎭 <b>Genre:</b> Action • Drama • History", caption)
-        self.assertIn("🍿 <b>OTT :</b> N/A", caption)
-        self.assertIn("⏱️ <b>RUNTIME :</b> N/A", caption)
+        self.assertIn("🎭 <b>Genre:</b> Action • Drama • History", caption)
+        self.assertNotIn("🍿 <b>OTT :</b> N/A", caption)
+        self.assertNotIn("⏱️ <b>RUNTIME :</b> N/A", caption)
         self.assertIn("🎬 <b>Quality:</b> <code>1080p</code>, <code>720p</code>, <code>480p</code>", caption)
         self.assertIn("🔉 <b>Audio:</b> Hindi", caption)
         self.assertIn("🌟 <b>IMDB/TMDB:</b> ★ Pending</blockquote>", caption)

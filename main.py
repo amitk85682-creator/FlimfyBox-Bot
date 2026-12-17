@@ -929,10 +929,12 @@ def build_cinema_channel_caption(
     quality_line = ", ".join(f"<code>{html_escape(r)}</code>" for r in res_items)
 
     raw_ott = str(ott or "").strip()
-    ott_display = html_escape(raw_ott) if raw_ott and raw_ott.lower() not in {"n/a", "none", "unknown"} else "N/A"
+    has_ott = bool(raw_ott and raw_ott.lower() not in {"n/a", "none", "unknown"})
+    ott_line = f"🍿 <b>OTT :</b> {html_escape(raw_ott)}\n" if has_ott else ""
 
     raw_runtime = str(runtime or "").strip()
-    runtime_display = html_escape(raw_runtime) if raw_runtime and raw_runtime.lower() not in {"n/a", "none", "unknown", "0"} else "N/A"
+    has_runtime = bool(raw_runtime and raw_runtime.lower() not in {"n/a", "none", "unknown", "0"})
+    runtime_line = f"⏱️ <b>RUNTIME :</b> {html_escape(raw_runtime)}\n" if has_runtime else ""
 
     raw_rating = str(rating or "").strip()
     cleaned_rating = re.sub(r"/\s*10\s*$", "", raw_rating, flags=re.IGNORECASE).strip()
@@ -948,11 +950,12 @@ def build_cinema_channel_caption(
 
     return (
         f"{title_line}\n"
+        f"━━━━━━━━━━━━━━━\n"
         f"{note_line}"
         f"<blockquote>"
         f"🎭 <b>Genre:</b> {genre_display}\n"
-        f"🍿 <b>OTT :</b> {ott_display}\n"
-        f"⏱️ <b>RUNTIME :</b> {runtime_display}\n"
+        f"{ott_line}"
+        f"{runtime_line}"
         f"🎬 <b>Quality:</b> {quality_line}\n"
         f"🔉 <b>Audio:</b> {lang_display}\n"
         f"🌟 <b>IMDB/TMDB:</b> {rating_display}"
@@ -25067,8 +25070,29 @@ async def _ingest_publish_normal_post(
         return False, [], "MissingPoster", f"No valid poster URL for '{title}'"
 
     photo_to_send = await asyncio.wait_for(make_landscape_poster(raw_photo), timeout=20)
+    # Aggregate resolutions, source tags, and languages across ALL saved movie_files rows + current items
+    def _load_all_movie_file_rows(mid: int):
+        c = get_background_db_connection() or get_db_connection()
+        if not c:
+            return []
+        try:
+            with c.cursor() as cur:
+                cur.execute(
+                    "SELECT quality, languages FROM movie_files WHERE movie_id = %s",
+                    (int(mid),),
+                )
+                return cur.fetchall() or []
+        except Exception:
+            return []
+        finally:
+            close_db_connection(c)
+
+    db_file_rows = await run_async(_load_all_movie_file_rows, movie_id)
+    db_qualities = [str(r[0] or "") for r in db_file_rows if r and r[0]]
+    db_languages = [str(r[1] or "") for r in db_file_rows if r and len(r) > 1 and r[1]]
+
     res_set = set()
-    for lbl in saved_labels:
+    for lbl in list(saved_labels or []) + db_qualities:
         match = re.search(r"(\d{3,4}p)", str(lbl or ""), re.IGNORECASE)
         if match:
             res_set.add(match.group(1).lower())
@@ -25079,25 +25103,38 @@ async def _ingest_publish_normal_post(
                 res_set.add(match.group(1).lower())
     res_list = sorted(res_set, key=lambda x: int(x.replace("p", "")), reverse=True)
     source_tags = []
+    hay_all = " ".join(
+        [str(l or "") for l in (saved_labels or [])]
+        + db_qualities
+        + [str(it.get("file_name") or "") for it in (items or [])]
+    ).lower()
     for src_tok, canonical in (
         ("web-dl", "WEB-DL"), ("webdl", "WEB-DL"), ("bluray", "BluRay"), ("blu-ray", "BluRay"),
         ("webrip", "WEBRip"), ("hdrip", "HDRip"), ("hdtc", "HDTC"), ("hdts", "HDTS"), ("cam", "CAM"),
     ):
-        hay_all = " ".join([str(l or "") for l in saved_labels] + [str(it.get("file_name") or "") for it in items]).lower()
         if src_tok in hay_all and canonical not in source_tags:
             source_tags.append(canonical)
     quality_items = list(res_list) + source_tags
     dynamic_res = ", ".join(quality_items) if quality_items else "HD"
 
-    # Dynamic Audio: combine movie language + all languages detected from files/labels
+    # Real Dynamic Audio: combine ALL movie_files.languages + current items/captions/labels (no single-file bias)
     lang_tokens = []
-    for raw_l in [movie_lang] + [str(l or "") for l in saved_labels] + [str(it.get("file_name") or "") for it in items]:
+    audio_sources = (
+        db_languages
+        + [str(l or "") for l in (saved_labels or [])]
+        + [str(it.get("file_name") or "") + " " + str(it.get("caption") or "") for it in (items or [])]
+    )
+    for raw_l in audio_sources:
         low_l = raw_l.lower()
-        for lang_name in ("Hindi", "English", "Tamil", "Telugu", "Malayalam", "Kannada", "Punjabi", "Bengali", "Marathi", "Japanese", "Korean"):
-            if lang_name.lower() in low_l and lang_name not in lang_tokens:
+        for lang_name in (
+            "Hindi", "English", "Tamil", "Telugu", "Malayalam", "Kannada",
+            "Punjabi", "Bengali", "Marathi", "Gujarati", "Japanese", "Korean", "Spanish", "French",
+        ):
+            if re.search(rf"\b{re.escape(lang_name.lower())}\b", low_l) and lang_name not in lang_tokens:
                 lang_tokens.append(lang_name)
-        if ("multi audio" in low_l or "multi-audio" in low_l) and "Multi Audio" not in lang_tokens:
-            lang_tokens.append("Multi Audio")
+        if ("multi audio" in low_l or "multi-audio" in low_l or "dual audio" in low_l) and not lang_tokens:
+            if "multi" in low_l:
+                lang_tokens.append("Multi Audio")
     dynamic_audio = ", ".join(lang_tokens) if lang_tokens else movie_lang
 
     try:
