@@ -1984,30 +1984,98 @@ class ChannelIngestRepository:
             self._close_conn(conn)
 
     def prune_old_terminal_noise(self, *, retention_days: int = 30) -> int:
-        """Keep `channel_ingest_queue` lean by removing old junk/duplicate/cancelled rows."""
+        """
+        Keep DB lean safely with bounded, zero-risk auto-cleanup:
+        1. `channel_ingest_queue`: junk/duplicate/cancelled older than `retention_days`.
+        2. `ingestion_batch_items`: ONLY under completed/completed_with_errors batches
+           (succeeded/skipped > 14d, failed/unrecoverable > 30d; active/collecting untouched).
+        3. `movie_provider_metadata_cache`: ONLY expired by > 7 days (keeps stale fallback).
+        Never touches `movies`, `movie_files`, `movie_aliases`, `channel_posts`,
+        `t2t_forward_log`, ratings/reviews caches, or dead_letter queue rows.
+        """
         conn = self._get_conn()
         if not conn:
             return 0
+        total_deleted = 0
+        days = int(max(7, retention_days))
         try:
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    DELETE FROM channel_ingest_queue
-                    WHERE state IN ('skipped_junk', 'duplicate', 'cancelled')
-                      AND COALESCE(completed_at, updated_at) < CURRENT_TIMESTAMP - make_interval(days => %s)
-                    """,
-                    (int(max(7, retention_days)),),
-                )
-                deleted = int(cur.rowcount or 0)
-            conn.commit()
-            return deleted
-        except Exception as exc:
+            # 1. channel_ingest_queue terminal noise
             try:
-                conn.rollback()
-            except Exception:
-                pass
-            logger.warning("channel_ingest prune_old_terminal_noise failed: %s", exc)
-            return 0
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        DELETE FROM channel_ingest_queue
+                        WHERE id IN (
+                            SELECT id FROM channel_ingest_queue
+                            WHERE state IN ('skipped_junk', 'duplicate', 'cancelled')
+                              AND COALESCE(completed_at, updated_at) < CURRENT_TIMESTAMP - make_interval(days => %s)
+                            LIMIT 500
+                        )
+                        """,
+                        (days,),
+                    )
+                    total_deleted += int(cur.rowcount or 0)
+                conn.commit()
+            except Exception as exc:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                logger.warning("channel_ingest prune queue noise failed: %s", exc)
+
+            # 2. ingestion_batch_items (strictly completed parent batches only)
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        DELETE FROM ingestion_batch_items
+                        WHERE id IN (
+                            SELECT i.id
+                            FROM ingestion_batch_items i
+                            JOIN ingestion_batches b ON b.id = i.batch_id
+                            WHERE b.status IN ('completed', 'completed_with_errors')
+                              AND (
+                                (i.state IN ('succeeded', 'skipped') AND i.updated_at < CURRENT_TIMESTAMP - INTERVAL '14 days')
+                                OR (i.state IN ('failed', 'unrecoverable') AND i.updated_at < CURRENT_TIMESTAMP - make_interval(days => %s))
+                              )
+                            LIMIT 500
+                        )
+                        """,
+                        (days,),
+                    )
+                    total_deleted += int(cur.rowcount or 0)
+                conn.commit()
+            except Exception as exc:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                logger.warning("channel_ingest prune ingestion_batch_items failed: %s", exc)
+
+            # 3. movie_provider_metadata_cache (strictly expired > 7 days)
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        DELETE FROM movie_provider_metadata_cache
+                        WHERE (provider, provider_item_id, media_type) IN (
+                            SELECT provider, provider_item_id, media_type
+                            FROM movie_provider_metadata_cache
+                            WHERE expires_at < CURRENT_TIMESTAMP - INTERVAL '7 days'
+                            LIMIT 500
+                        )
+                        """
+                    )
+                    total_deleted += int(cur.rowcount or 0)
+                conn.commit()
+            except Exception as exc:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                logger.warning("channel_ingest prune movie_provider_metadata_cache failed: %s", exc)
+
+            return total_deleted
         finally:
             self._close_conn(conn)
 
