@@ -236,8 +236,11 @@ def register_webapp_routes(
     release_discovery_ttl = 6 * 60 * 60
     home_response_cache = {}
     home_response_cache_lock = threading.Lock()
-    home_response_ttl = int(os.environ.get('MINIAPP_HOME_CACHE_SECONDS', '600'))
-    availability_response_ttl = min(home_response_ttl, 60)
+    home_response_ttl = int(os.environ.get('MINIAPP_HOME_CACHE_SECONDS', '1800'))
+    availability_response_ttl = min(
+        home_response_ttl,
+        max(60, int(os.environ.get('MINIAPP_HOME_AVAILABILITY_CACHE_SECONDS', '1800'))),
+    )
 
     def configured_ttl(name, default):
         try:
@@ -1575,24 +1578,58 @@ def register_webapp_routes(
                 return jsonify(cached[1])
         hero_limit = max(1, min(20, int(os.environ.get('HOME_TRENDING_HERO_LIMIT', '10'))))
         ranking, cache_state, fetched_at = fetch_tmdb_home_ranking(source)
-        conn = get_db_connection()
-        if not conn:
-            return jsonify({'status': 'error', 'message': 'Database connection failed'}), 500
-        try:
-            cur = conn.cursor()
-            cur.execute(f"""
-                SELECT m.id, m.title, m.year, m.poster_url, m.backdrop_poster_url,
-                       m.rating, m.genre, m.category, m.language, m.imdb_id,
-                       {local_movie_has_file_sql('m')} AS is_available,
-                       m.tmdb_id, m.description, m.content_type
-                FROM movies m
-                WHERE m.poster_url IS NOT NULL AND m.poster_url <> ''
-                ORDER BY m.id DESC
-            """)
-            local_rows = cur.fetchall()
-            cur.close()
-        finally:
-            close_db_connection(conn)
+        ranking_tmdb_ids = []
+        ranking_imdb_ids = []
+        ranking_norm_titles = []
+        for item in ranking:
+            raw_tid = item.get('id')
+            if raw_tid is not None:
+                try:
+                    ranking_tmdb_ids.append(int(raw_tid))
+                except (TypeError, ValueError):
+                    pass
+            raw_imdb = str(item.get('imdb_id') or '').strip().lower()
+            if raw_imdb:
+                ranking_imdb_ids.append(raw_imdb)
+            nt = normalize_title_lookup(item.get('title'))
+            if nt:
+                ranking_norm_titles.append(nt)
+        ranking_tmdb_ids = list(dict.fromkeys(ranking_tmdb_ids))
+        ranking_imdb_ids = list(dict.fromkeys(ranking_imdb_ids))
+        ranking_norm_titles = list(dict.fromkeys(ranking_norm_titles))
+
+        local_rows = []
+        if ranking_tmdb_ids or ranking_imdb_ids or ranking_norm_titles:
+            conn = get_db_connection()
+            if not conn:
+                return jsonify({'status': 'error', 'message': 'Database connection failed'}), 500
+            try:
+                cur = conn.cursor()
+                where_parts = []
+                params = []
+                if ranking_tmdb_ids:
+                    where_parts.append("m.tmdb_id = ANY(%s)")
+                    params.append(ranking_tmdb_ids)
+                if ranking_imdb_ids:
+                    where_parts.append("LOWER(BTRIM(COALESCE(m.imdb_id, ''))) = ANY(%s)")
+                    params.append(ranking_imdb_ids)
+                if ranking_norm_titles:
+                    where_parts.append("REGEXP_REPLACE(LOWER(COALESCE(m.title, '')), '[^a-z0-9]+', '', 'g') = ANY(%s)")
+                    params.append(ranking_norm_titles)
+                cur.execute(f"""
+                    SELECT m.id, m.title, m.year, m.poster_url, m.backdrop_poster_url,
+                           m.rating, m.genre, m.category, m.language, m.imdb_id,
+                           {local_movie_has_file_sql('m')} AS is_available,
+                           m.tmdb_id, m.description, m.content_type
+                    FROM movies m
+                    WHERE m.poster_url IS NOT NULL AND m.poster_url <> ''
+                      AND ({' OR '.join(where_parts)})
+                    ORDER BY m.id DESC
+                """, tuple(params))
+                local_rows = cur.fetchall()
+                cur.close()
+            finally:
+                close_db_connection(conn)
 
         local_by_tmdb = {}
         local_by_imdb = {}
@@ -1686,6 +1723,31 @@ def register_webapp_routes(
 
             with ThreadPoolExecutor(max_workers=6) as executor:
                 ext_results = list(executor.map(_fetch_ext_imdb, unmatched_top_items))
+            missing_ext_imdbs = list(dict.fromkeys(
+                ext_imdb for _, ext_imdb in ext_results
+                if ext_imdb and ext_imdb not in local_by_imdb
+            ))
+            if missing_ext_imdbs:
+                conn_ext = get_db_connection()
+                if conn_ext:
+                    try:
+                        cur_ext = conn_ext.cursor()
+                        cur_ext.execute(f"""
+                            SELECT m.id, m.title, m.year, m.poster_url, m.backdrop_poster_url,
+                                   m.rating, m.genre, m.category, m.language, m.imdb_id,
+                                   {local_movie_has_file_sql('m')} AS is_available,
+                                   m.tmdb_id, m.description, m.content_type
+                            FROM movies m
+                            WHERE m.poster_url IS NOT NULL AND m.poster_url <> ''
+                              AND LOWER(BTRIM(COALESCE(m.imdb_id, ''))) = ANY(%s)
+                            ORDER BY m.id DESC
+                        """, (missing_ext_imdbs,))
+                        for ext_row in cur_ext.fetchall():
+                            if ext_row[9]:
+                                local_by_imdb.setdefault(str(ext_row[9]).strip().lower(), ext_row)
+                        cur_ext.close()
+                    finally:
+                        close_db_connection(conn_ext)
             for item, ext_imdb in ext_results:
                 if not ext_imdb:
                     continue
@@ -1704,12 +1766,34 @@ def register_webapp_routes(
         # so newly added movies/series/anime always rotate into the Hero instead of freezing on 2-3 titles.
         available_count = sum(1 for entry in results if entry['is_available'])
         if available_count < hero_limit:
-            recent_pool = [
-                row for row in local_rows
-                if row[0] not in seen_ids
-                and bool(row[10])
-                and 'adult' not in str(row[7] or '').lower()
-            ][:40]
+            recent_pool = []
+            conn_recent = get_db_connection()
+            if conn_recent:
+                try:
+                    cur_recent = conn_recent.cursor()
+                    exclude_ids = list(seen_ids) if seen_ids else [-1]
+                    cur_recent.execute(f"""
+                        SELECT m.id, m.title, m.year, m.poster_url, m.backdrop_poster_url,
+                               m.rating, m.genre, m.category, m.language, m.imdb_id,
+                               TRUE AS is_available,
+                               m.tmdb_id, m.description, m.content_type
+                        FROM movies m
+                        WHERE m.poster_url IS NOT NULL AND m.poster_url <> ''
+                          AND m.id <> ALL(%s)
+                          AND {local_movie_has_file_sql('m')}
+                          AND LOWER(COALESCE(m.category, '')) NOT LIKE '%%adult%%'
+                        ORDER BY m.id DESC
+                        LIMIT 40
+                    """, (exclude_ids,))
+                    recent_pool = [
+                        row for row in cur_recent.fetchall()
+                        if row[0] not in seen_ids
+                        and bool(row[10])
+                        and 'adult' not in str(row[7] or '').lower()
+                    ][:40]
+                    cur_recent.close()
+                finally:
+                    close_db_connection(conn_recent)
             if recent_pool:
                 day_seed = (datetime.utcnow() + timedelta(hours=5, minutes=30)).strftime('%Y-%m-%d')
                 # Keep newest titles with backdrops at the front, with a gentle daily rotation
@@ -1765,32 +1849,10 @@ def register_webapp_routes(
 
             today = datetime.utcnow().date()
             windows = [(30, '30-day'), (60, '60-day fallback')]
-            conn = get_db_connection()
-            if not conn:
-                return jsonify({'status': 'error', 'message': 'Database connection failed'}), 500
-            try:
-                cur = conn.cursor()
-                cur.execute(f"""
-                    SELECT m.id, m.title, m.year, m.poster_url, m.backdrop_poster_url,
-                           m.rating, m.genre, m.category, m.language, m.imdb_id,
-                           {local_movie_has_file_sql('m')} AS is_available
-                    FROM movies m
-                """)
-                local_rows = cur.fetchall()
-                cur.close()
-            finally:
-                close_db_connection(conn)
-
-            local_by_imdb = {str(row[9]).strip().lower(): row for row in local_rows if row[9]}
+            local_rows = []
+            local_by_imdb = {}
             local_by_title_year = {}
             local_by_title = {}
-            for row in local_rows:
-                title_key = normalize_release_title(row[1])
-                key = (title_key, str(row[2] or '')[:4])
-                if key[0] and key[1].isdigit():
-                    local_by_title_year.setdefault(key, []).append(row)
-                if title_key:
-                    local_by_title.setdefault(title_key, []).append(row)
 
             selected = []
             enriched = 0
@@ -1807,17 +1869,60 @@ def register_webapp_routes(
             candidate_count = 0
             for days, window_label in windows:
                 start = today - timedelta(days=days)
-                candidates = []
+                raw_pool_items = []
                 for media_type in ('movie', 'tv'):
                     pool = get_release_discovery_pool(media_type, days, today, discovery_metrics)
                     pool_results = pool.get('results') or []
                     candidate_count += len(pool_results)
                     for item in pool_results:
-                        title = item.get('title') or item.get('name')
-                        date_value = item.get('release_date') or item.get('first_air_date') or ''
-                        key = (normalize_release_title(title), str(date_value)[:4])
-                        if key in local_by_title_year or key[0] in local_by_title:
-                            candidates.append({**item, 'media_type': media_type})
+                        raw_pool_items.append({**item, 'media_type': media_type})
+
+                # Fetch ONLY movies matching the TMDb discovery pool titles (avoids full-table egress)
+                pool_norm_titles = list(dict.fromkeys(
+                    nt for nt in (
+                        normalize_release_title(item.get('title') or item.get('name'))
+                        for item in raw_pool_items
+                    ) if nt and nt not in local_by_title
+                ))
+                if pool_norm_titles:
+                    conn = get_db_connection()
+                    if not conn:
+                        return jsonify({'status': 'error', 'message': 'Database connection failed'}), 500
+                    try:
+                        cur = conn.cursor()
+                        cur.execute(f"""
+                            SELECT m.id, m.title, m.year, m.poster_url, m.backdrop_poster_url,
+                                   m.rating, m.genre, m.category, m.language, m.imdb_id,
+                                   {local_movie_has_file_sql('m')} AS is_available
+                            FROM movies m
+                            WHERE REGEXP_REPLACE(LOWER(COALESCE(m.title, '')), '[^a-z0-9]+', '', 'g') = ANY(%s)
+                        """, (pool_norm_titles,))
+                        fetched_rows = cur.fetchall()
+                        cur.close()
+                    finally:
+                        close_db_connection(conn)
+                    seen_local_ids = {r[0] for r in local_rows}
+                    for row in fetched_rows:
+                        if row[0] in seen_local_ids:
+                            continue
+                        seen_local_ids.add(row[0])
+                        local_rows.append(row)
+                        if row[9]:
+                            local_by_imdb[str(row[9]).strip().lower()] = row
+                        title_key = normalize_release_title(row[1])
+                        key = (title_key, str(row[2] or '')[:4])
+                        if key[0] and key[1].isdigit():
+                            local_by_title_year.setdefault(key, []).append(row)
+                        if title_key:
+                            local_by_title.setdefault(title_key, []).append(row)
+
+                candidates = []
+                for item in raw_pool_items:
+                    title = item.get('title') or item.get('name')
+                    date_value = item.get('release_date') or item.get('first_air_date') or ''
+                    key = (normalize_release_title(title), str(date_value)[:4])
+                    if key in local_by_title_year or key[0] in local_by_title:
+                        candidates.append(item)
 
                 candidates_by_id = {}
                 for candidate in candidates:
@@ -1828,6 +1933,34 @@ def register_webapp_routes(
                         for candidate in candidates_by_id.values()
                     ]
                     details = [future.result() for future in as_completed(futures)]
+                missing_detail_imdbs = list(dict.fromkeys(
+                    str(d.get('imdb_id') or '').strip().lower()
+                    for d in details
+                    if d and d.get('imdb_id') and str(d.get('imdb_id')).strip().lower() not in local_by_imdb
+                ))
+                if missing_detail_imdbs:
+                    conn_imdb = get_db_connection()
+                    if conn_imdb:
+                        try:
+                            cur_imdb = conn_imdb.cursor()
+                            cur_imdb.execute(f"""
+                                SELECT m.id, m.title, m.year, m.poster_url, m.backdrop_poster_url,
+                                       m.rating, m.genre, m.category, m.language, m.imdb_id,
+                                       {local_movie_has_file_sql('m')} AS is_available
+                                FROM movies m
+                                WHERE LOWER(BTRIM(COALESCE(m.imdb_id, ''))) = ANY(%s)
+                            """, (missing_detail_imdbs,))
+                            seen_local_ids = {r[0] for r in local_rows}
+                            for row in cur_imdb.fetchall():
+                                if row[0] in seen_local_ids:
+                                    continue
+                                seen_local_ids.add(row[0])
+                                local_rows.append(row)
+                                if row[9]:
+                                    local_by_imdb[str(row[9]).strip().lower()] = row
+                            cur_imdb.close()
+                        finally:
+                            close_db_connection(conn_imdb)
                 for detail in details:
                     if not detail:
                         continue

@@ -24522,6 +24522,7 @@ async def keep_miniapp_alive_worker():
         '/api/home/new-releases',
         '/api/home/catalogue-rows',
     )
+    did_initial_warm = False
     timeout = aiohttp.ClientTimeout(total=15)
     headers = {'User-Agent': 'FlimfyBox-MiniApp-HealthCheck/1.0'}
     try:
@@ -24536,18 +24537,20 @@ async def keep_miniapp_alive_worker():
                         raise
                     except Exception as exc:
                         logger.warning('⚠️ Mini App health check failed for %s: %s', health_url, exc)
-                # Sequentially pre-warm local Home/Trending caches so first user never hits cold DB/TMDb latency
-                for w_path in warm_paths:
-                    if _shutdown_requested.is_set():
-                        break
-                    try:
-                        async with session.get(f'http://127.0.0.1:{port}{w_path}', allow_redirects=False) as w_resp:
-                            await w_resp.read()
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception:
-                        pass
-                    await asyncio.sleep(0.5)
+                # Pre-warm Home/Trending caches ONCE on startup (keeps Render awake via /healthz without repeating heavy DB egress every 5 min)
+                if not did_initial_warm:
+                    did_initial_warm = True
+                    for w_path in warm_paths:
+                        if _shutdown_requested.is_set():
+                            break
+                        try:
+                            async with session.get(f'http://127.0.0.1:{port}{w_path}', allow_redirects=False) as w_resp:
+                                await w_resp.read()
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception:
+                            pass
+                        await asyncio.sleep(0.5)
                 await asyncio.sleep(300)
     except asyncio.CancelledError:
         logger.info('🛑 Mini App keep-alive worker stopped')
