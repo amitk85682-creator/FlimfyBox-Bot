@@ -10255,19 +10255,40 @@ SEARCH_REACTION_EMOJIS = (
 
 
 async def _send_search_reaction_safe(bot, chat_id: int, message_id: int, emoji: str):
-    """Fire-and-forget Telegram message reaction; never fails or delays search."""
+    """Fire-and-forget Telegram message reaction; works on PTB 20.7 and 20.8+."""
     try:
-        await bot.do_api_request(
-            "setMessageReaction",
-            api_kwargs={
-                "chat_id": int(chat_id),
-                "message_id": int(message_id),
-                "reaction": [{"type": "emoji", "emoji": emoji}],
-                "is_big": True,
-            },
-        )
-    except Exception:
-        pass
+        if hasattr(bot, "set_message_reaction"):
+            await bot.set_message_reaction(
+                chat_id=int(chat_id),
+                message_id=int(message_id),
+                reaction=emoji,
+                is_big=True,
+            )
+            return
+
+        token = getattr(bot, "token", None)
+        if not token:
+            return
+        url = f"https://api.telegram.org/bot{token}/setMessageReaction"
+        payload = {
+            "chat_id": int(chat_id),
+            "message_id": int(message_id),
+            "reaction": [{"type": "emoji", "emoji": emoji}],
+            "is_big": True,
+        }
+        timeout = aiohttp.ClientTimeout(total=5)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.post(url, json=payload) as resp:
+                if resp.status != 200:
+                    body = await resp.text()
+                    logger.warning(
+                        "setMessageReaction failed status=%s chat_id=%s body=%s",
+                        resp.status,
+                        chat_id,
+                        body[:200],
+                    )
+    except Exception as exc:
+        logger.warning("setMessageReaction error chat_id=%s: %s", chat_id, exc)
 
 
 def _schedule_search_reaction(context: ContextTypes.DEFAULT_TYPE, message):
