@@ -526,8 +526,8 @@ async def post_to_topic_command(update: Update, context: ContextTypes.DEFAULT_TY
 
     # --- 5. CAPTION (Option 1: Cinema Minimal) ---
     caption = build_cinema_channel_caption(
-        title=title,
-        year=year,
+        title=display_title,
+        year=display_year,
         genre=genre,
         language=movie_language or "Hindi",
         resolutions=res_list or ["1080p", "720p", "480p"],
@@ -3576,11 +3576,13 @@ def save_post_to_db(
 
 
 # ==================== DUPLICATE POST CHECK ====================
-def is_movie_posted_recently(movie_id, days=7, channel_ids=None):
+def is_movie_posted_recently(movie_id, days=7, channel_ids=None, season_label=None):
     """Check if movie was posted within the last N days.
     When channel_ids is provided, checks only those target channel(s) so a prior
     post to a different channel (e.g. misrouted normal channel) does not block
     posting to the Anime channel.
+    When season_label is provided (e.g. 'Season 5'), allows posting a new season
+    even if an earlier season was posted within N days.
     """
     conn = get_db_connection()
     if not conn:
@@ -3596,22 +3598,28 @@ def is_movie_posted_recently(movie_id, days=7, channel_ids=None):
                 except (TypeError, ValueError):
                     continue
 
+        season_clause = ""
+        season_params = ()
+        if season_label:
+            season_clause = " AND COALESCE(caption, '') ILIKE %s"
+            season_params = (f"%{season_label}%",)
+
         if parsed_channel_ids:
             cur.execute(
-                "SELECT 1 FROM channel_posts "
-                "WHERE movie_id = %s "
-                "AND channel_id = ANY(%s) "
-                "AND posted_at >= NOW() - (%s * INTERVAL '1 day') "
-                "LIMIT 1",
-                (movie_id, parsed_channel_ids, safe_days)
+                f"SELECT 1 FROM channel_posts "
+                f"WHERE movie_id = %s "
+                f"AND channel_id = ANY(%s) "
+                f"AND posted_at >= NOW() - (%s * INTERVAL '1 day'){season_clause} "
+                f"LIMIT 1",
+                (movie_id, parsed_channel_ids, safe_days) + season_params,
             )
         else:
             cur.execute(
-                "SELECT 1 FROM channel_posts "
-                "WHERE movie_id = %s "
-                "AND posted_at >= NOW() - (%s * INTERVAL '1 day') "
-                "LIMIT 1",
-                (movie_id, safe_days)
+                f"SELECT 1 FROM channel_posts "
+                f"WHERE movie_id = %s "
+                f"AND posted_at >= NOW() - (%s * INTERVAL '1 day'){season_clause} "
+                f"LIMIT 1",
+                (movie_id, safe_days) + season_params,
             )
         result = cur.fetchone()
         cur.close()
@@ -24966,7 +24974,7 @@ def _ingest_fetch_movie_record(movie_id: int):
             cur.execute(
                 """
                 SELECT id, title, year, genre, rating, description,
-                       category, language, poster_url, imdb_id, tmdb_id, content_type
+                       category, language, poster_url, imdb_id, tmdb_id, content_type, seasons_data
                 FROM movies
                 WHERE id = %s
                 """,
@@ -24989,6 +24997,7 @@ def _ingest_fetch_movie_record(movie_id: int):
                 "imdb_id": row[9],
                 "tmdb_id": row[10] if len(row) > 10 else None,
                 "content_type": row[11] if len(row) > 11 else None,
+                "seasons_data": row[12] if len(row) > 12 else None,
             }
     finally:
         close_db_connection(conn)
@@ -25053,6 +25062,59 @@ def _resolve_post_ott_and_runtime(movie_info: dict, saved_labels: list, items: l
     return ott or None, runtime_str or None
 
 
+def _extract_ingest_season_context(items: list, saved_labels: list, movie_info: dict):
+    """Detect current season(s) and season release year for series/anime autoposts."""
+    base_title = movie_info.get("title") or "Unknown"
+    base_year = str(movie_info.get("year") or "").strip()
+    seasons = set()
+    item_years = []
+
+    texts = [str(l or "") for l in (saved_labels or [])]
+    for it in (items or []):
+        texts.append(str(it.get("file_name") or ""))
+        texts.append(str(it.get("caption") or ""))
+        dy = str(it.get("detected_year") or "").strip()
+        if dy.isdigit() and 1950 <= int(dy) <= 2100:
+            item_years.append(int(dy))
+
+    for txt in texts:
+        for m in re.finditer(r"(?i)\b(?:s(?:eason)?)\s*0*(\d{1,2})(?=\b|e|ep|p|\s|$)", txt):
+            s_num = int(m.group(1))
+            if 1 <= s_num <= 50:
+                seasons.add(s_num)
+        for ym in re.finditer(r"\b(19\d{2}|20\d{2})\b", txt):
+            item_years.append(int(ym.group(1)))
+
+    if not seasons:
+        return base_title, base_year, None
+
+    sorted_s = sorted(seasons)
+    season_label = (
+        f"Season {sorted_s[0]}"
+        if len(sorted_s) == 1
+        else f"Season {sorted_s[0]}–{sorted_s[-1]}"
+    )
+    display_title = f"{base_title} — {season_label}"
+
+    # Prefer the specific season's air year from seasons_data or item filename/caption
+    season_year = ""
+    s_data = movie_info.get("seasons_data")
+    if isinstance(s_data, str):
+        try:
+            s_data = json.loads(s_data)
+        except Exception:
+            s_data = None
+    if isinstance(s_data, dict):
+        s_entry = s_data.get(str(sorted_s[-1])) or s_data.get(sorted_s[-1])
+        if isinstance(s_entry, dict):
+            sy = str(s_entry.get("year") or str(s_entry.get("air_date") or "")[:4]).strip()
+            if sy.isdigit() and int(sy) > 1900:
+                season_year = sy
+    if not season_year and item_years:
+        season_year = str(max(item_years))
+    return display_title, (season_year or base_year), season_label
+
+
 async def _ingest_publish_normal_post(
     bot,
     movie_info: dict,
@@ -25079,11 +25141,18 @@ async def _ingest_publish_normal_post(
         logger.warning("⚠️ ChannelIngest post skipped for '%s': no target channel configured.", title)
         return False, [], "NormalChannelNotConfigured", f"No target channel configured for category={category}"
 
+    display_title, display_year, season_label = _extract_ingest_season_context(
+        items, saved_labels, movie_info
+    )
+    recent_kwargs = {"days": 7, "channel_ids": target_channels}
+    if season_label:
+        recent_kwargs["season_label"] = season_label
+
     if await asyncio.wait_for(
-        run_async(is_movie_posted_recently, movie_id, days=7, channel_ids=target_channels),
+        run_async(is_movie_posted_recently, movie_id, **recent_kwargs),
         timeout=15,
     ):
-        logger.info("⏭️ ChannelIngest skipping post for '%s' (already posted within 7 days).", title)
+        logger.info("⏭️ ChannelIngest skipping post for '%s' (already posted within 7 days).", display_title)
         return True, [], None, None
 
     raw_photo = poster_url if (poster_url and poster_url != "N/A" and str(poster_url).startswith("http")) else None
@@ -25168,8 +25237,8 @@ async def _ingest_publish_normal_post(
         detected_ott, detected_runtime = None, None
 
     caption = build_cinema_channel_caption(
-        title=title,
-        year=year,
+        title=display_title,
+        year=display_year,
         genre=genre,
         language=dynamic_audio,
         resolutions=quality_items or dynamic_res,
