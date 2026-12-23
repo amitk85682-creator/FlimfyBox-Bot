@@ -554,7 +554,7 @@ async def post_to_topic_command(update: Update, context: ContextTypes.DEFAULT_TY
             InlineKeyboardButton("📤 Click Here To Download 📤", url=secure_url)
         ],
         [
-            InlineKeyboardButton("🍿 All Movies / Series", url=WEB_APP_URL)
+            InlineKeyboardButton("🍿 All Movies / Series", url=_build_channel_miniapp_url())
         ]
     ])
 
@@ -847,6 +847,15 @@ FILMFYBOX_CHANNEL_URL = ACTIVE_FSUB['url']
 
 # 📢 Update/Backup Channel (search results, not-found message, etc. me use hoga)
 UPDATE_CHANNEL_URL = "https://t.me/FlimfyBoxBackUp"
+
+
+def _build_channel_miniapp_url(bot_username: str = None) -> str:
+    """Return a Telegram-native URL for channel buttons so Mini App opens inside Telegram, never Chrome."""
+    direct = str(os.environ.get("MINIAPP_DIRECT_URL") or "").strip()
+    if direct:
+        return direct
+    uname = str(bot_username or os.environ.get("BOT_USERNAME") or "FlimfyBoxBot").strip().lstrip("@")
+    return f"https://t.me/{uname}?start=webapp"
 
 
 def build_cinema_channel_caption(
@@ -9726,6 +9735,19 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     await context.bot.send_message(chat_id=chat_id, text="❌ Invalid File Link")
                     return
                     
+            if payload == "webapp":
+                kb = InlineKeyboardMarkup([
+                    [InlineKeyboardButton("🍿 Open All Movies & Series", web_app=WebAppInfo(url=WEB_APP_URL))]
+                ])
+                msg = await context.bot.send_message(
+                    chat_id=chat_id,
+                    text="🎬 <b>FlimfyBox Mini App</b>\n\n👇 <i>Tap below to browse all Movies &amp; Series inside Telegram:</i>",
+                    parse_mode='HTML',
+                    reply_markup=kb,
+                )
+                track_user_message_for_deletion(context, chat_id, msg)
+                return
+
             # --- CASE 1: DIRECT MOVIE ID (movie_123) ---
             if payload.startswith("movie_"):
                 try:
@@ -13975,7 +13997,7 @@ async def _superbatch_done_impl(
 
             post_keyboard = InlineKeyboardMarkup([
                 [InlineKeyboardButton("📤 Click Here To Download 📤", url=secure_url)],
-                [InlineKeyboardButton("🍿 All Movies / Series", url=WEB_APP_URL)]
+                [InlineKeyboardButton("🍿 All Movies / Series", url=_build_channel_miniapp_url())]
             ])
 
             # --- TARGET CHANNEL SELECTION (New System) ---
@@ -16526,7 +16548,7 @@ async def batch_done_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
         post_keyboard = InlineKeyboardMarkup([
             [InlineKeyboardButton("📤 Click Here To Download 📤", url=secure_url)],
-            [InlineKeyboardButton("🍿 All Movies / Series", url=WEB_APP_URL)]
+            [InlineKeyboardButton("🍿 All Movies / Series", url=_build_channel_miniapp_url())]
         ])
         
         photo_to_send = m_poster if (m_poster and m_poster != 'N/A' and m_poster.startswith('http')) else None
@@ -16653,7 +16675,7 @@ async def handle_admin_poster(update: Update, context: ContextTypes.DEFAULT_TYPE
 
     keyboard = InlineKeyboardMarkup([
         [InlineKeyboardButton("📤 Click Here To Download 📤", url=secure_url)],
-        [InlineKeyboardButton("🍿 All Movies / Series", url=WEB_APP_URL)]
+        [InlineKeyboardButton("🍿 All Movies / Series", url=_build_channel_miniapp_url())]
     ])
 
     # 4. Channels me Post karo
@@ -16889,7 +16911,7 @@ async def process_post_query_album(mg_id: str, update: Update, context: ContextT
     # Build Keyboard
     keyboard = InlineKeyboardMarkup([
         [InlineKeyboardButton("📤 Click Here To Download 📤", url=link1)],
-        [InlineKeyboardButton("🍿 All Movies / Series", url=WEB_APP_URL)]
+        [InlineKeyboardButton("🍿 All Movies / Series", url=_build_channel_miniapp_url())]
     ])
 
     # Build Caption (Option 1: Cinema Minimal)
@@ -17129,13 +17151,13 @@ async def admin_post_query(update: Update, context: ContextTypes.DEFAULT_TYPE):
             # ✅ Yahan se web_app= hata diya hai, ab direct tumhara /watch/ wala link khulega
             keyboard = InlineKeyboardMarkup([
                 [InlineKeyboardButton("📤 Click Here To Download 📤", url=link1)],
-                [InlineKeyboardButton("🍿 All Movies / Series", url=WEB_APP_URL)]
+                [InlineKeyboardButton("🍿 All Movies / Series", url=_build_channel_miniapp_url())]
             ])
         else:
             # Agar fallback tg:// link hai, toh normal URL rehne do
             keyboard = InlineKeyboardMarkup([
                 [InlineKeyboardButton("📤 Click Here To Download 📤", url=link1)],
-                [InlineKeyboardButton("🍿 All Movies / Series", url=WEB_APP_URL)]
+                [InlineKeyboardButton("🍿 All Movies / Series", url=_build_channel_miniapp_url())]
             ])
         # 7. Build Caption (Option 1: Cinema Minimal)
         channel_caption = build_cinema_channel_caption(
@@ -17316,7 +17338,7 @@ async def admin_post_query_text(update: Update, context: ContextTypes.DEFAULT_TY
         # 3. Build Keyboard
         keyboard = InlineKeyboardMarkup([
             [InlineKeyboardButton("📤 Click Here To Download 📤", url=link1)],
-            [InlineKeyboardButton("🍿 All Movies / Series", url=WEB_APP_URL)]
+            [InlineKeyboardButton("🍿 All Movies / Series", url=_build_channel_miniapp_url())]
         ])
 
         # 4. Target Channels
@@ -20513,7 +20535,7 @@ async def _batch18_publish_adult_post(
     secure_url = f"https://flimfybox-bot-yht0.onrender.com/watch/{movie_id}"
     post_keyboard = InlineKeyboardMarkup([
         [InlineKeyboardButton("📤 Click Here To Download 📤", url=secure_url)],
-        [InlineKeyboardButton("🍿 All Movies / Series", url=WEB_APP_URL)],
+        [InlineKeyboardButton("🍿 All Movies / Series", url=_build_channel_miniapp_url())],
     ])
 
     candidate_targets = _adult_channel_id_candidates(adult_channel_id)
@@ -25161,7 +25183,7 @@ async def _ingest_publish_normal_post(
     secure_url = f"https://flimfybox-bot-yht0.onrender.com/watch/{movie_id}"
     post_keyboard = InlineKeyboardMarkup([
         [InlineKeyboardButton("📤 Click Here To Download 📤", url=secure_url)],
-        [InlineKeyboardButton("🍿 All Movies / Series", url=WEB_APP_URL)],
+        [InlineKeyboardButton("🍿 All Movies / Series", url=_build_channel_miniapp_url())],
     ])
     post_content_type = (
         "anime" if is_anime_target
