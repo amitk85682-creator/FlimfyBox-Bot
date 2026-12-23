@@ -10248,6 +10248,49 @@ async def remove_search_progress(progress_message):
         logger.debug(f"Search progress message could not be deleted: {exc}")
 
 
+SEARCH_REACTION_EMOJIS = (
+    "🔥", "⚡", "🎉", "🤩", "😎", "👀", "❤️‍🔥", "🤯",
+    "👌", "👍", "🏆", "🫡", "😁", "👻", "👾",
+)
+
+
+async def _send_search_reaction_safe(bot, chat_id: int, message_id: int, emoji: str):
+    """Fire-and-forget Telegram message reaction; never fails or delays search."""
+    try:
+        await bot.do_api_request(
+            "setMessageReaction",
+            api_kwargs={
+                "chat_id": int(chat_id),
+                "message_id": int(message_id),
+                "reaction": [{"type": "emoji", "emoji": emoji}],
+                "is_big": True,
+            },
+        )
+    except Exception:
+        pass
+
+
+def _schedule_search_reaction(context: ContextTypes.DEFAULT_TYPE, message):
+    """Pick a different standard animated reaction emoji each search and apply asynchronously."""
+    if not message or not getattr(message, "message_id", None):
+        return
+    bot = getattr(context, "bot", None)
+    if not bot:
+        return
+    user_data = getattr(context, "user_data", None)
+    last_emoji = user_data.get("_last_search_reaction") if isinstance(user_data, dict) else None
+    choices = [e for e in SEARCH_REACTION_EMOJIS if e != last_emoji] or list(SEARCH_REACTION_EMOJIS)
+    chosen = random.choice(choices)
+    if isinstance(user_data, dict):
+        user_data["_last_search_reaction"] = chosen
+    try:
+        asyncio.create_task(
+            _send_search_reaction_safe(bot, message.chat_id, message.message_id, chosen)
+        )
+    except RuntimeError:
+        pass
+
+
 async def search_movies(update: Update, context: ContextTypes.DEFAULT_TYPE, query_text: str = None):
     """Search for movies in the database"""
     progress_message = None
@@ -10268,6 +10311,8 @@ async def search_movies(update: Update, context: ContextTypes.DEFAULT_TYPE, quer
         # Safety check
         if query in ['🔍 Search Movies', '📊 My Stats', '❓ Help']:
              return await main_menu_or_search(update, context)
+
+        _schedule_search_reaction(context, update.message)
 
         # 👇 NAYA FIX: Search query se Season/Episode tags hata do taaki main show mil jaye 👇
         import re
@@ -24022,6 +24067,8 @@ async def handle_group_message(update: Update, context: ContextTypes.DEFAULT_TYP
         # 🤫 Agar movie nahi mili, to YAHIN RUK JAO.
         # Bot kuch reply nahi karega, group me shanti rahegi.
         return
+
+    _schedule_search_reaction(context, update.message)
 
     # 4. Results mil gaye, ab show karo
     chosen_movie = _select_single_search_result(effective_group_query, movies)
