@@ -1178,6 +1178,53 @@ def _migration_28(conn):
             """)
 
 
+def _migration_29(conn):
+    """Add tmdb_id, imdb_id, and status tracking columns + indexes to user_requests."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT to_regclass('public.user_requests')")
+        row = cur.fetchone()
+        if row and row[0] is not None:
+            cur.execute("""
+                ALTER TABLE public.user_requests
+                    ADD COLUMN IF NOT EXISTS tmdb_id BIGINT,
+                    ADD COLUMN IF NOT EXISTS imdb_id TEXT,
+                    ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'pending'
+            """)
+            cur.execute("""
+                DO $$
+                BEGIN
+                  IF NOT EXISTS (
+                    SELECT 1 FROM pg_constraint
+                    WHERE conname = 'user_requests_status_check'
+                      AND conrelid = 'public.user_requests'::regclass
+                  ) THEN
+                    ALTER TABLE public.user_requests
+                      ADD CONSTRAINT user_requests_status_check
+                      CHECK (status IN ('pending', 'fulfilled', 'rejected', 'upcoming'));
+                  END IF;
+                END $$;
+            """)
+            cur.execute("""
+                UPDATE public.user_requests
+                SET status = 'fulfilled'
+                WHERE notified = TRUE AND status = 'pending'
+            """)
+            cur.execute("""
+                CREATE INDEX IF NOT EXISTS idx_user_requests_status_requested_at
+                ON public.user_requests (status, requested_at DESC)
+            """)
+            cur.execute("""
+                CREATE INDEX IF NOT EXISTS idx_user_requests_tmdb_id
+                ON public.user_requests (tmdb_id)
+                WHERE tmdb_id IS NOT NULL
+            """)
+            cur.execute("""
+                CREATE INDEX IF NOT EXISTS idx_user_requests_imdb_id_lower
+                ON public.user_requests (LOWER(imdb_id))
+                WHERE imdb_id IS NOT NULL AND imdb_id <> ''
+            """)
+
+
 MIGRATIONS: Tuple[Migration, ...] = (
     (1, _migration_1),
     (2, _migration_2),
@@ -1207,6 +1254,7 @@ MIGRATIONS: Tuple[Migration, ...] = (
     (26, _migration_26),
     (27, _migration_27),
     (28, _migration_28),
+    (29, _migration_29),
 )
 
 

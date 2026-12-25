@@ -7589,7 +7589,7 @@ async def send_admin_notification(context, user, movie_title, group_info=None, r
     except Exception as e:
         logger.error(f"Error sending admin notification: {e}")
 
-def _load_requested_title_users(movie_title, include_group=False):
+def _load_requested_title_users(movie_title, include_group=False, tmdb_id=None, imdb_id=None):
     conn = get_db_connection()
     if not conn:
         return []
@@ -7597,25 +7597,41 @@ def _load_requested_title_users(movie_title, include_group=False):
         with conn.cursor() as cur:
             cur.execute("SET LOCAL statement_timeout = '5s'")
             columns = "user_id, username, first_name, group_id, message_id" if include_group else "user_id, username, first_name"
+            clauses = ["movie_title ILIKE %s"]
+            params = [f'%{movie_title}%']
+            if tmdb_id is not None:
+                clauses.append("tmdb_id = %s")
+                params.append(int(tmdb_id))
+            if imdb_id:
+                clauses.append("LOWER(BTRIM(COALESCE(imdb_id, ''))) = %s")
+                params.append(str(imdb_id).strip().lower())
             cur.execute(
-                f"SELECT {columns} FROM user_requests WHERE movie_title ILIKE %s AND notified = FALSE",
-                (f'%{movie_title}%',),
+                f"SELECT {columns} FROM user_requests WHERE ({' OR '.join(clauses)}) AND notified = FALSE AND COALESCE(status, 'pending') = 'pending'",
+                tuple(params),
             )
             return cur.fetchall()
     finally:
         close_db_connection(conn)
 
 
-def _mark_title_requests_notified(movie_title, user_ids):
+def _mark_title_requests_notified(movie_title, user_ids, tmdb_id=None, imdb_id=None):
     conn = get_db_connection()
     if not conn:
         raise RuntimeError("Request notification state could not be saved")
     try:
         with conn.cursor() as cur:
             cur.execute("SET LOCAL statement_timeout = '5s'")
+            clauses = ["movie_title ILIKE %s"]
+            params = [list(user_ids), f'%{movie_title}%']
+            if tmdb_id is not None:
+                clauses.append("tmdb_id = %s")
+                params.append(int(tmdb_id))
+            if imdb_id:
+                clauses.append("LOWER(BTRIM(COALESCE(imdb_id, ''))) = %s")
+                params.append(str(imdb_id).strip().lower())
             cur.execute(
-                "UPDATE user_requests SET notified = TRUE WHERE user_id = ANY(%s) AND movie_title ILIKE %s",
-                (list(user_ids), f'%{movie_title}%'),
+                f"UPDATE user_requests SET notified = TRUE, status = 'fulfilled' WHERE user_id = ANY(%s) AND ({' OR '.join(clauses)})",
+                tuple(params),
             )
         conn.commit()
     finally:
@@ -10685,15 +10701,16 @@ def _load_webapp_request_sync(request_id: int):
         close_db_connection(conn)
 
 
-def _mark_webapp_request_notified_sync(request_id: int):
+def _mark_webapp_request_notified_sync(request_id: int, status: str = 'fulfilled'):
+    safe_status = status if status in ('fulfilled', 'rejected', 'upcoming', 'pending') else 'fulfilled'
     conn = get_db_connection()
     if not conn:
         return False
     try:
         cur = conn.cursor()
         cur.execute(
-            "UPDATE user_requests SET notified = TRUE WHERE id = %s AND notified IS NOT TRUE",
-            (request_id,),
+            "UPDATE user_requests SET notified = TRUE, status = %s WHERE id = %s AND notified IS NOT TRUE",
+            (safe_status, request_id),
         )
         updated = cur.rowcount == 1
         conn.commit()
@@ -10708,6 +10725,65 @@ def _mark_webapp_request_notified_sync(request_id: int):
         return False
     finally:
         close_db_connection(conn)
+
+
+def _load_top_pending_requests_sync(limit: int = 15):
+    conn = get_db_connection()
+    if not conn:
+        return None
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SET LOCAL statement_timeout = '5s'")
+            cur.execute(
+                """
+                SELECT
+                    MIN(movie_title) AS title,
+                    COUNT(DISTINCT user_id) AS req_count,
+                    COUNT(*) FILTER (WHERE priority = TRUE) AS prio_count,
+                    MAX(tmdb_id) AS tmdb_id,
+                    MAX(imdb_id) AS imdb_id,
+                    MAX(requested_at) AS latest_at
+                FROM user_requests
+                WHERE notified = FALSE
+                  AND COALESCE(status, 'pending') = 'pending'
+                  AND user_id > 0
+                GROUP BY REGEXP_REPLACE(LOWER(COALESCE(movie_title, '')), '[^a-z0-9]+', '', 'g')
+                ORDER BY prio_count DESC, req_count DESC, latest_at DESC
+                LIMIT %s
+                """,
+                (max(1, min(int(limit), 30)),),
+            )
+            return cur.fetchall()
+    except Exception as exc:
+        logger.error("Could not load top pending requests: %s", exc)
+        return None
+    finally:
+        close_db_connection(conn)
+
+
+async def top_requests_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Admin view: Top most-requested pending movies ranked by priority & demand."""
+    if not update.effective_user or update.effective_user.id not in ADMIN_IDS:
+        return
+    rows = await run_interactive(_load_top_pending_requests_sync, 15)
+    if rows is None:
+        await update.message.reply_text("❌ Could not load requests from DB.")
+        return
+    if not rows:
+        await update.message.reply_text("✅ No pending movie requests right now!")
+        return
+    lines = ["📋 <b>Top Pending Movie Requests</b>\n"]
+    for idx, (title, req_count, prio_count, tmdb_id, imdb_id, _latest) in enumerate(rows, start=1):
+        badges = []
+        if prio_count:
+            badges.append(f"⚡{prio_count}")
+        if tmdb_id:
+            badges.append(f"TMDB:{tmdb_id}")
+        elif imdb_id:
+            badges.append(imdb_id)
+        meta = f"  ({' | '.join(badges)})" if badges else ""
+        lines.append(f"{idx}. <b>{html_escape(title or 'Untitled')}</b> — {req_count} user(s){meta}")
+    await update.message.reply_text("\n".join(lines), parse_mode="HTML")
 
 
 async def handle_webapp_request_callback(query, action, request_id):
@@ -10767,7 +10843,8 @@ async def handle_webapp_request_callback(query, action, request_id):
             )
             return
 
-        updated = await run_interactive(_mark_webapp_request_notified_sync, request_id)
+        new_status = "fulfilled" if action == "reqA" else "rejected"
+        updated = await run_interactive(_mark_webapp_request_notified_sync, request_id, new_status)
         if not updated:
             await query.answer(
                 "⚠️ Message was sent, but request status could not be updated. Check before retrying.",
@@ -28020,6 +28097,7 @@ def register_handlers(application: Application):
     application.add_handler(CommandHandler("ingestresume", ingest_resume_command))
     application.add_handler(CommandHandler("ingeststorageverify", ingest_storage_verify_command))
     application.add_handler(CommandHandler("ingestreconcile", ingest_reconcile_command))
+    application.add_handler(CommandHandler("toprequests", top_requests_command))
     application.add_handler(
         MessageHandler(
             (filters.UpdateType.CHANNEL_POST | (filters.ChatType.GROUPS & filters.UpdateType.MESSAGE))

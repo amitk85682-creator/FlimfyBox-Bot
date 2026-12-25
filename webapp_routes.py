@@ -4381,17 +4381,32 @@ def register_webapp_routes(
         if not isinstance(title, str):
             return jsonify({'status': 'error', 'message': 'Movie title must be text'}), 400
         title = title.strip()[:200]
-        if not title:
-            return jsonify({'status': 'error', 'message': 'Missing movie title'}), 400
+        if not title or len(title) < 2 or not re.search(r'[A-Za-z0-9]', title):
+            return jsonify({'status': 'error', 'message': 'Please enter a valid movie or series title.'}), 400
+
+        raw_tmdb_id = data.get('tmdb_id')
+        tmdb_id = None
+        if raw_tmdb_id not in (None, ''):
+            try:
+                parsed_tid = int(raw_tmdb_id)
+                if parsed_tid > 0:
+                    tmdb_id = parsed_tid
+            except (TypeError, ValueError):
+                tmdb_id = None
+
+        raw_imdb_id = str(data.get('imdb_id') or '').strip().lower()
+        imdb_id = raw_imdb_id if re.match(r'^tt\d{5,10}$', raw_imdb_id) else None
+
         authenticated_user = telegram_user_from_request()
-        if authenticated_user:
-            user_id = authenticated_user['id']
-            username = authenticated_user.get('username', '')
-            first_name = authenticated_user.get('first_name', 'WebApp User')
-        else:
-            user_id = 0
-            username = ''
-            first_name = 'WebApp User'
+        if not authenticated_user:
+            return jsonify({
+                'status': 'error',
+                'code': 'telegram_auth_required',
+                'message': 'Please open FlimfyBox Mini App inside Telegram to request a movie so we can notify you when it arrives.',
+            }), 401
+        user_id = authenticated_user['id']
+        username = authenticated_user.get('username', '')
+        first_name = authenticated_user.get('first_name', 'WebApp User')
 
         conn = get_db_connection()
         if not conn:
@@ -4399,8 +4414,41 @@ def register_webapp_routes(
         priority_request = False
         priority_ticket_used = False
         priority_tickets = 0
+        total_requesters = 1
         try:
             cur = conn.cursor()
+            # Check if this movie/series is ALREADY available in the catalogue
+            norm_req_title = normalize_title_lookup(title)
+            avail_clauses = []
+            avail_params = []
+            if tmdb_id is not None:
+                avail_clauses.append("m.tmdb_id = %s")
+                avail_params.append(tmdb_id)
+            if imdb_id:
+                avail_clauses.append("LOWER(BTRIM(COALESCE(m.imdb_id, ''))) = %s")
+                avail_params.append(imdb_id)
+            if norm_req_title:
+                avail_clauses.append("REGEXP_REPLACE(LOWER(COALESCE(m.title, '')), '[^a-z0-9]+', '', 'g') = %s")
+                avail_params.append(norm_req_title)
+            if avail_clauses:
+                cur.execute(f"""
+                    SELECT m.id, m.title
+                    FROM movies m
+                    WHERE ({' OR '.join(avail_clauses)})
+                      AND {local_movie_has_file_sql('m')}
+                    ORDER BY m.id DESC
+                    LIMIT 1
+                """, tuple(avail_params))
+                already = cur.fetchone()
+                if already:
+                    cur.close()
+                    return jsonify({
+                        'status': 'already_available',
+                        'movie_id': already[0],
+                        'title': already[1],
+                        'message': f'"{already[1]}" is already available on FlimfyBox! Search it to download.',
+                    })
+
             use_ticket = False
             if authenticated_user:
                 # This row lock serializes spending against check-ins and other
@@ -4422,11 +4470,11 @@ def register_webapp_routes(
             cur.execute("""
                 INSERT INTO user_requests
                     (user_id, username, first_name, movie_title, group_id,
-                     message_id, priority)
-                VALUES (%s, %s, %s, %s, NULL, NULL, %s)
+                     message_id, priority, tmdb_id, imdb_id, status)
+                VALUES (%s, %s, %s, %s, NULL, NULL, %s, %s, %s, 'pending')
                 ON CONFLICT ON CONSTRAINT user_requests_unique_constraint DO NOTHING
                 RETURNING id
-            """, (user_id, username, first_name, title, use_ticket))
+            """, (user_id, username, first_name, title, use_ticket, tmdb_id, imdb_id))
             inserted = cur.fetchone()
             if inserted:
                 request_id = inserted[0]
@@ -4446,15 +4494,29 @@ def register_webapp_routes(
                 # another reward ticket.
                 cur.execute("""
                     UPDATE user_requests
-                    SET requested_at = CURRENT_TIMESTAMP
+                    SET requested_at = CURRENT_TIMESTAMP,
+                        tmdb_id = COALESCE(user_requests.tmdb_id, %s),
+                        imdb_id = COALESCE(user_requests.imdb_id, %s)
                     WHERE user_id = %s AND movie_title = %s
                     RETURNING id, priority
-                """, (user_id, title))
+                """, (tmdb_id, imdb_id, user_id, title))
                 existing_request = cur.fetchone()
                 if not existing_request:
                     raise RuntimeError('The request could not be confirmed after saving.')
                 request_id = existing_request[0]
                 priority_request = bool(existing_request[1])
+
+            cur.execute("""
+                SELECT COUNT(DISTINCT user_id)
+                FROM user_requests
+                WHERE status = 'pending'
+                  AND (
+                    (%s IS NOT NULL AND tmdb_id = %s)
+                    OR (%s IS NOT NULL AND LOWER(BTRIM(COALESCE(imdb_id, ''))) = %s)
+                    OR REGEXP_REPLACE(LOWER(COALESCE(movie_title, '')), '[^a-z0-9]+', '', 'g') = %s
+                  )
+            """, (tmdb_id, tmdb_id, imdb_id, imdb_id, norm_req_title))
+            total_requesters = int((cur.fetchone() or [1])[0] or 1)
 
             conn.commit()
             cur.close()
@@ -4479,6 +4541,12 @@ def register_webapp_routes(
                         f"Movie: <b>{html_escape(title)}</b>\n"
                         f"User: {html_escape(first_name)} (<code>{user_id}</code>)\n"
                     )
+                    if tmdb_id:
+                        msg_text += f"TMDb ID: <code>{tmdb_id}</code>\n"
+                    if imdb_id:
+                        msg_text += f"IMDb ID: <code>{html_escape(imdb_id)}</code>\n"
+                    if total_requesters > 1:
+                        msg_text += f"🔥 <b>Demand:</b> Requested by {total_requesters} user(s)\n"
                     if priority_request:
                         msg_text += (
                             "\n⚡ <b>PRIORITY REQUEST</b>\n"
