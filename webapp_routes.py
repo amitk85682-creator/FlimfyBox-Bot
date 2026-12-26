@@ -5733,18 +5733,13 @@ def register_webapp_routes(
             vids.sort(key=lambda v: (0 if v.get('type') == 'Trailer' else 1, 0 if v.get('official') else 1))
             if not vids:
                 return None
-            raw_ov = str(it.get('overview') or '').strip()
-            if len(raw_ov) > 200:
-                short_ov = raw_ov[:200].rsplit(' ', 1)[0].rstrip('.,;:') + '…'
-            else:
-                short_ov = raw_ov
             return {
                 'tmdb_id': tid,
                 'media_type': mt,
                 'title': it.get('title') or it.get('name') or 'Untitled',
                 'year': str(it.get('release_date') or it.get('first_air_date') or '')[:4],
                 'rating': round(float(it.get('vote_average') or 0), 1),
-                'overview': short_ov,
+                'overview': (it.get('overview') or '')[:220],
                 'poster': f"https://image.tmdb.org/t/p/w342{it['poster_path']}",
                 'backdrop': f"https://image.tmdb.org/t/p/w780{it['backdrop_path']}" if it.get('backdrop_path') else '',
                 'trailer_key': vids[0]['key'],

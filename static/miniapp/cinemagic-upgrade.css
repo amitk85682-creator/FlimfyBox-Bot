@@ -317,13 +317,8 @@ body.fx-reduce-motion #fxSnowLayer {
 }
 .fx-detail-meta-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px 16px;
-}
-@media (max-width: 720px) {
-  .fx-detail-meta-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px 18px;
 }
 .fx-meta-item {
   display: flex;
@@ -642,32 +637,7 @@ body.fx-spoiler-free .dp-vision-teaser.fx-revealed {
 }
 .fx-trailer-bg-btn:hover { background: rgba(79, 124, 255, 0.65); }
 
-/* ---- Crisp frosted header on scroll + transparent logo PNGs + safe bottom clearance ---- */
-.app-header {
-  background: rgba(10, 13, 20, 0.78) !important;
-  backdrop-filter: blur(18px) !important;
-  -webkit-backdrop-filter: blur(18px) !important;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06) !important;
-}
-.dp-title-logo {
-  background: transparent !important;
-  mix-blend-mode: lighten !important;
-  filter: drop-shadow(0 8px 22px rgba(0, 0, 0, 0.65));
-}
-.dp-layout,
-.dp-main-column {
-  padding-bottom: 112px !important;
-}
-body.fx-detail-open .fx-fab-shorts,
-body.fx-overlay-open .fx-fab-shorts {
-  opacity: 0 !important;
-  pointer-events: none !important;
-  transform: translateY(10px);
-}
-html.fx-overlay-open,
-body.fx-overlay-open {
-  overflow: hidden !important;
-}
+/* ---- Floating Quick Shorts & Prefs Trigger (Mobile-Friendly) ---- */
 .fx-fab-shorts {
   position: fixed;
   right: 16px;
