@@ -5469,6 +5469,289 @@ def register_webapp_routes(
         tg_url = f"https://t.me/{bot_username}?start={token}"
         return jsonify({'status': 'success', 'url': tg_url})
 
+    # ==================== PREMIUM CINEMAGIC-PLUS ENDPOINTS (RAM-CACHED, ZERO DB EGRESS) ====================
+    _premium_cache = {}
+    _premium_cache_lock = threading.Lock()
+
+    def _premium_cache_get(key):
+        now = time.time()
+        with _premium_cache_lock:
+            entry = _premium_cache.get(key)
+            if entry and entry[0] > now:
+                return entry[1]
+        return None
+
+    def _premium_cache_set(key, value, ttl_seconds):
+        with _premium_cache_lock:
+            if len(_premium_cache) > 400:
+                cutoff = time.time()
+                stale_keys = [k for k, v in _premium_cache.items() if v[0] <= cutoff]
+                for k in stale_keys[:200]:
+                    _premium_cache.pop(k, None)
+            _premium_cache[key] = (time.time() + ttl_seconds, value)
+
+    _PROVIDER_MAP = {
+        'netflix': {'id': '8', 'name': 'Netflix', 'region': 'IN'},
+        'prime': {'id': '119|9', 'name': 'Prime Video', 'region': 'IN'},
+        'disney': {'id': '337', 'name': 'Disney+', 'region': 'US'},
+        'apple': {'id': '350', 'name': 'Apple TV+', 'region': 'IN'},
+        'max': {'id': '1899', 'name': 'Max', 'region': 'US'},
+        'hulu': {'id': '15', 'name': 'Hulu', 'region': 'US'},
+    }
+
+    @flask_app.route('/api/title-extras/<media_type>/<int:tmdb_id>', methods=['GET'])
+    def get_title_extras(media_type, tmdb_id):
+        mt = 'tv' if str(media_type).lower() in ('tv', 'series', 'show') else 'movie'
+        if not TMDB_API_KEY or tmdb_id <= 0:
+            return jsonify({'status': 'error', 'message': 'Extras unavailable'}), 404
+        ck = f'title_extras:{mt}:{tmdb_id}'
+        cached = _premium_cache_get(ck)
+        if cached:
+            return jsonify(cached)
+        data, _ = tmdb_cached_request(
+            f'{mt}/{tmdb_id}',
+            {
+                'append_to_response': 'images,credits,keywords,release_dates,content_ratings,videos',
+                'include_image_language': 'en,hi,null',
+            },
+            f'premium-extras:v1:{mt}:{tmdb_id}',
+            ttl_seconds=6 * 60 * 60,
+            attempts=1,
+            request_timeout=6,
+        )
+        if not data or not isinstance(data, dict):
+            return jsonify({'status': 'error', 'message': 'TMDb unavailable'}), 503
+
+        # Pick best English/Hindi/textless logo PNG
+        logos = ((data.get('images') or {}).get('logos') or [])
+        logo_url = ''
+        if logos:
+            def _logo_score(l):
+                lang = str(l.get('iso_639_1') or '')
+                lang_rank = 0 if lang == 'en' else (1 if lang == 'hi' else (2 if not lang else 3))
+                return (lang_rank, -(float(l.get('vote_average') or 0)), -(int(l.get('width') or 0)))
+            best_logo = sorted(logos, key=_logo_score)[0]
+            if best_logo.get('file_path'):
+                logo_url = f"https://image.tmdb.org/t/p/w500{best_logo['file_path']}"
+
+        # Certification
+        cert = ''
+        if mt == 'movie':
+            rd_results = ((data.get('release_dates') or {}).get('results') or [])
+            for pref_region in ('IN', 'US', 'GB'):
+                for r in rd_results:
+                    if r.get('iso_3166_1') == pref_region:
+                        for entry in (r.get('release_dates') or []):
+                            c = str(entry.get('certification') or '').strip()
+                            if c:
+                                cert = c
+                                break
+                        if cert:
+                            break
+                if cert:
+                    break
+        else:
+            cr_results = ((data.get('content_ratings') or {}).get('results') or [])
+            for pref_region in ('IN', 'US', 'GB'):
+                for r in cr_results:
+                    if r.get('iso_3166_1') == pref_region and r.get('rating'):
+                        cert = str(r.get('rating')).strip()
+                        break
+                if cert:
+                    break
+
+        # Runtime
+        runtime_minutes = 0
+        if mt == 'movie':
+            runtime_minutes = int(data.get('runtime') or 0)
+        else:
+            ep_rts = data.get('episode_run_time') or []
+            if ep_rts:
+                runtime_minutes = int(ep_rts[0] or 0)
+
+        # Countries
+        countries = [
+            c.get('name') for c in (data.get('production_countries') or [])
+            if c.get('name')
+        ][:2]
+
+        # Keywords / Tags
+        kw_block = data.get('keywords') or {}
+        kw_list = kw_block.get('keywords') if mt == 'movie' else kw_block.get('results')
+        tags = [k.get('name') for k in (kw_list or []) if k.get('name')][:8]
+
+        # Franchise collection
+        col = data.get('belongs_to_collection')
+        collection = None
+        if isinstance(col, dict) and col.get('id') and col.get('name'):
+            collection = {
+                'id': col['id'],
+                'name': col['name'],
+                'backdrop': f"https://image.tmdb.org/t/p/w780{col['backdrop_path']}" if col.get('backdrop_path') else '',
+            }
+
+        # Directors & Cast
+        credits = data.get('credits') or {}
+        directors = []
+        if mt == 'movie':
+            for p in (credits.get('crew') or []):
+                if p.get('job') == 'Director' and p.get('name'):
+                    directors.append({
+                        'name': p['name'],
+                        'photo': f"https://image.tmdb.org/t/p/w185{p['profile_path']}" if p.get('profile_path') else '',
+                        'role': 'Director',
+                    })
+                    if len(directors) >= 3:
+                        break
+        else:
+            for p in (data.get('created_by') or [])[:3]:
+                if p.get('name'):
+                    directors.append({
+                        'name': p['name'],
+                        'photo': f"https://image.tmdb.org/t/p/w185{p['profile_path']}" if p.get('profile_path') else '',
+                        'role': 'Creator',
+                    })
+
+        cast = []
+        for p in (credits.get('cast') or [])[:12]:
+            if p.get('name'):
+                cast.append({
+                    'name': p['name'],
+                    'character': p.get('character') or '',
+                    'photo': f"https://image.tmdb.org/t/p/w185{p['profile_path']}" if p.get('profile_path') else '',
+                })
+
+        # Best official YouTube trailer
+        videos = ((data.get('videos') or {}).get('results') or [])
+        trailer_key = ''
+        yt_videos = [v for v in videos if v.get('site') == 'YouTube' and v.get('key')]
+        yt_videos.sort(key=lambda v: (
+            0 if v.get('type') == 'Trailer' else (1 if v.get('type') == 'Teaser' else 2),
+            0 if v.get('official') else 1,
+        ))
+        if yt_videos:
+            trailer_key = str(yt_videos[0]['key'])
+
+        payload = {
+            'status': 'success',
+            'tmdb_id': tmdb_id,
+            'media_type': mt,
+            'title': data.get('title') or data.get('name') or '',
+            'logo_url': logo_url,
+            'certification': cert,
+            'runtime_minutes': runtime_minutes,
+            'release_date': data.get('release_date') or data.get('first_air_date') or '',
+            'language': str(data.get('original_language') or '').upper(),
+            'country': ', '.join(countries),
+            'budget': int(data.get('budget') or 0) if mt == 'movie' else 0,
+            'revenue': int(data.get('revenue') or 0) if mt == 'movie' else 0,
+            'tags': tags,
+            'collection': collection,
+            'directors': directors,
+            'cast': cast,
+            'trailer_key': trailer_key,
+            'rating': round(float(data.get('vote_average') or 0), 1),
+        }
+        _premium_cache_set(ck, payload, 6 * 60 * 60)
+        return jsonify(payload)
+
+    @flask_app.route('/api/provider/<provider_key>', methods=['GET'])
+    def get_provider_catalog(provider_key):
+        pkey = str(provider_key or '').strip().lower()
+        info = _PROVIDER_MAP.get(pkey)
+        if not info or not TMDB_API_KEY:
+            return jsonify({'status': 'error', 'message': 'Provider not found'}), 404
+        media = 'tv' if request.args.get('type', 'movie').lower() == 'tv' else 'movie'
+        ck = f'provider:{pkey}:{media}'
+        cached = _premium_cache_get(ck)
+        if cached:
+            return jsonify(cached)
+        data, _ = tmdb_cached_request(
+            f'discover/{media}',
+            {
+                'with_watch_providers': info['id'],
+                'watch_region': info['region'],
+                'sort_by': 'popularity.desc',
+                'page': 1,
+            },
+            f'premium-provider:v1:{pkey}:{media}',
+            ttl_seconds=2 * 60 * 60,
+            attempts=1,
+            request_timeout=6,
+        )
+        items = []
+        for it in ((data or {}).get('results') or [])[:18]:
+            if not it.get('poster_path'):
+                continue
+            items.append({
+                'tmdb_id': it.get('id'),
+                'media_type': media,
+                'title': it.get('title') or it.get('name') or 'Untitled',
+                'year': str(it.get('release_date') or it.get('first_air_date') or '')[:4],
+                'rating': round(float(it.get('vote_average') or 0), 1),
+                'image': f"https://image.tmdb.org/t/p/w342{it['poster_path']}",
+                'backdrop': f"https://image.tmdb.org/t/p/w780{it['backdrop_path']}" if it.get('backdrop_path') else '',
+                'overview': it.get('overview') or '',
+            })
+        payload = {'status': 'success', 'provider': info['name'], 'provider_key': pkey, 'media_type': media, 'items': items}
+        _premium_cache_set(ck, payload, 2 * 60 * 60)
+        return jsonify(payload)
+
+    @flask_app.route('/api/shorts', methods=['GET'])
+    def get_shorts_feed():
+        if not TMDB_API_KEY:
+            return jsonify({'status': 'success', 'items': []})
+        ck = 'premium_shorts_feed:v1'
+        cached = _premium_cache_get(ck)
+        if cached:
+            return jsonify(cached)
+        trending, _ = tmdb_cached_request(
+            'trending/all/day',
+            {'page': 1},
+            'premium-shorts-trending:v1',
+            ttl_seconds=60 * 60,
+            attempts=1,
+            request_timeout=6,
+        )
+        candidates = [
+            it for it in ((trending or {}).get('results') or [])
+            if it.get('media_type') in ('movie', 'tv') and it.get('id') and it.get('poster_path')
+        ][:10]
+
+        def _load_short(it):
+            mt = it['media_type']
+            tid = it['id']
+            vdata, _ = tmdb_cached_request(
+                f'{mt}/{tid}/videos',
+                {},
+                f'premium-short-vid:v1:{mt}:{tid}',
+                ttl_seconds=6 * 60 * 60,
+                attempts=1,
+                request_timeout=4,
+            )
+            vids = [v for v in ((vdata or {}).get('results') or []) if v.get('site') == 'YouTube' and v.get('key')]
+            vids.sort(key=lambda v: (0 if v.get('type') == 'Trailer' else 1, 0 if v.get('official') else 1))
+            if not vids:
+                return None
+            return {
+                'tmdb_id': tid,
+                'media_type': mt,
+                'title': it.get('title') or it.get('name') or 'Untitled',
+                'year': str(it.get('release_date') or it.get('first_air_date') or '')[:4],
+                'rating': round(float(it.get('vote_average') or 0), 1),
+                'overview': (it.get('overview') or '')[:220],
+                'poster': f"https://image.tmdb.org/t/p/w342{it['poster_path']}",
+                'backdrop': f"https://image.tmdb.org/t/p/w780{it['backdrop_path']}" if it.get('backdrop_path') else '',
+                'trailer_key': vids[0]['key'],
+                'trailer_name': vids[0].get('name') or 'Official Trailer',
+            }
+
+        with ThreadPoolExecutor(max_workers=5) as ex:
+            results = [r for r in ex.map(_load_short, candidates) if r]
+        payload = {'status': 'success', 'items': results}
+        _premium_cache_set(ck, payload, 60 * 60)
+        return jsonify(payload)
+
     @flask_app.route('/webapp')
     def serve_mini_app():
         return render_template("mini_app.html")
