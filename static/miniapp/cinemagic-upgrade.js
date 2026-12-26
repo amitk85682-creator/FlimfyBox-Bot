@@ -45,7 +45,7 @@
     try {
       const tg = window.Telegram && window.Telegram.WebApp;
       const fn = tg && tg.initDataUnsafe && tg.initDataUnsafe.user && tg.initDataUnsafe.user.first_name;
-      if (fn) return String(fn).trim();
+      if (fn) return String(fn).replace(/\s+/g, " ").trim();
     } catch (_) {}
     return "there";
   }
@@ -274,8 +274,7 @@
       </div>
       <div class="fx-provider-grid"><div style="color:#fff;opacity:.7;padding:20px;">Fetching streaming catalog...</div></div>
     `;
-    document.body.appendChild(ov);
-    ov.querySelector(".fx-overlay-close").addEventListener("click", () => ov.remove());
+    attachOverlay(ov);
 
     fetch(`/api/provider/${encodeURIComponent(providerKey)}?type=movie`)
       .then((r) => r.json())
@@ -299,7 +298,7 @@
         grid.querySelectorAll(".fx-prov-item").forEach((card) => {
           card.addEventListener("click", () => {
             const title = card.getAttribute("data-title");
-            ov.remove();
+            closeOverlay("fxProviderOverlay");
             triggerTitleSearch(title);
           });
         });
@@ -333,8 +332,7 @@
       </div>
       <div class="fx-shorts-feed"><div style="color:#fff;opacity:.7;padding:40px;">Loading trending trailers...</div></div>
     `;
-    document.body.appendChild(ov);
-    ov.querySelector(".fx-overlay-close").addEventListener("click", () => ov.remove());
+    attachOverlay(ov);
 
     fetch("/api/shorts")
       .then((r) => r.json())
@@ -369,7 +367,7 @@
         `).join("");
         feed.querySelectorAll("[data-short-search]").forEach((btn) => {
           btn.addEventListener("click", () => {
-            ov.remove();
+            closeOverlay("fxShortsOverlay");
             triggerTitleSearch(btn.getAttribute("data-short-search"));
           });
         });
@@ -418,8 +416,7 @@
         `).join("")}
       </div>
     `;
-    document.body.appendChild(ov);
-    ov.querySelector(".fx-overlay-close").addEventListener("click", () => ov.remove());
+    attachOverlay(ov);
     ov.querySelectorAll("[data-pref]").forEach((inp) => {
       inp.addEventListener("change", () => {
         const next = loadPrefs();
@@ -429,9 +426,27 @@
     });
   }
 
+  function lockBodyScroll(locked) {
+    document.documentElement.classList.toggle("fx-overlay-open", !!locked);
+    document.body.classList.toggle("fx-overlay-open", !!locked);
+  }
+
   function closeOverlay(id) {
     const old = document.getElementById(id);
     if (old) old.remove();
+    if (!document.querySelector(".fx-overlay")) lockBodyScroll(false);
+  }
+
+  function attachOverlay(ov) {
+    document.body.appendChild(ov);
+    lockBodyScroll(true);
+    const closeBtn = ov.querySelector(".fx-overlay-close");
+    if (closeBtn) {
+      closeBtn.addEventListener("click", () => {
+        ov.remove();
+        if (!document.querySelector(".fx-overlay")) lockBodyScroll(false);
+      });
+    }
   }
 
   /* ---- 7. Detail Page Glass Info Card + Logo + Budget + Franchise + Directors ---- */
@@ -448,6 +463,17 @@
       setTimeout(() => enrichDetailModal(raw), 180);
     });
     _detailObserver.observe(dpTitle, { childList: true, characterData: true, subtree: true });
+
+    // Hide Shorts FAB while detail modal is open so it never covers download rows
+    const syncDetailOpen = () => {
+      const dm = document.getElementById("detailPage") || document.getElementById("detailsModal") || document.querySelector(".detail-page");
+      const open = dm ? (dm.classList.contains("open") || dm.classList.contains("is-open") || getComputedStyle(dm).display !== "none") : false;
+      document.body.classList.toggle("fx-detail-open", open && document.body.classList.contains("modal-open") || (open && dm && dm.style.display === "block"));
+    };
+    const bodyMo = new MutationObserver(syncDetailOpen);
+    bodyMo.observe(document.body, { attributes: true, attributeFilter: ["class"] });
+    const dmEl = document.getElementById("detailPage") || document.getElementById("detailsModal") || document.querySelector(".detail-page");
+    if (dmEl) bodyMo.observe(dmEl, { attributes: true, attributeFilter: ["class", "style"] });
 
     // Spoiler-free tap-to-reveal
     ["dpDesc", "dpVisionTeaser"].forEach((id) => {
