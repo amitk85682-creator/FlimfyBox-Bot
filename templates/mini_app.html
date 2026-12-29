@@ -717,6 +717,23 @@
     <script src="{{ url_for('static', filename='miniapp/cinematic-helpers.js') }}?v={{ miniapp_asset_version }}"></script>
     <script src="{{ url_for('static', filename='miniapp/app.js') }}?v={{ miniapp_asset_version }}"></script>
     <script src="{{ url_for('static', filename='miniapp/cinematic-motion.js') }}?v={{ miniapp_asset_version }}"></script>
-    <script type="module" src="{{ url_for('static', filename='miniapp/hero3d-stage.js') }}?v={{ miniapp_asset_version }}"></script>
+    <script>
+    (function () {
+        var prefersReduced = false;
+        try { prefersReduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) {}
+        if (window.innerWidth < 1024 || prefersReduced) return;
+        function loadHero3d() {
+            var s = document.createElement('script');
+            s.type = 'module';
+            s.src = "{{ url_for('static', filename='miniapp/hero3d-stage.js') }}?v={{ miniapp_asset_version }}";
+            document.body.appendChild(s);
+        }
+        if ('requestIdleCallback' in window) {
+            requestIdleCallback(loadHero3d, { timeout: 2500 });
+        } else {
+            setTimeout(loadHero3d, 1200);
+        }
+    })();
+    </script>
 </body>
 </html>

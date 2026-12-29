@@ -20,6 +20,7 @@ import hashlib
 import hmac
 import threading
 import uuid
+import gzip
 from concurrent.futures import ThreadPoolExecutor, as_completed, wait
 from fuzzywuzzy import process, fuzz
 from observability import bind_request_id, new_request_id, reset_request_id
@@ -296,6 +297,46 @@ def register_webapp_routes(
             )
         if request_id_token is not None:
             reset_request_id(request_id_token)
+        # Fast repeat loads: cache static assets + gzip text/JSON responses
+        try:
+            path = request.path or ''
+            if path.startswith('/static/') and response.status_code == 200 and 'Cache-Control' not in response.headers:
+                if request.args.get('v') or path.startswith('/static/vendor/'):
+                    response.headers['Cache-Control'] = 'public, max-age=604800, immutable'
+                elif not path.endswith(('.mp4', '.webm')):
+                    response.headers['Cache-Control'] = 'public, max-age=86400'
+            if (
+                response.status_code == 200
+                and request.method in ('GET', 'POST')
+                and not response.is_streamed
+                and 'Content-Encoding' not in response.headers
+                and not path.endswith(('.mp4', '.webm', '.png', '.jpg', '.jpeg', '.webp', '.woff2', '.ico'))
+                and 'gzip' in str(request.headers.get('Accept-Encoding') or '').lower()
+                and response.mimetype in (
+                    'application/json',
+                    'application/javascript',
+                    'text/javascript',
+                    'text/css',
+                    'text/html',
+                    'image/svg+xml',
+                )
+            ):
+                if response.direct_passthrough:
+                    response.direct_passthrough = False
+                raw = response.get_data()
+                if len(raw) > 1024:
+                    compressed = gzip.compress(raw, compresslevel=5)
+                    if len(compressed) < len(raw):
+                        response.set_data(compressed)
+                        response.headers['Content-Encoding'] = 'gzip'
+                        response.headers['Content-Length'] = str(len(compressed))
+                        vary = response.headers.get('Vary')
+                        if not vary:
+                            response.headers['Vary'] = 'Accept-Encoding'
+                        elif 'accept-encoding' not in vary.lower():
+                            response.headers['Vary'] = f'{vary}, Accept-Encoding'
+        except Exception:
+            pass
         return response
 
     def singleflight_movie_details(route_function):
