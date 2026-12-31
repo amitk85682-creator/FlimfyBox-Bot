@@ -268,14 +268,7 @@ def validate_file_target(
                 name
                 and name not in {'unknown', 'unknown movie', 'file'}
                 and name != title_key(row[0])
-                and not (
-                    allow_title_variant
-                    and SequenceMatcher(
-                        None,
-                        re.sub(r'[^a-z0-9]', '', name),
-                        re.sub(r'[^a-z0-9]', '', title_key(row[0])),
-                    ).ratio() >= 0.82
-                )
+                and not allow_title_variant
             ):
                 raise AmbiguousMovieIdentity(f'File title conflicts with catalogue #{movie_id} ({row[0]})')
             year = release_year(item.get('year'))
