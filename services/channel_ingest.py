@@ -31,7 +31,18 @@ logger = logging.getLogger(__name__)
 PAUSE_LOCK_KEY = "system:ingest_paused"
 VALID_MODES = ("normal", "adult", "explicit")
 TERMINAL_STATES = ("completed", "duplicate", "downgrade_blocked", "skipped_junk", "dead_letter", "cancelled")
-VALID_RETRY_SCOPES = ("metadata", "storage", "publish")
+VALID_RETRY_SCOPES = ("metadata", "storage", "publish", "ambiguous")
+
+_PERMANENT_SKIP_ERROR_CLASSES = (
+    "UnsupportedMedia",
+    "Forbidden",
+    "ChatNotFound",
+    "ChatMigrated",
+    "Unauthorized",
+    "AmbiguousMovieIdentity",
+    "StorageCopyOutcomeUnknown",
+    "StorageCopyCheckpointFailed",
+)
 
 _NORMAL_CLEAN_RE = re.compile(
     r"(?i)\b("
@@ -46,13 +57,15 @@ _NORMAL_CLEAN_RE = re.compile(
 _SEASON_EP_RE = re.compile(r"(?i)\b(?:s\d{1,2}\s*e\d{1,3}|s\d{1,2}|season\s*\d{1,2}|ep(?:isode)?\s*\d{1,3}|vol(?:ume)?\s*\d{1,2})\b.*$")
 _HANDLE_OR_URL_RE = re.compile(r"(?i)(?:https?://\S+|t\.me/\S+|@[a-z0-9]+(?:\s|$|(?=[_\-.])))")
 _PIRACY_SITE_PREFIX_RE = re.compile(
-    r"(?i)^(?:www\.)?(?:"
-    r"filmy4wap|filmyzilla|filmywap|vegamovies|hdhub4u|hub4u|katmoviehd|ssrmovies|"
-    r"pagalworld|9xmovies|bolly4u|skymovieshd|mkvcinemas|downloadhub|worldfree4u|"
+    r"(?i)^[\s\[(\-_.:|]*(?:www\.)?(?:"
+    r"filmy4wap|filmy4web|filmyzilla|filmywap|vegamovies|vegamovie|hdhub4u|hub4u|katmoviehd|ssrmovies|"
+    r"pagalworld|pagalmovies|9xmovies|9xflix|bolly4u|bollyflix|skymovieshd|skymovie|mkvcinemas|downloadhub|worldfree4u|"
     r"123mkv|tamilrockers|movierulz|jiorockers|desiremovies|khatrimaza|okkhatrimaza|"
-    r"extramovies|moviesflix|themoviesflix|hdmovie2|movies4u|uhdmovies|olamovies|"
+    r"extramovies|extramovie|moviesflix|themoviesflix|hdmovie2|hdmovie99|movies4u|uhdmovies|olamovies|"
+    r"moviesmod|dotmovies|topmovies|allmovieshub|moviesdrive|moviesleech|mp4moviez|fzmovies|"
+    r"otthdflix|hdflix|cinefry|ibomma|bappam|"
     r"cinevood|mkvking|psa|yify|yts|rarbg|pahe|toonworld4all|animesalt"
-    r")(?:\s*[.\-]?\s*(?:xyz|com|in|net|org|fun|lol|vip|site|club|icu|pro|live|cc|to|me|tv|co|info))*\b[\s._\-:|]*"
+    r")(?:\s*[.\-]?\s*(?:xyz|com|in|net|org|fun|lol|vip|site|club|icu|pro|live|cc|to|me|tv|co|info))*(?=[\s._\-:|\]\)]|$)[\s._\-:|\]\)]*"
 )
 _YEAR_RE = re.compile(r"\b(19\d{2}|20\d{2})\b")
 _SIZE_RE = re.compile(r"(?i)\b\d+(?:\.\d+)?\s*(?:gb|mb|kb)\b")
@@ -1850,13 +1863,21 @@ class ChannelIngestRepository:
                 "COALESCE(stage, '') NOT LIKE 'storage_review_required:%%'",
             ]
             params: List[Any] = []
+            # Safe-by-default: `/ingestretry` skips permanent unmatchable/unsafe DLQ items
+            # (like AmbiguousMovieIdentity) so they don't loop forever into the thousands.
+            # Admins can still force-retry them with `/ingestretry ambiguous` or `/ingestretry <id>`.
+            if item_id is None and scope != "ambiguous":
+                where.append("COALESCE(error_class, '') <> ALL(%s)")
+                params.append(list(_PERMANENT_SKIP_ERROR_CLASSES))
             if item_id is not None:
                 where.append("id = %s")
                 params.append(int(item_id))
             if mode in VALID_MODES:
                 where.append("mode = %s")
                 params.append(mode)
-            if scope == "metadata":
+            if scope == "ambiguous":
+                where.append("error_class = 'AmbiguousMovieIdentity'")
+            elif scope == "metadata":
                 where.append(
                     "(metadata_status IN ('pending', 'retry_wait', 'review_required', 'failed') "
                     "OR COALESCE(stage, '') IN ('metadata_lookup', 'metadata_pending', 'metadata_review_required'))"
@@ -1999,7 +2020,7 @@ class ChannelIngestRepository:
         total_deleted = 0
         days = int(max(7, retention_days))
         try:
-            # 1. channel_ingest_queue terminal noise
+            # 1. channel_ingest_queue terminal noise (14d for junk/dup/cancelled, 45d for unlinked AmbiguousMovieIdentity)
             try:
                 with conn.cursor() as cur:
                     cur.execute(
@@ -2007,8 +2028,15 @@ class ChannelIngestRepository:
                         DELETE FROM channel_ingest_queue
                         WHERE id IN (
                             SELECT id FROM channel_ingest_queue
-                            WHERE state IN ('skipped_junk', 'duplicate', 'cancelled')
-                              AND COALESCE(completed_at, updated_at) < CURRENT_TIMESTAMP - make_interval(days => %s)
+                            WHERE (
+                                (state IN ('skipped_junk', 'duplicate', 'cancelled')
+                                 AND COALESCE(completed_at, updated_at) < CURRENT_TIMESTAMP - make_interval(days => %s))
+                                OR
+                                (state = 'dead_letter'
+                                 AND error_class = 'AmbiguousMovieIdentity'
+                                 AND movie_id IS NULL
+                                 AND updated_at < CURRENT_TIMESTAMP - INTERVAL '45 days')
+                            )
                             LIMIT 500
                         )
                         """,
