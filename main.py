@@ -6475,8 +6475,37 @@ async def fetch_metadata_from_google(query: str, search_year: str = ""):
         if not items:
             return None
         
-        # ---------- PICK BEST RESULT ----------
-        best_item = items[0]
+        # ---------- PICK BEST MATCHING RESULT (NEVER BLINDLY PICK items[0]) ----------
+        _noise_words = {
+            "poster", "plot", "cast", "movie", "movies", "web", "series", "official",
+            "hd", "full", "review", "watch", "online", "download", "trailer", "the", "a", "an",
+        }
+        q_clean = re.sub(r"\b(19|20)\d{2}\b", " ", str(query or "").lower())
+        q_tokens = [w for w in re.findall(r"[a-z0-9]{2,}", q_clean) if w not in _noise_words]
+        best_item = None
+        best_score = 0.0
+        for cand in items:
+            hay = " ".join([
+                str(cand.get("title") or ""),
+                str(cand.get("snippet") or ""),
+                str(cand.get("link") or ""),
+            ]).lower()
+            if not q_tokens:
+                best_item = cand
+                best_score = 1.0
+                break
+            hits = sum(1 for tok in q_tokens if tok in hay)
+            score = hits / len(q_tokens)
+            if score > best_score:
+                best_score = score
+                best_item = cand
+        if best_item is None or (q_tokens and best_score < 0.6):
+            logger.info(
+                "Google metadata rejected low-confidence match for '%s' (best_score=%.2f)",
+                query,
+                best_score,
+            )
+            return None
         
         title = clean_title(best_item.get("title", query))
         snippet = best_item.get("snippet", "")
@@ -19568,13 +19597,17 @@ async def fetch_adult_metadata_combo(
             ddg_resp = await run_async(requests.get, ddg_url, timeout=3, headers={"User-Agent": "Mozilla/5.0"})
             if ddg_resp.status_code == 200:
                 ddg_data = ddg_resp.json()
+                ddg_heading = str(ddg_data.get("Heading") or "").lower()
                 ddg_abstract = ddg_data.get("Abstract", "")
                 ddg_image = ddg_data.get("Image", "")
-                if ddg_abstract and len(ddg_abstract) > 30 and not result["plot"]:
-                    result["plot"] = ddg_abstract[:450]
-                    result["source"] = result["source"] + "+DDG" if result["source"] not in ("Default", "Filename/Caption") else "DuckDuckGo"
-                if ddg_image and not result["poster_url"]:
-                    result["poster_url"] = ddg_image if ddg_image.startswith("http") else f"https://duckduckgo.com{ddg_image}"
+                m_tokens = [w for w in re.findall(r"[a-z0-9]{2,}", movie_name.lower()) if w not in ("the", "and", "part")]
+                heading_ok = bool(m_tokens) and all(tok in ddg_heading for tok in m_tokens)
+                if heading_ok:
+                    if ddg_abstract and len(ddg_abstract) > 30 and not result["plot"]:
+                        result["plot"] = ddg_abstract[:450]
+                        result["source"] = result["source"] + "+DDG" if result["source"] not in ("Default", "Filename/Caption") else "DuckDuckGo"
+                    if ddg_image and not result["poster_url"]:
+                        result["poster_url"] = ddg_image if ddg_image.startswith("http") else f"https://duckduckgo.com{ddg_image}"
         except Exception as e:
             logger.warning(f"⚠️ Batch18 DuckDuckGo failed: {e}")
 

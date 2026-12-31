@@ -55,7 +55,20 @@ _NORMAL_CLEAN_RE = re.compile(
     r")\b"
 )
 _SEASON_EP_RE = re.compile(r"(?i)\b(?:s\d{1,2}\s*e\d{1,3}|s\d{1,2}|season\s*\d{1,2}|ep(?:isode)?\s*\d{1,3}|vol(?:ume)?\s*\d{1,2})\b.*$")
-_HANDLE_OR_URL_RE = re.compile(r"(?i)(?:https?://\S+|t\.me/\S+|@[a-z0-9]+(?:\s|$|(?=[_\-.])))")
+_HANDLE_OR_URL_RE = re.compile(
+    r"(?i)(?:https?://\S+|https?\s*:\s*t\s+me\s+\S+|t\.me/\S+|(?<![a-z])t\s+me\s+\S+|@[a-z0-9]+(?:\s|$|(?=[_\-.])))"
+)
+_PROMO_SPAM_TAIL_RE = re.compile(
+    r"(?i)\b(?:join\s+(?:adult|our|backup|main|new)?\s*channel|click\s+here|subscribe\s+now|backup\s+(?:mp4|mkv|channel|link)|unrated\s+clubs)\b.*$"
+)
+
+
+def _strip_promo_and_urls(text: str) -> str:
+    s = str(text or "")
+    s = _HANDLE_OR_URL_RE.sub(" ", s)
+    s = _PROMO_SPAM_TAIL_RE.sub(" ", s)
+    s = re.sub(r"\b(?:https?|www)\b", " ", s, flags=re.IGNORECASE)
+    return re.sub(r"\s+", " ", s).strip(" -_.:|")
 _PIRACY_SITE_PREFIX_RE = re.compile(
     r"(?i)^[\s\[(\-_.:|]*(?:www\.)?(?:"
     r"filmy4wap|filmy4web|filmyzilla|filmywap|vegamovies|vegamovie|hdhub4u|hub4u|katmoviehd|ssrmovies|"
@@ -278,7 +291,7 @@ def _clean_normal_title_and_year(raw_text: str) -> Tuple[str, str]:
     best_title = ""
     best_year = ""
     for candidate in candidates:
-        cleaned = _HANDLE_OR_URL_RE.sub(" ", candidate)
+        cleaned = _strip_promo_and_urls(candidate)
         cleaned = _EXT_RE.sub("", cleaned)
         cleaned = re.sub(r"[\[\](){}|•✦★🎬🔥🔞📦👉]+", " ", cleaned)
         cleaned = re.sub(r"[._]+", " ", cleaned).strip()
@@ -320,7 +333,8 @@ def compute_ingest_group_identity(
             caption=caption or "",
             file_name=file_name or "",
         )
-        title = (parsed.get("title") or "").strip() or (file_name or "Explicit Video")[:120]
+        title = _strip_promo_and_urls((parsed.get("title") or "").strip()) or _strip_promo_and_urls(file_name or "") or "Explicit Video"
+        title = title[:120]
         # Never coalesce unrelated explicit clips into one movie group.
         key = f"explicit:{fallback_id or uuid.uuid4().hex[:10]}"
         return {"group_key": key[:160], "title": title[:120], "year": ""}
@@ -331,7 +345,7 @@ def compute_ingest_group_identity(
             filename_raw=file_name or "",
             forward_title=forward_title or "",
         )
-        title = (reconciled.get("title") or "").strip()
+        title = _strip_promo_and_urls((reconciled.get("title") or "").strip())
         year = str(reconciled.get("year") or "").strip()
         jav_code = str(reconciled.get("jav_code") or "").strip().upper()
         norm = re.sub(r"[^a-z0-9]+", "", title.lower())
